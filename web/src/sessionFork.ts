@@ -1,3 +1,4 @@
+import { apiFetch, apiParseJson } from "./api/httpClient";
 import { projectConfigOptions } from "./configOptionProjection";
 import type { ConfigOption, MachineSummary, SessionMeta } from "./protocol";
 
@@ -62,7 +63,7 @@ export async function forkSession(
     /** Live options (model, reasoning, …) the copy uses instead of the inherited ones. */
     config?: Record<string, string | boolean>;
   } = {},
-  fetcher: SessionForkFetch = globalThis.fetch,
+  fetcher: SessionForkFetch = apiFetch,
 ): Promise<SessionForkReceipt> {
   const response = await fetcher(
     `/api/sessions/${encodeURIComponent(sessionId)}/fork`,
@@ -83,7 +84,7 @@ export async function forkSession(
   const text = await response.text();
   let body: unknown = null;
   try {
-    body = text ? JSON.parse(text) : null;
+    body = text ? apiParseJson(response, text) : null;
   } catch {
     body = null;
   }
@@ -135,7 +136,7 @@ export async function duplicateSession(
     include_uncommitted?: boolean | undefined;
   },
   key: string,
-  fetcher: SessionForkFetch = globalThis.fetch,
+  fetcher: SessionForkFetch = apiFetch,
 ): Promise<SessionForkReceipt> {
   const response = await fetcher(
     `/api/sessions/${encodeURIComponent(sessionId)}/duplicate`,
@@ -160,7 +161,7 @@ export async function duplicateSession(
   const text = await response.text();
   let record: Record<string, unknown> = {};
   try {
-    const parsed: unknown = text ? JSON.parse(text) : null;
+    const parsed: unknown = text ? apiParseJson(response, text) : null;
     if (parsed !== null && typeof parsed === "object") record = parsed as Record<string, unknown>;
   } catch {
     record = {};
@@ -190,7 +191,7 @@ export async function duplicateOptions(
     inherit_settings?: boolean;
   },
   signal?: AbortSignal,
-  fetcher: SessionForkFetch = globalThis.fetch,
+  fetcher: SessionForkFetch = apiFetch,
 ): Promise<ConfigOption[]> {
   const response = await fetcher(
     `/api/sessions/${encodeURIComponent(sessionId)}/duplicate/options`,
@@ -212,7 +213,7 @@ export async function duplicateOptions(
   const text = await response.text();
   let record: Record<string, unknown> = {};
   try {
-    const parsed: unknown = text ? JSON.parse(text) : null;
+    const parsed: unknown = text ? apiParseJson(response, text) : null;
     if (parsed !== null && typeof parsed === "object") record = parsed as Record<string, unknown>;
   } catch {
     record = {};

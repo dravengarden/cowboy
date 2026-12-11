@@ -16,6 +16,7 @@ export async function answerPresentedCall(
 ): Promise<boolean> {
   const sessionId = request.owner.sessionId;
   const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/calls/approval`, {
+    expectedStatuses: [409],
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(callApprovalDecisionBody(decision, request.approval)),

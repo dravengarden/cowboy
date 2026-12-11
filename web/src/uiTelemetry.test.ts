@@ -1,4 +1,6 @@
+import { SignalCodes, UI_DOMAIN_EVENTS, type UiSignalCode } from "./signalCodes.generated";
 import { test } from "bun:test";
+import type { SpoolState, BoundSpool } from "./uiSignalSpool";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
 import {
   UI_TELEMETRY_DOMAINS,
@@ -52,7 +54,7 @@ test("UiTelemetryClient defers idle flush while scroll or IME is busy", async ()
   client.setBusy("scroll", false);
   assert(scheduled !== null);
   scheduled!();
-  await Promise.resolve();
+  await client.flush();
   assertEquals(sent.length, 1);
   assertEquals(sent[0]!.events.length, 2);
   assertEquals(sent[0]!.platform, "ios");
@@ -86,7 +88,7 @@ test("UiTelemetryClient attaches breadcrumbs to anomalies and drops sensitive ke
   );
   client.anomaly(
     "richtext",
-    "richtext.anomaly.caret_zero",
+    "richtext.anomaly.caret_zero_after_swap",
     "Caret reset",
     {
       doc_len: 42,
@@ -96,7 +98,7 @@ test("UiTelemetryClient attaches breadcrumbs to anomalies and drops sensitive ke
     "ed:1",
   );
 
-  await Promise.resolve();
+  await client.flush();
   assertEquals(sent.length, 1);
   const events = sent[0]!.events;
   assertEquals(events.length, 2);
@@ -105,13 +107,13 @@ test("UiTelemetryClient attaches breadcrumbs to anomalies and drops sensitive ke
   assertEquals(events[0]!.fields.duration_ms, 1.2);
   assertEquals(events[0]!.fields.prompt, undefined);
   assertEquals(events[0]!.fields.document_text, undefined);
-  assertEquals(events[1]!.code, "richtext.anomaly.caret_zero");
+  assertEquals(events[1]!.code, "richtext.anomaly.caret_zero_after_swap");
   assertEquals(events[1]!.level, "warning");
   assertEquals(events[1]!.fields.incident, events[0]!.fields.incident);
   assertEquals(events[1]!.fields.clipboard_raw, undefined);
 });
 
-test("UiTelemetryClient bounds queue size, prioritizes warnings, and drops failed sends without retry", async () => {
+test("UiTelemetryClient bounds queue size, prioritizes warnings, and retains transient failed sends", async () => {
   let sendCount = 0;
   const client = new UiTelemetryClient({
     maxQueue: 4,
@@ -124,16 +126,16 @@ test("UiTelemetryClient bounds queue size, prioritizes warnings, and drops faile
     identity: () => ({ platform: "web", surface: "desktop", build: "dev" }),
   });
 
-  client.record("transcript", "warn", "transcript.scroll.warn1", "Keep me");
+  client.record("transcript", "warn", "transcript.scroll.anomaly.unexpected_jump", "Keep me");
   for (let i = 0; i < 6; i += 1) {
-    client.record("transcript", "debug", "transcript.scroll.step", `Step ${i}`);
+    client.record("transcript", "debug", "transcript.scroll.gesture_start", `Step ${i}`);
   }
   assertEquals(client.pendingCount, 4);
   assert(client.droppedCount >= 3);
 
   await client.flush(false);
   assertEquals(sendCount, 1);
-  assertEquals(client.pendingCount, 0);
+  assert(client.pendingCount >= 4);
 });
 
 test("sanitizeUiTraceId strips unsafe characters and prefixes cleanly", () => {
@@ -153,19 +155,192 @@ for (const target of ["draft", "queue", "delivery", "network"] as const) {
       },
     });
     for (const domain of UI_TELEMETRY_DOMAINS) {
-      client.breadcrumb(domain, `${domain}.step`, "step");
-      client.record(domain, "info", `${domain}.ok`, "ok");
-      client.record(domain, "info", `${domain}.extra`, "extra");
+      const code = Object.values(UI_DOMAIN_EVENTS[domain])[0]! as UiSignalCode;
+      client.breadcrumb(domain, code, "step");
+      client.record(domain, "info", code, "ok");
+      client.record(domain, "info", code, "extra");
     }
-    assertEquals(client.droppedCount, 6);
-    client.anomaly(target, `${target}.anomaly.failure`, "failure");
+    assertEquals(client.droppedCount, UI_TELEMETRY_DOMAINS.length);
+    const anomaly = Object.values(UI_DOMAIN_EVENTS[target]).find((code) =>
+      code.includes(".anomaly."),
+    )!;
+    client.anomaly(target, anomaly, "failure");
     await client.flush();
     const incident = sent.flatMap((batch) => batch.events).filter((event) => event.fields.incident);
     assertEquals(incident.length, 4);
     assert(incident.every((event) => event.code.startsWith(`${target}.`)));
     client.clear();
-    client.anomaly(target, `${target}.anomaly.after_clear`, "failure");
+    client.anomaly(target, anomaly, "failure");
     await client.flush();
-    assertEquals(sent.at(-1)!.events.length, 1);
+    assert(sent.at(-1)!.events.some((event) => event.code === anomaly));
   });
 }
+
+function fakeSpool(): { bound: BoundSpool; state: () => SpoolState | null } {
+  let stored: SpoolState | null = null;
+  return {
+    bound: {
+      key: "dataset-fixture",
+      cache: {
+        load: async () => (stored === null ? null : structuredClone(stored)),
+        update: async (merge) => {
+          stored = merge(stored === null ? null : structuredClone(stored));
+        },
+        discard: async () => {
+          stored = null;
+        },
+      },
+    },
+    state: () => stored,
+  };
+}
+
+test("offline_signals_are_spooled_and_flushed_after_reconnect", async () => {
+  const disk = fakeSpool();
+  let online = false,
+    now = 10_000,
+    status = 503;
+  const sent: string[] = [];
+  const options = {
+    now: () => now,
+    online: () => online,
+    principal: () => "owner-a",
+    openSpool: async () => disk.bound,
+    withLease: async (_key: string, drain: () => Promise<void>) => {
+      await drain();
+    },
+    send: async (_url: string, body: string) => {
+      sent.push(body);
+      return status;
+    },
+    identity: () => ({ platform: "web" as const, surface: "desktop" as const, build: "build-a" }),
+  };
+  const first = new UiTelemetryClient(options);
+  first.record("network", "warn", "network.anomaly.ws_error", "browser failure", { attempt: 1 });
+  await first.flush();
+  assertEquals(sent.length, 0);
+  assertEquals(disk.state()?.items.length, 1);
+  // Reload a client while the same dataset is offline; the disk owns the record.
+  const next = new UiTelemetryClient(options);
+  online = true;
+  await next.flush();
+  assertEquals(sent.length, 1);
+  const batch = JSON.parse(sent[0]!) as UiTelemetryBatchPayload;
+  assertEquals(batch.events[0]?.code, "network.anomaly.ws_error");
+  assertEquals(batch.principal, "owner-a");
+  status = 204;
+  now += 10_000;
+  await next.flush();
+  assertEquals(sent[1], sent[0]); // body AND batch_id immutable across retry
+  assertEquals(disk.state()?.batch, null);
+});
+
+test("sign_out_clears_spool_and_principal_change_never_uploads_previous_records", async () => {
+  const disk = fakeSpool();
+  let principal = "owner-a",
+    online = false;
+  const sent: string[] = [];
+  const client = new UiTelemetryClient({
+    principal: () => principal,
+    online: () => online,
+    openSpool: async () => disk.bound,
+    send: (_url, body) => {
+      sent.push(body);
+      return 204;
+    },
+  });
+  client.record("network", "warn", "network.anomaly.ws_error", "failed");
+  await client.flush();
+  assertEquals(disk.state()?.items.length, 1);
+  principal = "owner-b";
+  online = true;
+  await client.flush();
+  assertEquals(sent.length, 0);
+  await client.sealAndClear();
+  assertEquals(disk.state(), null);
+});
+
+test("overflow_evicts_low_levels_first_and_reports_client_dropped", async () => {
+  const disk = fakeSpool();
+  const sent: UiTelemetryBatchPayload[] = [];
+  const client = new UiTelemetryClient({
+    maxQueue: 3,
+    rateBudgetPerDomain: 100,
+    openSpool: async () => disk.bound,
+    send: (_url, body) => {
+      sent.push(JSON.parse(body));
+      return 204;
+    },
+  });
+  client.record("network", "warn", "network.anomaly.ws_error", "important");
+  client.record("network", "warn", "network.anomaly.ws_connect_timeout", "important");
+  client.record("network", "info", "network.ws.lifecycle", "low");
+  client.record("network", "warn", "network.anomaly.ws_bootstrap_timeout", "important");
+  client.record("network", "debug", "network.ws.lifecycle", "new low");
+  await client.flush();
+  const rows = sent.flatMap((batch) => batch.events);
+  assertEquals(rows.filter((row) => row.code.startsWith("network.anomaly")).length, 3);
+  assertEquals(rows.filter((row) => row.code === "network.ws.lifecycle").length, 0);
+  assertEquals(rows.find((row) => row.code === "signals.client_dropped")?.fields, {
+    count: 2,
+    cause: "overflow",
+    channel: "ui",
+  });
+});
+
+test("authentication pause preserves the exact batch until the same principal resumes", async () => {
+  const disk = fakeSpool();
+  const bodies: string[] = [];
+  let status = 403;
+  const client = new UiTelemetryClient({
+    principal: () => "owner-a",
+    openSpool: async () => disk.bound,
+    send: (_url, body) => {
+      bodies.push(body);
+      return status;
+    },
+  });
+  client.record("network", "warn", "network.anomaly.ws_error", "failure");
+  await client.flush();
+  assertEquals(bodies.length, 1);
+  status = 204;
+  await client.flush();
+  assertEquals(bodies.length, 1);
+  client.resumeAuthenticated();
+  await client.flush();
+  assertEquals(bodies[1], bodies[0]);
+  assertEquals(disk.state()?.batch, null);
+});
+test("permanent rejection drops poison batch and reports the bounded cause", async () => {
+  const disk = fakeSpool();
+  const bodies: UiTelemetryBatchPayload[] = [];
+  let status = 400;
+  const client = new UiTelemetryClient({
+    openSpool: async () => disk.bound,
+    send: (_url, body) => {
+      bodies.push(JSON.parse(body));
+      return status;
+    },
+  });
+  client.record("network", "warn", "network.anomaly.ws_error", "failure");
+  await client.flush();
+  assertEquals(disk.state()?.batch, null);
+  status = 204;
+  await client.flush();
+  assertEquals(bodies[1]?.events[0]?.code, "signals.client_dropped");
+  assertEquals(bodies[1]?.events[0]?.fields, { count: 1, cause: "rejected", channel: "ui" });
+});
+
+test("ordinary traffic cannot consume the reserved failure ring", async () => {
+  const sent: UiTelemetryBatchPayload[] = [];
+  const client = new UiTelemetryClient({
+    rateBudgetPerDomain: 1,
+    scheduleIdle: () => () => {},
+    send: (_url, body) => { sent.push(JSON.parse(body)); },
+  });
+  client.record("network", "info", SignalCodes.NetworkHttpCompleted, "traffic");
+  client.record("network", "info", SignalCodes.NetworkHttpCompleted, "more traffic");
+  client.record("network", "warn", SignalCodes.NetworkHttpFailed, "failure");
+  await client.flush();
+  assert(sent.flatMap((batch) => batch.events).some((event) => event.code === SignalCodes.NetworkHttpFailed));
+});

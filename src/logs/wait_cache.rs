@@ -3,17 +3,17 @@
 use super::{capture, data::text};
 use opentelemetry_proto::tonic::common::v1::{AnyValue, KeyValue, any_value};
 
-pub const REQUEST: &str = "cowboy.provider.request_usage";
-pub const TURN_DIAGNOSTICS: &str = "cowboy.provider.turn_diagnostics";
-pub const DISPATCH: &str = "cowboy.wait.dispatch";
-pub const SETTLED: &str = "cowboy.wait.settled";
-pub const DECISION: &str = "cowboy.cache_opt.decision";
-pub const RECEIPT: &str = "cowboy.wait.receipt";
-pub const NOTICE: &str = "cowboy.wait.notice";
-pub const RECONCILIATION: &str = "cowboy.wait.reconciliation";
-pub const COVERAGE: &str = "cowboy.provider.request_coverage";
-pub const MCP_CALL: &str = "cowboy.mcp.call";
-pub(super) const LOSS: &str = "cowboy.wait_cache.local_loss";
+pub const REQUEST: &str = signal_codes::SignalCode::CowboyProviderRequestUsage.as_str();
+pub const TURN_DIAGNOSTICS: &str = signal_codes::SignalCode::CowboyProviderTurnDiagnostics.as_str();
+pub const DISPATCH: &str = signal_codes::SignalCode::CowboyWaitDispatch.as_str();
+pub const SETTLED: &str = signal_codes::SignalCode::CowboyWaitSettled.as_str();
+pub const DECISION: &str = signal_codes::SignalCode::CowboyCacheOptDecision.as_str();
+pub const RECEIPT: &str = signal_codes::SignalCode::CowboyWaitReceipt.as_str();
+pub const NOTICE: &str = signal_codes::SignalCode::CowboyWaitNotice.as_str();
+pub const RECONCILIATION: &str = signal_codes::SignalCode::CowboyWaitReconciliation.as_str();
+pub const COVERAGE: &str = signal_codes::SignalCode::CowboyProviderRequestCoverage.as_str();
+pub const MCP_CALL: &str = signal_codes::SignalCode::CowboyMcpCall.as_str();
+pub(super) const LOSS: &str = signal_codes::SignalCode::CowboyWaitCacheLocalLoss.as_str();
 pub const DAY_MS: i64 = 86_400_000;
 
 pub fn utc_day(at_ms: i64) -> i64 {

@@ -260,6 +260,7 @@
         fileset = pkgs.lib.fileset.unions ([
           ./Cargo.toml
           ./Cargo.lock
+          ./components/signal-codes
           ./src
           # Generated configuration templates; a unit test proves they match
           # the schema in src/config/schema.rs.
@@ -298,6 +299,7 @@
         fileset = pkgs.lib.fileset.unions ([
           ./Cargo.toml
           ./Cargo.lock
+          ./components/signal-codes
           ./src/lib.rs
           ./src/config.rs
           ./src/config
@@ -366,6 +368,7 @@
         fileset = pkgs.lib.fileset.unions ([
           ./Cargo.toml
           ./Cargo.lock
+          ./components/signal-codes
           ./src/lib.rs
           ./src/code_adapter.rs
           ./src/logs.rs
@@ -400,6 +403,7 @@
         (pkgs.lib.fileset.toList (pkgs.lib.fileset.unions ([
         ./Cargo.toml
         ./Cargo.lock
+        ./components/signal-codes
         ./components/store/Cargo.toml
         ./components/store/build.rs
         ./components/store/src/lib.rs
@@ -577,7 +581,7 @@
         version = "0.1.0";
         src = web-build-src;
         workspaces = web-workspaces;
-        depsHash = "sha256-IhB4KAZM+e2lIjJoRT9n2qEBg8GAPXp94Bw5Rq4uA3A=";
+        depsHash = "sha256-15Bjvw5gJFyFn98Hk1FqLJSsOH9Gv92NmAeFkbIRyl0=";
       };
       cowboy-web-check = pkgs.stdenvNoCC.mkDerivation {
         pname = "cowboy-web-check";
@@ -672,7 +676,7 @@
         pname = "cowboy";
         version = "0.1.0";
         src = cowboy-src;
-        hash = "sha256-uxQfKs+Mqj9BrHpOofJ5JSpma3eBc1lE7bwGzO8sP8k=";
+        hash = "sha256-gsPKBCDdoHyi4Izaa3N2ZB6HMIjoVuuNGVR3iWojeDY=";
         preBuild = staticCratesVendorPatch + ''
           export PATH="${cardeaVendorGit}/bin:$PATH"
         '';
@@ -802,11 +806,32 @@
       cowboy-controller-preBuild = ''
         test -e ${worker-registry-check}
       '';
+      # Trusted review evaluator: only these reviewed sources are bundled,
+      # never a script from the review's target worktree.
+      review-signal-checker-src = pkgs.lib.fileset.toSource {
+        root = ./.;
+        fileset = pkgs.lib.fileset.unions [
+          ./tools/review-signal-risk.ts
+          ./tools/failure-signals-diff.ts
+          ./tools/failure-signals-scan.ts
+          ./tools/signal-registry.ts
+          ./tools/check-structure.ts
+          ./tools/lib/command.ts
+        ];
+      };
       # current_exe resolves the release symlink to this package, so the
       # closed Plugin runtime must be beside the real executable too.
       cowboy-controller-postInstall = ''
         mv "$out/bin/cowboy-controller" "$out/bin/cowboy"
         ln -s ${bun}/bin/bun "$out/bin/cowboy-plugin-js"
+        mkdir -p "$out/libexec"
+        ${bun}/bin/bun build ${review-signal-checker-src}/tools/review-signal-risk.ts --target=bun --outfile="$out/libexec/review-signal-risk.js"
+        cat >"$out/bin/cowboy-review-signal-risk" <<EOF
+        #!${pkgs.runtimeShell}
+        export PATH=${pkgs.git}/bin
+        exec ${bun}/bin/bun "$out/libexec/review-signal-risk.js" "\$@"
+        EOF
+        chmod +x "$out/bin/cowboy-review-signal-risk"
       '';
       cowboy-controller-deps = craneLib.buildDepsOnly (cowboy-controller-common // {
         cargoVendorDir = cowboy-crane-vendor;
@@ -1040,10 +1065,13 @@
       structure-check-src = pkgs.lib.fileset.toSource {
         root = ./.;
         fileset = pkgs.lib.fileset.unions [
+          ./apps/native-shell/tauri/src
           ./tools/check-structure.ts
           ./tools/check-module-layers.ts
           ./tools/lib/command.ts
           ./tools/structure-baseline.json
+          ./tools/failure-signals-baseline.json
+          ./observability/signal-codes.toml
           ./tools/module-edges-baseline.json
           ./tools/session-mutation-inventory.json
           (pkgs.lib.fileset.fileFilter (file:
@@ -1073,6 +1101,7 @@
           bun tools/check-structure.ts
           bun tools/check-module-layers.ts
           bun tools/check-session-mutation-inventory.ts
+          bun tools/check-failure-signals.ts
           touch "$out"
         '';
 

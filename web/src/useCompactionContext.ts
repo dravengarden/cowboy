@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "./api/httpClient";
 import { useCallback, useEffect, useState } from "react";
 import type { Status } from "./protocol";
 import {
@@ -139,11 +140,11 @@ export function useCompactionContext({
     const refresh = async (): Promise<void> => {
       attempts += 1;
       try {
-        const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/info`, {
+        const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/info`, {
           cache: "no-store",
         });
         if (response.ok) {
-          const value = contextValueFromSessionInfo(await response.json());
+          const value = contextValueFromSessionInfo(await apiFetchJson(response));
           if (!value) throw new Error("invalid session info context usage");
           if ((value.stale && !baseline.stale) || freshContextReading(value, baseline)) {
             if (!cancelled) {

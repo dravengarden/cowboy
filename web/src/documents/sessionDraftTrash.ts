@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "../api/httpClient";
 import { stripImageTokens } from "../attachments";
 import { productSyncDatabase } from "../productSyncDatabase";
 import { contentOf, discardQueued, type QueuedMessage, readPresentedDrafts, subscribe } from "../store";
@@ -38,7 +39,7 @@ async function datasetPost<T>(path: string, body?: unknown): Promise<T> {
   if (productSyncDatabase.signal.aborted) {
     throw new Error("Draft account was closed");
   }
-  const response = await fetch(path, {
+  const response = await apiFetch(path, {
     method: "POST",
     credentials: "same-origin",
     cache: "no-store",
@@ -52,7 +53,7 @@ async function datasetPost<T>(path: string, body?: unknown): Promise<T> {
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  const payload = await response.json().catch(() => null) as { error?: string } | null;
+  const payload = await apiFetchJson(response).catch(() => null) as { error?: string } | null;
   if (!response.ok) {
     throw new Error(payload?.error ?? "Request failed. Try again.");
   }

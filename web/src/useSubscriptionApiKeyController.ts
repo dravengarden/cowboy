@@ -1,3 +1,4 @@
+import { apiFetchJson } from "./api/httpClient";
 import { useState } from "react";
 import { saveProviderAccountCredentialsRaw } from "./api/providerApi";
 import { productSessionSignal } from "./productSessionEnd";
@@ -70,7 +71,7 @@ export function useSubscriptionApiKeyController({
         onChange();
         return;
       }
-      const body = (await response.json().catch(() => undefined)) as
+      const body = (await apiFetchJson(response).catch(() => undefined)) as
         | { error?: { code?: string } }
         | undefined;
       setError(apiKeyErrorText(body?.error?.code));

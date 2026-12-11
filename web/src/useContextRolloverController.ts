@@ -1,3 +1,4 @@
+import { apiFetchJson } from "./api/httpClient";
 import { useStoreSelector } from "./store";
 import { useCallback, useEffect, useState } from "react";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
@@ -144,7 +145,7 @@ export function useContextRolloverController(
       void fetchContextRolloverRaw(contextRolloverUrl(sessionId), controller.signal)
         .then(async (response) => {
           await expectHttpOk(response, "Could not load context renewal");
-          setView((await response.json()) as ContextRolloverView);
+          setView((await apiFetchJson(response)) as ContextRolloverView);
         })
         .catch(() => {
           if (!controller.signal.aborted) setView(null);
@@ -170,7 +171,7 @@ export function useContextRolloverController(
       void saveContextRolloverRaw(contextRolloverUrl(sessionId), enabled)
         .then(async (response) => {
           await expectHttpOk(response, "Could not save context renewal");
-          setView((await response.json()) as ContextRolloverView);
+          setView((await apiFetchJson(response)) as ContextRolloverView);
           onPolicyChange?.();
         })
         .catch(() => {})
@@ -210,7 +211,7 @@ export function useCacheProtectionStatus(
       void fetchCacheProtectionRaw(sessionId, controller.signal)
         .then(async (response) => {
           await expectHttpOk(response, "Could not load cache protection status");
-          const value = (await response.json()) as DeepseekCacheProtectionStatus;
+          const value = (await apiFetchJson(response)) as DeepseekCacheProtectionStatus;
           if (!["protected", "inactive", "disabled"].includes(value.state)) {
             throw new Error("invalid cache status");
           }

@@ -1,18 +1,12 @@
 import { uiResponseLabels, type UiResponseLabels } from "../uiResponseLabels";
 import { stallContextLabels, type StallContext } from "../stallContext";
-import { apiFetch } from "./httpClient";
+import { apiFetch, apiFetchJson } from "./httpClient";
 
 export const OBSERVABILITY_WINDOWS = ["1h", "24h", "7d"] as const;
 export const OBSERVABILITY_SURFACES = ["all", "desktop", "mobile"] as const;
 export const OBSERVABILITY_ENGINES = ["all", "blink", "webkit", "gecko", "other"] as const;
-export const UI_ANOMALY_DOMAINS = [
-  "transcript",
-  "richtext",
-  "draft",
-  "queue",
-  "delivery",
-  "network",
-] as const;
+export { UI_TELEMETRY_DOMAINS as UI_ANOMALY_DOMAINS } from "../signalCodes.generated";
+import { UI_TELEMETRY_DOMAINS as UI_ANOMALY_DOMAINS } from "../signalCodes.generated";
 export const UI_ANOMALY_LEVELS = ["warning", "error", "critical"] as const;
 export const COVERAGE_STATUSES = ["valid", "incomplete", "no_data"] as const;
 export const BUDGET_STATUSES = [
@@ -516,7 +510,7 @@ async function readJson(
         : `Observability evidence unavailable (HTTP ${response.status}).`,
     );
   }
-  return response.json();
+  return apiFetchJson(response);
 }
 
 export async function fetchObservabilityOverview(

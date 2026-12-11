@@ -1,4 +1,4 @@
-import { apiFetch } from "./httpClient";
+import { apiFetch, apiFetchJson } from "./httpClient";
 import type { SpecFileSnapshot, SpecState } from "./specReviewApi";
 
 export type KnownPinnedDocSourceKind =
@@ -232,7 +232,7 @@ export class PinnedDocRequestError extends Error {
 async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   const response = await apiFetch(url, { cache: "no-store", ...init });
   if (!response.ok) {
-    const detail = (await response.json().catch(() => null)) as { error?: unknown } | null;
+    const detail = (await apiFetchJson(response).catch(() => null)) as { error?: unknown } | null;
     throw new PinnedDocRequestError(
       typeof detail?.error === "string"
         ? detail.error
@@ -241,7 +241,7 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
     );
   }
   if (response.status === 204) return undefined as T;
-  return response.json() as Promise<T>;
+  return apiFetchJson(response) as Promise<T>;
 }
 
 const KNOWN_SOURCE_KINDS = new Set<string>([

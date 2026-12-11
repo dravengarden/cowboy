@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "../api/httpClient";
 export type WorkspaceWorkItem = {
   id: string;
   title: string;
@@ -47,7 +48,7 @@ export async function postCreateSession({
   idempotencyKey: string;
   payload: CreateSessionRequestPayload;
 }): Promise<CreateSessionResponse> {
-  const response = await fetch(separate ? "/api/execution-sessions" : "/api/sessions", {
+  const response = await apiFetch(separate ? "/api/execution-sessions" : "/api/sessions", {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -62,7 +63,7 @@ export async function postCreateSession({
     const detail = (await response.text()).trim();
     throw new Error(detail || `Session creation failed (${response.status})`);
   }
-  const data = (await response.json()) as Partial<CreateSessionResponse>;
+  const data = (await apiFetchJson(response)) as Partial<CreateSessionResponse>;
   if (!data.session_id) throw new Error("Session creation returned no id");
   return data as CreateSessionResponse;
 }

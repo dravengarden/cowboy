@@ -150,7 +150,7 @@ async fn record_at(
     }
     if added {
         tracing::info!(
-            event_name = "cowboy.delegation.refused",
+            event_name = signal_codes::SignalCode::CowboyDelegationRefused.as_str(),
             code = "cyber_flag",
             "executor refusal"
         );

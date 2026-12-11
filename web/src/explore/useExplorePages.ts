@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "../api/httpClient";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Envelope, Status } from "../protocol";
 import type { TranscriptProps } from "../Transcript";
@@ -70,7 +71,7 @@ export function useQuestionPageIndex(
       loadingEarlier: false,
       sessionId,
     }));
-    void fetch(
+    void apiFetch(
       `/api/sessions/${encodeURIComponent(sessionId)}/question-pages`,
       { signal: controller.signal },
     )
@@ -78,7 +79,7 @@ export function useQuestionPageIndex(
         if (!response.ok) {
           throw new Error(`question pages: ${String(response.status)}`);
         }
-        return response.json() as Promise<{
+        return apiFetchJson(response) as Promise<{
           total: number;
           exact: boolean;
           pages: Array<{ id: number; title: string; ordinal: number }>;
@@ -114,11 +115,11 @@ export function useQuestionPageIndex(
     if (cursor === null || cursor === undefined || state.loadingEarlier) return;
     setState((current) => ({ ...current, loadingEarlier: true }));
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `/api/sessions/${encodeURIComponent(sessionId)}/question-pages?limit=64&before=${String(cursor)}`,
       );
       if (!response.ok) throw new Error(`question pages: ${String(response.status)}`);
-      const next = (await response.json()) as {
+      const next = (await apiFetchJson(response)) as {
         total: number;
         exact: boolean;
         pages: Array<{ id: number; title: string; ordinal: number }>;

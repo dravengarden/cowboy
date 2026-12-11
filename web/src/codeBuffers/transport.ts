@@ -1,3 +1,4 @@
+import { apiFetch } from "../api/httpClient";
 import { BufferClientError, requireValue } from "./protocol.ts";
 
 export type BufferFetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -10,7 +11,7 @@ export interface TransportOptions {
 
 export function createTransport(options: TransportOptions) {
   const context = options.context;
-  const send = options.fetch ?? globalThis.fetch.bind(globalThis);
+  const send = options.fetch ?? apiFetch;
   const timeout = options.timeoutMs ?? 65_000;
   requireValue(Number.isInteger(timeout) && timeout > 0 && timeout <= 65_000);
   const check = () => {

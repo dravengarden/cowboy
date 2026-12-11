@@ -1,3 +1,4 @@
+import { apiFetch, apiParseJson } from "./api/httpClient";
 import { useCallback, useEffect, useState } from "react";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
 import { productSessionSignal } from "./productSessionEnd";
@@ -18,14 +19,14 @@ function url(id: string, suffix = ""): string {
 }
 
 async function request(id: string, init?: RequestInit, suffix = ""): Promise<ConfigRevert> {
-  const response = await fetch(url(id, suffix), {
+  const response = await apiFetch(url(id, suffix), {
     cache: "no-store",
     ...init,
     signal: productSessionSignal(),
   });
   const body = await response.text();
   if (!response.ok) throw new Error(body || `Request failed (${response.status})`);
-  const value = body ? JSON.parse(body) as Partial<ConfigRevert> : {};
+  const value = body ? apiParseJson<Partial<ConfigRevert>>(response, body) : {};
   return { revision: value.revision ?? 0, values: value.values ?? {} };
 }
 

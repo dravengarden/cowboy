@@ -53,13 +53,13 @@ impl WorkerTelemetry {
             .is_some()
         {
             tracing::warn!(
-                event_name = "cowboy.worker.prompt_interrupted",
+                event_name = signal_codes::SignalCode::CowboyWorkerPromptInterrupted.as_str(),
                 reason = "replaced_active_rpc",
                 "previous prompt completion was not observed"
             );
         }
         tracing::info!(
-            event_name = "cowboy.worker.prompt_started",
+            event_name = signal_codes::SignalCode::CowboyWorkerPromptStarted.as_str(),
             "ACP prompt started"
         );
         // The ACP prompt lock serializes real starts. A missing context must
@@ -101,14 +101,14 @@ impl WorkerTelemetry {
             };
             if outcome == "error" {
                 tracing::warn!(
-                    event_name = "cowboy.worker.prompt_finished",
+                    event_name = signal_codes::SignalCode::CowboyWorkerPromptFinished.as_str(),
                     reason = outcome,
                     duration_ms = started.elapsed().as_secs_f64() * 1000.0,
                     "ACP prompt failed"
                 );
             } else {
                 tracing::info!(
-                    event_name = "cowboy.worker.prompt_finished",
+                    event_name = signal_codes::SignalCode::CowboyWorkerPromptFinished.as_str(),
                     reason = outcome,
                     duration_ms = started.elapsed().as_secs_f64() * 1000.0,
                     "ACP prompt finished"
@@ -155,7 +155,7 @@ impl WorkerTelemetry {
         ) {
             if let Some((_, started)) = self.local_active.take() {
                 tracing::warn!(
-                    event_name = "cowboy.worker.prompt_lost",
+                    event_name = signal_codes::SignalCode::CowboyWorkerPromptLost.as_str(),
                     reason = "worker_exit",
                     duration_ms = started.elapsed().as_secs_f64() * 1000.0,
                     "worker exited during ACP prompt"

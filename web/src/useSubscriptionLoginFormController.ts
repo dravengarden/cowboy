@@ -1,3 +1,4 @@
+import { apiFetchJson } from "./api/httpClient";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchProviderAccountLoginReadinessRaw, providerApiFetch } from "./api/providerApi";
 import { productSessionSignal } from "./productSessionEnd";
@@ -138,7 +139,7 @@ function useLoginReadinessEffect(
           AbortSignal.any([abort.signal, productSessionSignal(), AbortSignal.timeout(30_000)]),
         );
         if (!response.ok) throw new Error("Could not load login readiness.");
-        const next = loginOptions(await response.json(), scope, machine);
+        const next = loginOptions(await apiFetchJson(response), scope, machine);
         if (abort.signal.aborted || !alive.current || productSyncPrincipal() !== scope.owner)
           return;
         setOptions(next);

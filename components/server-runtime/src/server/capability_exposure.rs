@@ -238,7 +238,7 @@ pub fn refusal(capability: Capability, meta: &SessionMeta) -> (&'static str, &'s
         ),
     };
     tracing::info!(
-        event_name = "cowboy.capability.refused",
+        event_name = signal_codes::SignalCode::CowboyCapabilityRefused.as_str(),
         capability = capability.as_str(),
         code,
         provider,

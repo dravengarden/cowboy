@@ -18,6 +18,7 @@ machine-host = ["cowboy/machine-host", "cowboy-server-accounts/machine-host", "c
 test-support = ["cowboy/test-support", "cowboy-server-accounts/test-support", "cowboy-server-auth/test-support", "cowboy-server-code/test-support", "cowboy-server-code-buffers/test-support", "cowboy-server-plugins/test-support", "cowboy-server-telemetry/test-support", "dep:tempfile"]
 
 [dependencies]
+signal-codes = { version = "0.1.0", path = "../signal-codes" }
 globset = "0.4"
 cowboy-codeact-runtime = { path = "../codeact-runtime" }
 cowboy-server-accounts = { version = "0.1.0", path = "../server-accounts" }

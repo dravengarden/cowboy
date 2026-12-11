@@ -71,6 +71,7 @@ export function savePreferencesRaw(
   signal?: AbortSignal,
 ): Promise<Response> {
   return apiFetch("/api/preferences", {
+    expectedStatuses: [409, 428],
     method: "PUT",
     ...(signal === undefined ? {} : { signal }),
     headers: { "Content-Type": "application/json", "x-cowboy-dataset": datasetId },

@@ -337,7 +337,7 @@ fn tracing_evidence_survives_disabled_stderr_filter_and_excludes_bodies() {
     );
     let store = SqliteStore::open(root.path().join("logs"), false).unwrap();
     let mut q = query(now_ms() - 60000, now_ms() + 1000);
-    q.event = Some("cowboy.execution.fixture_failure".into());
+    q.event = Some("browser.stop.begin".into());
     q.include_protobuf = true;
     let page = store.query(&q).unwrap();
     assert_eq!(page.items.len(), 1);
@@ -352,10 +352,10 @@ fn tracing_evidence_survives_disabled_stderr_filter_and_excludes_bodies() {
         "b-fixture"
     );
     assert_eq!(
-        page.items[0].attributes["cowboy.browser.cause"],
+        page.items[0].attributes["cowboy.browser.phase"],
         "lease_expired"
     );
-    assert_eq!(page.items[0].attributes["cowboy.graceful"], "true");
+    assert_eq!(page.items[0].attributes["cowboy.graceful"], true);
     assert_eq!(page.items[0].attributes["cowboy.idle_ms"], 1200);
     let status = store.status().unwrap();
     assert_eq!(status["writers"][0]["stopped"], true);
@@ -383,7 +383,8 @@ fn telemetry_write_failure_kind_and_sink_are_queryable() {
     let page = store.query(&q).unwrap();
     assert_eq!(page.items.len(), 2);
     for entry in &page.items {
-        assert_eq!(entry.attributes["error.type"], "local_storage");
+        assert_eq!(entry.attributes["error.type"], "sqlite_CannotOpen");
+        assert_eq!(entry.attributes["cowboy.phase"], "write");
         assert_eq!(entry.attributes["cowboy.error.kind"], "sqlite_CannotOpen");
     }
     assert!(
@@ -394,12 +395,12 @@ fn telemetry_write_failure_kind_and_sink_are_queryable() {
     assert!(
         page.items
             .iter()
-            .any(|entry| entry.attributes["cowboy.frontend_performance"] == "true")
+            .any(|entry| entry.attributes["cowboy.frontend_performance"] == true)
     );
     assert!(
         page.items
             .iter()
-            .any(|entry| entry.attributes["cowboy.frontend_performance"] == "false")
+            .any(|entry| entry.attributes["cowboy.frontend_performance"] == false)
     );
 }
 
@@ -412,11 +413,11 @@ fn capture_child() {
     let guard = super::init(dir.into(), context).unwrap();
     #[cfg(any(feature = "full", feature = "machine-host"))]
     assert!(!super::forward_runtime());
-    tracing::error!(target:"cowboy::fixture",event_name="cowboy.execution.fixture_failure",reason="cursor_expired",token="secret-token",browser_instance="b-fixture",browser_cause="lease_expired",graceful=true,idle_ms=1200_u64,"secret-body");
+    tracing::error!(target:"cowboy::fixture",event_name="browser.stop.begin",reason="cursor_expired",token="secret-token",browser_instance="b-fixture",browser_phase="lease_expired",graceful=true,idle_ms=1200_u64,"secret-body");
     match std::env::var("COWBOY_TEST_LOG_FAULT").as_deref() {
         Ok("telemetry_write") => {
             for local_performance in [true, false] {
-                tracing::warn!(target: "cowboy::fixture", event_name = "cowboy.logs.write_failed", reason = "local_storage", error_kind = %"sqlite_CannotOpen", frontend_performance = local_performance, "secret-body");
+                tracing::warn!(target: "cowboy::fixture", event_name = signal_codes::SignalCode::CowboyLogsWriteFailed.as_str(), reason = "sqlite_CannotOpen", error_kind = %"sqlite_CannotOpen", frontend_performance = local_performance, phase = "write", "secret-body");
             }
         }
         Ok("initialization") => {
@@ -447,16 +448,16 @@ fn capture_child() {
                 .unwrap();
             fs2::FileExt::lock_exclusive(&lock).unwrap();
             for _ in 0..5000 {
-                tracing::info!(target:"cowboy::fixture",event_name="cowboy.fixture.noise",bytes=4096);
+                tracing::info!(target:"cowboy::fixture",event_name="cowboy.execution.call_observed",bytes=4096);
             }
-            tracing::error!(target:"cowboy::fixture",event_name="cowboy.fixture.critical",reason="critical_after_flood");
+            tracing::error!(target:"cowboy::fixture",event_name="cowboy.execution.call_failed",reason="critical_after_flood");
             fs2::FileExt::unlock(&lock).unwrap();
         }
         Ok("storage") => {
             let dir =
                 std::path::PathBuf::from(std::env::var_os("COWBOY_TEST_LOG_DIRECTORY").unwrap());
             std::fs::rename(dir.join("store.json"), dir.join("saved-state.json")).unwrap();
-            tracing::error!(target:"cowboy::fixture",event_name="cowboy.fixture.storage_failure");
+            tracing::error!(target:"cowboy::fixture",event_name="cowboy.logs.write_failed");
         }
         _ => {}
     }
@@ -486,7 +487,7 @@ fn queue_overflow_keeps_the_reserved_failure_lane_and_reports_lost_evidence() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("dropped_records="));
     let store = SqliteStore::open(root.path().join("logs"), false).unwrap();
     let mut q = query(now_ms() - 60000, now_ms() + 1000);
-    q.event = Some("cowboy.fixture.critical".into());
+    q.event = Some("cowboy.execution.call_failed".into());
     let page = store.query(&q).unwrap();
     assert_eq!(page.items.len(), 1);
     assert!(
@@ -677,7 +678,7 @@ fn established_store_startup_tolerates_a_diagnostic_reader_lock() {
     );
     assert!(started_while_locked);
     let mut q = query(now_ms() - 60000, now_ms() + 1000);
-    q.event = Some("cowboy.execution.fixture_failure".into());
+    q.event = Some("browser.stop.begin".into());
     assert_eq!(store.query(&q).unwrap().items.len(), 1);
     assert_eq!(store.status().unwrap()["writers"][0]["failures"], 0);
 }
@@ -919,6 +920,24 @@ fn aggregated_metrics_cap_the_same_groups_as_a_scan_on_equal_timestamps() {
 /// Machine telemetry keeps only allowlisted fields. Every field the broker's
 /// heartbeat-gap records emit must survive that projection, or the journal
 /// would hold evidence that VictoriaLogs silently lost.
+#[test]
+fn declared_signal_fields_are_stored() {
+    use signal_codes::{SignalCode, tracing_field};
+    let entry = SignalCode::CowboyLogsWriteFailed.definition();
+    for (field, attribute) in [
+        ("reason", "error.type"),
+        ("error_kind", "cowboy.error.kind"),
+        ("phase", "cowboy.phase"),
+        ("frontend_performance", "cowboy.frontend_performance"),
+    ] {
+        assert!(entry.field(field).is_some());
+        assert_eq!(tracing_field(field), Some(attribute));
+    }
+    // The upstream subprocess regression traverses tracing capture, writer,
+    // SQLite and query using both sink identities.
+    telemetry_write_failure_kind_and_sink_are_queryable();
+}
+
 #[test]
 fn heartbeat_gap_fields_reach_machine_telemetry() {
     let source = include_str!("../../components/machine/src/machine_broker/liveness.rs");

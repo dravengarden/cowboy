@@ -1,5 +1,7 @@
 //! Native command runner and scoped post-logout home cleanup.
 use super::*;
+use crate::failure_signals::observe as observe_failure;
+use signal_codes::SignalCode;
 use std::process::Stdio;
 
 /// Historical native command success, never whole-account revocation.
@@ -78,7 +80,11 @@ pub(super) async fn run(
         ..
     } = prepared.method.executor
     else {
-        let _ = providers.record_native_logout_unstarted(provider, generation, operation);
+        observe_failure(
+            providers.record_native_logout_unstarted(provider, generation, operation),
+            SignalCode::CowboyNativeProfileRecordFailed,
+            "logout_unstarted",
+        );
         return Err("native logout command required".into());
     };
     let (mut command, mut unit_guard) = network_policy::authentication_process_with_network(
@@ -96,12 +102,20 @@ pub(super) async fn run(
         .kill_on_drop(true);
     if unit_guard.bind_cgroup(providers).await.is_err() {
         unit_guard.disarm();
-        let _ = providers.record_native_logout_unstarted(provider, generation, operation);
+        observe_failure(
+            providers.record_native_logout_unstarted(provider, generation, operation),
+            SignalCode::CowboyNativeProfileRecordFailed,
+            "logout_unstarted",
+        );
         return Err("native logout unit cgroup unavailable".to_owned());
     }
     let Ok(containment) = login_process::Containment::prepare(&mut command) else {
         unit_guard.disarm();
-        let _ = providers.record_native_logout_unstarted(provider, generation, operation);
+        observe_failure(
+            providers.record_native_logout_unstarted(provider, generation, operation),
+            SignalCode::CowboyNativeProfileRecordFailed,
+            "logout_unstarted",
+        );
         return Err("native logout containment unavailable".to_owned());
     };
     let child = spawn_admitted_logout(
@@ -192,7 +206,11 @@ fn spawn_admitted_logout(
         Err(_) => {
             unit_guard.disarm();
             if !invoked {
-                let _ = providers.record_native_logout_unstarted(provider, generation, operation);
+                observe_failure(
+                    providers.record_native_logout_unstarted(provider, generation, operation),
+                    SignalCode::CowboyNativeProfileRecordFailed,
+                    "logout_unstarted",
+                );
             }
             Err("native logout spawn unconfirmed".into())
         }

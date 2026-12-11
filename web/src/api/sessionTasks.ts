@@ -1,4 +1,4 @@
-import { apiFetch } from "./httpClient";
+import { apiFetch, apiFetchJson } from "./httpClient";
 
 export type TaskStatus =
   | "queued" | "starting" | "running" | "waiting_input" | "stopping"
@@ -64,7 +64,7 @@ function path(session: string, task?: string): string {
 export async function listSessionTasks(session: string, signal: AbortSignal): Promise<SessionTasks> {
   const response = await apiFetch(path(session), {cache: "no-store", signal});
   if (!response.ok) throw new Error(`Tasks unavailable (${response.status})`);
-  return response.json() as Promise<SessionTasks>;
+  return apiFetchJson(response) as Promise<SessionTasks>;
 }
 
 export async function readSessionTaskOutput(session: string, task: string, offset: number, signal: AbortSignal): Promise<TaskOutput> {
@@ -72,7 +72,7 @@ export async function readSessionTaskOutput(session: string, task: string, offse
     cache: "no-store", signal,
   });
   if (!response.ok) throw new Error("Task output unavailable");
-  return response.json() as Promise<TaskOutput>;
+  return apiFetchJson(response) as Promise<TaskOutput>;
 }
 
 export function taskStopTarget(task: TaskRow): TaskTarget {
@@ -91,7 +91,7 @@ export async function stopSessionTask(session: string, task: TaskRow, operationI
     body: JSON.stringify({operation_id: operationId, expected_target: taskStopTarget(task)}),
   });
   if (!response.ok) {
-    const result = await response.json().catch(() => null) as {error?: string} | null;
+    const result = await apiFetchJson(response).catch(() => null) as {error?: string} | null;
     throw new Error(result?.error ?? `Stop unavailable (${response.status})`);
   }
 }

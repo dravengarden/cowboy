@@ -1337,7 +1337,7 @@ impl Client {
             return;
         };
         let processes = ledger.fence(Some(&turn));
-        tracing::info!(event_name = "cowboy.execution.turn_fenced", session = %self.session, %turn, processes = processes.len(), reason = "cancelled", "execution turn fenced");
+        tracing::info!(event_name = signal_codes::SignalCode::CowboyExecutionTurnFenced.as_str(), session = %self.session, %turn, processes = processes.len(), reason = "cancelled", "execution turn fenced");
         let client = Arc::clone(self);
         ledger.runtime.spawn(async move {
             client.terminate_all(processes, false).await;
@@ -1358,7 +1358,7 @@ impl Client {
         if processes.is_empty() && ledger.drained(Some(turn)) {
             return None;
         }
-        tracing::info!(event_name = "cowboy.execution.turn_fenced", session = %self.session, %turn, processes = processes.len(), reason = "turn_end", "execution turn fenced");
+        tracing::info!(event_name = signal_codes::SignalCode::CowboyExecutionTurnFenced.as_str(), session = %self.session, %turn, processes = processes.len(), reason = "turn_end", "execution turn fenced");
         let (client, turn) = (Arc::clone(self), turn.to_owned());
         Some(async move {
             ledger

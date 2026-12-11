@@ -71,7 +71,7 @@ fn reply_response(reply: PostEditInspectReply) -> Response {
 fn log_canary_refusal(request: &PostEditInspectRequest, reason: &str) {
     if let Some(canary_id) = &request.canary_inspect_id {
         tracing::info!(
-            event_name = "cowboy.code.post_edit_inspect",
+            event_name = signal_codes::SignalCode::CowboyCodePostEditInspect.as_str(),
             session_id = %request.session_id,
             canary_inspect_id = %canary_id,
             path = %request.path,
@@ -598,7 +598,7 @@ async fn run_inspect_fenced(
     );
     if let Some(canary_id) = &request.canary_inspect_id {
         tracing::info!(
-            event_name = "cowboy.code.post_edit_inspect",
+            event_name = signal_codes::SignalCode::CowboyCodePostEditInspect.as_str(),
             session_id = %request.session_id,
             canary_inspect_id = %canary_id,
             path = %request.path,

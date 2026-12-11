@@ -1,4 +1,4 @@
-import { apiFetch } from "./httpClient";
+import { apiFetch, apiFetchJson } from "./httpClient";
 
 /** Opt-in, bounded info projection. An older Controller ignores the query
  * and returns its usual session info, with no activity_preview field. */
@@ -11,6 +11,6 @@ export async function readSessionActivity(
     { cache: "no-store", signal },
   );
   if (!response.ok) throw new Error("Session activity unavailable");
-  const value = (await response.json()) as { activity_preview?: unknown };
+  const value = (await apiFetchJson(response)) as { activity_preview?: unknown };
   return typeof value.activity_preview === "string" ? value.activity_preview : undefined;
 }

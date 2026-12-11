@@ -13,6 +13,7 @@
     clippy::must_use_candidate
 )]
 
+use signal_codes::{SignalCode, record_failure};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{Read as _, Write as _};
@@ -1039,7 +1040,10 @@ impl ProviderAuthService {
                     aad: &provider_auth_aad(&envelope),
                 },
             )
-            .map_err(|_| anyhow::anyhow!("sealing Provider credentials failed"))?;
+            .map_err(|error| {
+                record_failure(SignalCode::CowboyProviderVaultFailed, "seal", "AeadError");
+                anyhow::anyhow!("sealing Provider credentials failed: {error}")
+            })?;
         envelope.ciphertext = base64::engine::general_purpose::STANDARD.encode(ciphertext);
         envelope.signature = self
             .signer
@@ -1141,7 +1145,14 @@ impl ProviderAuthService {
                     ),
                 },
             )
-            .map_err(|_| anyhow::anyhow!("encrypting Provider auth vault failed"))?;
+            .map_err(|error| {
+                record_failure(
+                    SignalCode::CowboyProviderVaultFailed,
+                    "encrypt",
+                    "AeadError",
+                );
+                anyhow::anyhow!("encrypting Provider auth vault failed: {error}")
+            })?;
         Ok((
             base64::engine::general_purpose::STANDARD.encode(nonce),
             base64::engine::general_purpose::STANDARD.encode(ciphertext),
@@ -1185,7 +1196,14 @@ impl ProviderAuthService {
                     ),
                 },
             )
-            .map_err(|_| anyhow::anyhow!("Provider auth vault authentication failed"))
+            .map_err(|error| {
+                record_failure(
+                    SignalCode::CowboyProviderVaultFailed,
+                    "authenticate",
+                    "AeadError",
+                );
+                anyhow::anyhow!("Provider auth vault authentication failed: {error}")
+            })
     }
 }
 

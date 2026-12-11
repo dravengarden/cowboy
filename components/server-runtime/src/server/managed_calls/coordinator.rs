@@ -52,6 +52,7 @@ mod preflight;
 pub(in crate::server::managed_calls) mod readiness;
 mod replay;
 mod review_routing;
+mod signal_risk;
 pub use review_routing::{resolve_models, shadow_route};
 pub(super) mod risk_profile;
 mod turn_budget;
@@ -951,7 +952,7 @@ async fn start(
     if let Some(code) = agent_tools::capability_refusal(&policy, request.purpose.is_image()) {
         return error(code, "not_submitted");
     }
-    if let Err(refusal) = super::selection::require_risk_reason(&request) {
+    if let Err(refusal) = signal_risk::admit_review_risk(state, meta, ledger, &request).await {
         return refusal;
     }
     let own_family = agent_tools::own_family(&policy, &request);

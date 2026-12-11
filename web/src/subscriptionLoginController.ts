@@ -1,3 +1,4 @@
+import { apiFetchJson } from "./api/httpClient";
 import { eventsFrom, type ProviderLoginEvent } from "./providerAuthenticationOwner";
 
 export interface LoginScope { owner: string; dataset: string; account: string; provider: string }
@@ -150,7 +151,7 @@ export function subscriptionLogin(scope: LoginScope, ports: {
     // The auth/code endpoint and product auth reject 4xx before enqueueing.
     // A known rejection can be corrected; transport/5xx failures remain unknown.
     if (reply === "accepted" && response.status >= 400 && response.status < 500) throw new CodeRejected(response.status);
-    const value: unknown = await response.json().catch(() => undefined);
+    const value: unknown = await apiFetchJson(response).catch(() => undefined);
     if (!ports.current()) throw new Error("Account changed. Reopen subscriptions.");
     if (!response.ok) {
       const code = object(value) && object(value.error) && id(value.error.code) ? ` (${value.error.code})` : "";

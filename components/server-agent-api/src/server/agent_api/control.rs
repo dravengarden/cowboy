@@ -778,6 +778,16 @@ fn diagnostics_route(
             "/api/observability/overview",
             get(web::api_observability_overview),
         ),
+        "diagnostics.signal_digest" => (
+            "GET",
+            "/api/observability/signal-digest",
+            get(web::api_signal_digest),
+        ),
+        "diagnostics.signal_triage" => (
+            "POST",
+            "/api/observability/signal-triage",
+            post(web::api_signal_triage),
+        ),
         "diagnostics.ui_anomalies" => (
             "GET",
             "/api/observability/ui-anomalies",

@@ -177,7 +177,7 @@ pub(in crate::server::managed_calls) fn record(record: &Record) {
         .and_then(|r| r.pointer("/reused_from/call_id"))
         .is_some();
     tracing::info!(
-        event_name = "cowboy.call.finished",
+        event_name = signal_codes::SignalCode::CowboyCallFinished.as_str(),
         call_id = %record.call_id,
         parent_session_id = %record.placement.parent_session_id,
         provider = %record.provider,
@@ -215,7 +215,7 @@ pub(in crate::server::managed_calls) fn record(record: &Record) {
             _ => "other",
         });
     tracing::info!(
-        event_name = "cowboy.review.finished",
+        event_name = signal_codes::SignalCode::CowboyReviewFinished.as_str(),
         call_id = %record.call_id,
         parent_session_id = %record.placement.parent_session_id,
         provider = %record.provider,

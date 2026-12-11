@@ -4,6 +4,7 @@ import {
   ProtobufTraceSerializer,
 } from "@opentelemetry/otlp-transformer";
 import { newUuid } from "./uuid.ts";
+import { recordClientSignalDrop } from "./uiTelemetry";
 
 export type OtlpSignal = "logs" | "metrics" | "traces";
 export const OTLP_MAX_BODY = 24 * 1024;
@@ -64,6 +65,7 @@ export class OtlpTransport {
       this.pendingItems + items > MAX_ITEMS
     ) {
       this.health.droppedBatches++;
+      recordClientSignalDrop(items,"otlp_overflow","otlp");
       return false;
     }
     this.queue.push({
@@ -83,6 +85,7 @@ export class OtlpTransport {
       if (b === this.inFlight) return true;
       if (this.now() - b.born < this.maxAge && b.attempts < 5) return true;
       this.health.droppedBatches++;
+      recordClientSignalDrop(b.items,"otlp_retry_exhausted","otlp");
       return false;
     });
   }
@@ -153,9 +156,13 @@ export class OtlpTransport {
             throw new Error("Invalid OTLP receipt");
           }
           this.health.rejectedItems += count;
+          recordClientSignalDrop(count,"otlp_rejected","otlp");
         } else {
           retry = [429, 502, 503, 504].includes(response.status);
-          if (!retry) this.health.failedBatches++;
+          if (!retry) {
+            this.health.failedBatches++;
+            recordClientSignalDrop(batch.items,"otlp_rejected","otlp");
+          }
           await response.body?.cancel();
         }
       } catch {
@@ -163,6 +170,7 @@ export class OtlpTransport {
         // not duplicate that delivery. Only pre-response network errors retry.
         retry = !responded && !this.stopped;
         this.health.failedBatches++;
+        if(responded)recordClientSignalDrop(batch.items,"otlp_receipt_invalid","otlp");
       } finally {
         clearTimeout(timeout);
         this.active = undefined;

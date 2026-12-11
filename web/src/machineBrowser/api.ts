@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "../api/httpClient";
 /** Typed client for the Controller's Machine browser routes under
  * `/api/provider-accounts/{account}/browser*`, the shapes they answer with and
  * the people-facing text for refusal codes and lifecycle reasons. Codes stay in
@@ -395,7 +396,7 @@ function targetBody(target: BrowserTarget): { machine_id: string; instance: Brow
 }
 
 export function createMachineBrowserApi(
-  fetchImpl: BrowserFetch = (input, init) => fetch(input, init),
+  fetchImpl: BrowserFetch = (input, init) => apiFetch(input, init),
 ): MachineBrowserApi {
   async function call<T>(
     path: string,
@@ -406,7 +407,7 @@ export function createMachineBrowserApi(
     const response = await fetchImpl(path, { ...init, cache: "no-store", signal });
     let body: unknown = null;
     try {
-      body = await response.json();
+      body = await apiFetchJson(response);
     } catch {
       body = null;
     }

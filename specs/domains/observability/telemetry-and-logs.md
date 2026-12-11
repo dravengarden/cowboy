@@ -45,6 +45,7 @@ Source: `src/logs/capture.rs`, `src/logs/reason.rs`, `src/logs/storage.rs`.
 - Verified-by: `test:src/logs/tests.rs::queue_overflow_keeps_the_reserved_failure_lane_and_reports_lost_evidence`
 - Verified-by: `test:src/logs/tests.rs::storage_failure_is_visible_after_recovery_without_claiming_durability`
 - Verified-by: `test:src/logs/tests.rs::incomplete_shutdown_flush_is_explicit_in_coverage`
+- Verified-by: `test:src/observability.rs::frontend_performance_write_failure_records_cause_and_last_error_code`
 
 ### req-v10004: Bounded query and aggregate semantics
 
@@ -121,9 +122,12 @@ Source: `components/server-telemetry/src/server/telemetry_binding.rs`,
 
 ### req-v10008: UI anomaly evidence and scoped reads
 
-High-detail UI diagnostics are separate bounded best-effort records;
-backpressure drops must not induce interaction-time retries. Normalize
-and sanitize records. Analytical overview/anomaly reads return no-store
+High-detail UI diagnostics are separate bounded records; backpressure must
+not induce interaction-time retries, and loss is spooled within a bound or
+reported (`req-fs5spn`), never silent. Ingestion validates codes against the
+signal registry, retains unknown codes as `signals.unknown_code` with
+`submitted_code`, and deduplicates uploads by `batch_id`. Normalize and
+sanitize records. Analytical overview/anomaly reads return no-store
 responses, with Product scope limited to the authenticated owner (all only
 for auth-off or authorized admin reads). Anomaly cursors survive rotation;
 incomplete scans must not issue a continuation cursor.
@@ -135,6 +139,7 @@ Source: `src/ui_logs.rs`,
 - Verified-by: `test:src/ui_logs.rs::ui_anomalies_require_exact_owner_and_report_degraded_retention`
 - Verified-by: `test:src/ui_logs.rs::analytical_ui_anomalies_content_keyset_survives_rotation_and_byte_trimming`
 - Verified-by: `test:src/ui_logs.rs::analytical_ui_anomalies_fixed_validation_and_no_cursor_on_incomplete_scan`
+- Verified-by: test:src/ui_logs.rs::unknown_codes_are_retained_with_submitted_code_and_batches_dedupe
 
 ### req-v10009: Analytical budgets and completeness
 

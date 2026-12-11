@@ -1,3 +1,4 @@
+import { apiFetchJson } from "../api/httpClient";
 import type { ClientSnapshot, Mutation } from "@cowboy/state-sync";
 import { draftContent, type DraftContent, type DraftDocument, type DraftMetadata, type DraftMutationArgs, draftMutators } from "./model";
 
@@ -30,7 +31,7 @@ export async function requestPurgeDrafts(
       method: "POST",
       body: JSON.stringify({ targets: batch }),
     });
-    const body = await response.json().catch(() => null) as {
+    const body = await apiFetchJson(response).catch(() => null) as {
       error?: string;
       purged?: unknown;
       entries?: unknown;

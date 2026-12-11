@@ -1,1 +1,9 @@
-null
+{
+  "change": "chg-jjpyt5",
+  "pin": "80e30835a2f7445a3773419dd9c904336a8f859a",
+  "files": {
+    "Cargo.lock": "27e0ab0023850369427eb9bc2356a234a2b393a24cdf51f06255397d4be65418",
+    "Cargo.toml": "d9c3146a834cdf9462d58152f2a984ca8271163df9bddb07c83382ca55a69af7",
+    "components/store/Cargo.toml": "76ea763a4c044d248f6df6fa423329b2671000387a692e4f56d8142ddf823349"
+  }
+}

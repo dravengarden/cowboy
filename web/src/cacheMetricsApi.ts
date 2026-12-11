@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "./api/httpClient";
 import { expectHttpOk } from "./httpResponse";
 import type { MetricSegment } from "./InfoMetricVisuals";
 
@@ -183,11 +184,11 @@ export async function fetchAccountCacheMetrics(
   window: CacheMetricsWindow,
   signal?: AbortSignal,
 ): Promise<AccountCacheMetricsResponse> {
-  const response = await fetch(accountCacheMetricsUrl(accountId, window), {
+  const response = await apiFetch(accountCacheMetricsUrl(accountId, window), {
     ...(signal ? { signal } : {}),
   });
   await expectHttpOk(response, "Could not load account cache metrics");
-  return (await response.json()) as AccountCacheMetricsResponse;
+  return (await apiFetchJson(response)) as AccountCacheMetricsResponse;
 }
 
 export async function fetchSessionCacheMetrics(
@@ -195,11 +196,11 @@ export async function fetchSessionCacheMetrics(
   limit = 25,
   signal?: AbortSignal,
 ): Promise<SessionCacheMetricsResponse> {
-  const response = await fetch(sessionCacheMetricsUrl(sessionId, limit), {
+  const response = await apiFetch(sessionCacheMetricsUrl(sessionId, limit), {
     ...(signal ? { signal } : {}),
   });
   await expectHttpOk(response, "Could not load session cache metrics");
-  return (await response.json()) as SessionCacheMetricsResponse;
+  return (await apiFetchJson(response)) as SessionCacheMetricsResponse;
 }
 
 export function formatCompactTokens(tokens: number | null | undefined, saturated = false): string {

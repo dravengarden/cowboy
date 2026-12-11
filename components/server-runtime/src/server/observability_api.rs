@@ -286,6 +286,66 @@ pub async fn api_observability_ui_anomalies(
     )
 }
 
+pub async fn api_signal_digest(
+    State(state): State<Arc<AppState>>,
+    authenticated: Option<Extension<AuthenticatedProductRequest>>,
+    headers: HeaderMap,
+    query: Result<
+        Query<super::signal_digest::DigestQuery>,
+        axum::extract::rejection::QueryRejection,
+    >,
+) -> Response {
+    let scope = match observability_scope(&state, authenticated, &headers) {
+        Ok(scope) => scope,
+        Err(status) => return no_store(status.into_response()),
+    };
+    let Query(query) = match query {
+        Ok(query) => query,
+        Err(_error) => {
+            return analytical_bad_request(
+                "signal_digest accepts day (UTC epoch day), offset, limit <= 50",
+            );
+        }
+    };
+    no_store(
+        match super::signal_digest::read(&state, scope, query).await {
+            Ok(value) => Json(value).into_response(),
+            Err(error) if error.to_string().starts_with("digest_read_busy:") => {
+                analytical_read_error(cowboy::observability_overview::ReadError::Busy)
+            }
+            Err(error) => {
+                super::signal_digest::report_api_failure("read", &error);
+                StatusCode::SERVICE_UNAVAILABLE.into_response()
+            }
+        },
+    )
+}
+
+pub async fn api_signal_triage(
+    State(state): State<Arc<AppState>>,
+    authenticated: Option<Extension<AuthenticatedProductRequest>>,
+    headers: HeaderMap,
+    Json(request): Json<super::signal_digest::TriageRequest>,
+) -> Response {
+    let scope = match observability_scope(&state, authenticated, &headers) {
+        Ok(scope) => scope,
+        Err(status) => return no_store(status.into_response()),
+    };
+    no_store(
+        match super::signal_digest::change(&state, scope, request).await {
+            Ok(value) => Json(value).into_response(),
+            Err(error) => {
+                super::signal_digest::report_api_failure("triage", &error);
+                (
+                    StatusCode::BAD_REQUEST,
+                    "triage update refused; check key, action and deployed regression lock",
+                )
+                    .into_response()
+            }
+        },
+    )
+}
+
 pub async fn api_otlp(
     State(state): State<Arc<AppState>>,
     Extension(authenticated): Extension<AuthenticatedProductRequest>,
@@ -355,7 +415,13 @@ pub async fn api_ui_logs(
         .ui_logs
         .submit(&authenticated.principal.user_id, batch)
     {
-        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Ok(
+            crate::ui_logs::UiLogAdmission::Accepted(_) | crate::ui_logs::UiLogAdmission::Duplicate,
+        ) => StatusCode::NO_CONTENT.into_response(),
+        Ok(crate::ui_logs::UiLogAdmission::Dropped) => {
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+        Err("UI batch principal changed") => StatusCode::FORBIDDEN.into_response(),
         Err(_) => StatusCode::BAD_REQUEST.into_response(),
     }
 }

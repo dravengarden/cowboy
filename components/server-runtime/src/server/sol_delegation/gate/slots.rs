@@ -127,7 +127,7 @@ pub(in crate::server) fn register<T>(
     if let Some(slot) = reservation.as_mut() {
         slot.release(&mut counts);
         tracing::info!(
-            event_name = "cowboy.delegation.started",
+            event_name = signal_codes::SignalCode::CowboyDelegationStarted.as_str(),
             preset = slot.preset,
             "policy executor registered"
         );

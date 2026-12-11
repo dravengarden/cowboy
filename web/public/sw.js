@@ -31,6 +31,19 @@ self.addEventListener("cowboy:device-challenge", (event) => {
     client?.postMessage({ type: "cowboy.device-challenge", detail: event.detail });
   }).catch(() => {});
 });
+// A cache exception is content-free evidence. Forward only a closed cause
+// class to one controlled page; never a request URL, body or raw message.
+async function reportCacheFailure(error) {
+  const known = ["QuotaExceededError", "SecurityError", "InvalidStateError", "TypeError", "Error"];
+  const cause = known.includes(error?.name) ? error.name : "unknown_error";
+  try {
+    const clients = await self.clients.matchAll({ type: "window" });
+    const client = clients.find((candidate) => candidate.visibilityState === "visible") ?? clients[0];
+    client?.postMessage({ type: "cowboy.cache-failure", cause });
+  } catch (failure) {
+    console.warn("cache failure report unavailable", known.includes(failure?.name) ? failure.name : "unknown_error");
+  }
+}
 const ASSET_CACHE = `${VERSION}-assets`;
 // The app shell ("/" — index.html). Served from here first; see the header.
 // A redeploy is never pinned away: every launch refreshes this cache in the
@@ -348,7 +361,8 @@ function refreshShell(candidate) {
       if (await rollbackAttempts() > 0) return false;
       await (await caches.open(SHELL_CACHE)).put("/", response);
       return true;
-    } catch {
+    } catch (error) {
+      await reportCacheFailure(error);
       return false;
     }
   })().finally(() => {
@@ -525,7 +539,7 @@ self.addEventListener("fetch", (event) => {
         return fetch(request).then((resp) => {
           if (validBootAsset(url, resp)) {
             const copy = resp.clone();
-            void caches.open(ASSET_CACHE).then((c) => c.put(request, copy));
+            void caches.open(ASSET_CACHE).then((c) => c.put(request, copy)).catch(reportCacheFailure);
           }
           return resp;
         });
@@ -544,7 +558,7 @@ self.addEventListener("fetch", (event) => {
         return fetch(request).then((resp) => {
           if (resp.ok && resp.type === "basic") {
             const copy = resp.clone();
-            void caches.open(ASSET_CACHE).then((cache) => cache.put(request, copy));
+            void caches.open(ASSET_CACHE).then((cache) => cache.put(request, copy)).catch(reportCacheFailure);
           }
           return resp;
         });
@@ -569,7 +583,7 @@ self.addEventListener("fetch", (event) => {
             resp.headers.get("cache-control")?.includes("immutable");
           if (resp.ok && resp.type === "basic" && cacheable) {
             const copy = resp.clone();
-            void caches.open(HISTORY_CACHE).then((c) => c.put(request, copy));
+            void caches.open(HISTORY_CACHE).then((c) => c.put(request, copy)).catch(reportCacheFailure);
           }
           return resp;
         });

@@ -1417,6 +1417,7 @@ pub mod static_web;
 pub use static_web::*;
 
 pub mod observability_api;
+mod signal_digest;
 pub use observability_api::*;
 
 pub mod upgrade_api;

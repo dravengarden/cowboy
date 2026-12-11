@@ -471,7 +471,7 @@ pub fn until_terminated(
         tokio::select! {
             result = worker => result,
             _ = terminate.recv() => {
-                tracing::info!(event_name = "cowboy.worker.terminated", %session, "worker stopped by SIGTERM");
+                tracing::info!(event_name = signal_codes::SignalCode::CowboyWorkerTerminated.as_str(), %session, "worker stopped by SIGTERM");
                 Ok(())
             }
         }
@@ -491,12 +491,12 @@ pub async fn run_until_terminated(args: WorkerArgs) -> Result<()> {
     tokio::select! {
         result = &mut worker => result,
         _ = terminate.recv() => {
-            tracing::info!(event_name = "cowboy.worker.terminated", %session, "worker received SIGTERM; settling execution ledger");
+            tracing::info!(event_name = signal_codes::SignalCode::CowboyWorkerTerminated.as_str(), %session, "worker received SIGTERM; settling execution ledger");
             let _ = sigterm_tx.send(());
             let result = match tokio::time::timeout(Duration::from_secs(13), &mut worker).await {
                 Ok(result) => result,
                 Err(_) => {
-                    tracing::warn!(event_name = "cowboy.worker.terminated_timeout", %session, "worker SIGTERM settlement bound reached; durable ledger retains remaining obligations");
+                    tracing::warn!(event_name = signal_codes::SignalCode::CowboyWorkerTerminatedTimeout.as_str(), %session, "worker SIGTERM settlement bound reached; durable ledger retains remaining obligations");
                     Ok(())
                 }
             };

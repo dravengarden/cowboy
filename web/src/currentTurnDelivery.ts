@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "./api/httpClient";
 import { networkLoad } from "./networkUiTelemetry";
 import { currentTurnReporter } from "./deliveryUiTelemetry";
 export type CurrentTurnOutcome =
@@ -87,7 +88,7 @@ export async function captureDeliveryTarget(
     if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
     const started = performance.now();
     try {
-      response = await fetch(
+      response = await apiFetch(
         `/api/sessions/${encodeURIComponent(session)}/delivery-options`,
         {
           signal: AbortSignal.timeout(5000),
@@ -107,7 +108,7 @@ export async function captureDeliveryTarget(
       ? failure
       : new Error("Delivery options are unavailable.");
   }
-  const options = await response.json() as { target?: DeliveryTarget | null };
+  const options = await apiFetchJson(response) as { target?: DeliveryTarget | null };
   if (!options.target) {
     throw new Error("The active turn is no longer available.");
   }
@@ -126,7 +127,7 @@ export async function deliverCurrentTurn(
     nextCheckpoint?: boolean;
     consumeSource?: { kind: "draft" | "queued"; id: string };
   } | null,
-  request: typeof fetch = fetch,
+  request: typeof apiFetch = apiFetch,
 ): Promise<CurrentTurnOutcome> {
   const root = `/api/sessions/${encodeURIComponent(session)}`;
   const deadline = Date.now() + 35_000;
@@ -134,6 +135,7 @@ export async function deliverCurrentTurn(
   try {
     let response = payload === null
       ? await request(`${root}/delivery/${encodeURIComponent(operation)}`, {
+        expectedStatuses: [404],
         signal: AbortSignal.timeout(5000),
       })
       : await request(`${root}/prompt`, {
@@ -156,7 +158,7 @@ export async function deliverCurrentTurn(
     if (payload === null && response.status === 404) return settle("unknown");
     for (let attempt = 0; attempt < 32 && Date.now() < deadline; attempt++) {
       if (!response.ok) return settle("unknown");
-      const receipt = await response.json() as { status?: string };
+      const receipt = await apiFetchJson(response) as { status?: string };
       if (
         receipt.status === "injected" || receipt.status === "submitted" ||
         receipt.status === "not_delivered"
@@ -169,7 +171,7 @@ export async function deliverCurrentTurn(
       await new Promise((resolve) => setTimeout(resolve, 1000));
       response = await request(
         `${root}/delivery/${encodeURIComponent(operation)}`,
-        { signal: AbortSignal.timeout(5000) },
+        { signal: AbortSignal.timeout(5000), attempt: attempt + 2, expectedStatuses: [404] },
       );
     }
   } catch {

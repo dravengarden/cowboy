@@ -1,3 +1,4 @@
+import { apiFetchJson } from "./api/httpClient";
 import { useEffect, useRef, useState } from "react";
 import { fetchSessionMaintenanceRaw, updateMachineMaintenanceRaw } from "./api/sessionApi";
 import { expectHttpOk } from "./httpResponse";
@@ -57,7 +58,7 @@ export function useSessionMaintenanceController() {
       try {
         const response = await fetchSessionMaintenanceRaw(controller.signal);
         await expectHttpOk(response, "Could not load automatic maintenance");
-        const next = (await response.json()) as MaintenanceMachine[];
+        const next = (await apiFetchJson(response)) as MaintenanceMachine[];
         if (!controller.signal.aborted && observed === revision.current) {
           setRows(next);
           setLoaded(true);
@@ -90,7 +91,7 @@ export function useSessionMaintenanceController() {
     try {
       const response = await updateMachineMaintenanceRaw(row.machine.id, { [key]: value });
       await expectHttpOk(response, "Could not save automatic maintenance");
-      const policy = (await response.json()) as MaintenancePolicy;
+      const policy = (await apiFetchJson(response)) as MaintenancePolicy;
       revision.current += 1;
       setRows((previous) =>
         previous.map((item) => (item.machine.id === row.machine.id ? { ...item, policy } : item)),

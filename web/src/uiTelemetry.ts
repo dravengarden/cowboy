@@ -1,33 +1,41 @@
-// Zero-jank, best-effort async UI diagnostic logger for Transcript scroll and
-// RichText composer events.
-//
-// Design invariants:
-// 1. Hot-path recording is O(1) in-memory object push only: zero DOM reads,
-//    zero JSON serialization, zero timers per event, zero network calls.
-// 2. Serialization and upload wait for browser idle time outside active
-//    scrolling or IME composition, using `priority: "low"` so interactive UX
-//    and WebSocket/API traffic are never contested.
-// 3. Occasional loss is intentional: ring-buffer overflow and upload errors
-//    drop silently without retry storms or unbounded memory growth.
-// 4. Content-free: never log document text, prompts, or clipboard contents.
+import { SignalRing } from "./uiSignalRing";
+// Content-free failure/anomaly capture. Recording is a bounded in-memory
+// operation; persistence, serialization and retry live on the idle lane.
+
+import {
+  SignalSpool,
+  DEFAULT_SPOOL_LIMITS,
+  dropEvent,
+  prepareSpoolBatch,
+  settleSpoolBatch,
+  spoolItem,
+  type BoundSpool,
+  type DropCause,
+  type SpoolLimits,
+} from "./uiSignalSpool";
+import { productSyncPrincipal } from "./productSyncIdentity";
+import { productSessionSignal, ProductSessionEndEvent } from "./productSessionEnd";
+import { PRODUCT_AUTH_COOKIE_CHANGED_EVENT, PRODUCT_AUTH_SESSION_EVENT } from "./productAuthEvents";
+import { SignalCodes } from "./signalCodes.generated";
+import { discardSignal } from "./discardSignal";
+import {
+  SIGNAL_DESCRIPTIONS,
+  SIGNAL_FIELDS,
+  UI_SIGNAL_CODES,
+  UI_TELEMETRY_DOMAINS,
+  type UiSignalCode,
+  type UiTelemetryDomain,
+} from "./signalCodes.generated";
+export { UI_TELEMETRY_DOMAINS, type UiTelemetryDomain } from "./signalCodes.generated";
 
 export type UiTelemetryLevel = "debug" | "info" | "warn" | "error";
-export const UI_TELEMETRY_DOMAINS = [
-  "transcript",
-  "richtext",
-  "draft",
-  "queue",
-  "delivery",
-  "network",
-] as const;
-export type UiTelemetryDomain = (typeof UI_TELEMETRY_DOMAINS)[number];
 export type UiTelemetryScalar = string | number | boolean | null;
 export type UiTelemetryFields = Record<string, UiTelemetryScalar | undefined>;
 
 export interface UiTelemetryRecord {
   ts_ms: number;
   level: "debug" | "info" | "warning" | "error";
-  code: string;
+  code: UiSignalCode;
   trace_id?: string;
   msg: string;
   fields: Record<string, UiTelemetryScalar>;
@@ -38,6 +46,8 @@ export interface UiTelemetryBatchPayload {
   surface: "mobile" | "tablet" | "desktop";
   build: string;
   events: UiTelemetryRecord[];
+  batch_id: string;
+  principal: string;
 }
 
 export interface UiTelemetryOptions {
@@ -51,7 +61,17 @@ export interface UiTelemetryOptions {
   rateWindowMs?: number;
   rateBudgetPerDomain?: number;
   now?: () => number;
-  send?: (url: string, body: string, keepalive: boolean) => Promise<void> | void;
+  send?: (
+    url: string,
+    body: string,
+    keepalive: boolean,
+    signal?: AbortSignal,
+  ) => Promise<number | void> | number | void;
+  principal?: () => string | undefined;
+  online?: () => boolean;
+  openSpool?: () => Promise<BoundSpool | null>;
+  withLease?: (key: string, drain: () => Promise<void>) => Promise<void>;
+  spoolLimits?: Partial<SpoolLimits>;
   scheduleIdle?: (cb: () => void) => () => void;
   identity?: () => {
     platform: "ios" | "macos" | "web";
@@ -72,8 +92,7 @@ const DEFAULT_RATE_BUDGET = 48;
 const MAX_FIELDS_PER_RECORD = 36;
 const SENSITIVE_KEY_RE =
   /token|secret|password|authorization|cookie|clipboard|prompt|raw_text|document_text|selection_text|content_text|inner_html/i;
-const VALID_CODE_RE =
-  /^(?:transcript|richtext|draft|queue|delivery|network)\.[a-zA-Z0-9_.-]{1,84}$/;
+const VALID_CODES = new Set<string>(UI_SIGNAL_CODES);
 const VALID_TOKEN_RE = /^[a-zA-Z0-9_.:-]{1,64}$/;
 
 interface RateState {
@@ -133,10 +152,13 @@ function defaultScheduleIdle(cb: () => void): () => void {
   return () => globalThis.clearTimeout(timer);
 }
 
-function defaultSend(url: string, body: string, keepalive: boolean): Promise<void> {
-  if (globalThis.navigator?.onLine === false) return Promise.resolve();
-  const controller = keepalive ? undefined : new AbortController();
-  const timeout = controller ? globalThis.setTimeout(() => controller.abort(), 6_000) : undefined;
+async function defaultSend(
+  url: string,
+  body: string,
+  keepalive: boolean,
+  signal?: AbortSignal,
+): Promise<number> {
+  const timeout = AbortSignal.timeout(6000);
   const init: RequestInit & { priority?: "low" } = {
     method: "POST",
     credentials: "same-origin",
@@ -145,15 +167,10 @@ function defaultSend(url: string, body: string, keepalive: boolean): Promise<voi
     body,
     keepalive,
     priority: "low",
-    ...(controller ? { signal: controller.signal } : {}),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   };
-  return globalThis
-    .fetch(url, init)
-    .then(() => undefined)
-    .catch(() => undefined)
-    .finally(() => {
-      if (timeout !== undefined) globalThis.clearTimeout(timeout);
-    });
+  const response = await globalThis.fetch(url, init);
+  return response.status;
 }
 
 export function round1(value: number): number {
@@ -169,14 +186,29 @@ export function sanitizeUiTraceId(
   return cleaned ? `${prefix}:${cleaned}` : undefined;
 }
 
-function sanitizeFields(input: UiTelemetryFields | undefined): Record<string, UiTelemetryScalar> {
+export function sanitizeFields(
+  code: keyof typeof SIGNAL_FIELDS,
+  input: UiTelemetryFields | undefined,
+): Record<string, UiTelemetryScalar> {
   if (!input) return {};
   const out: Record<string, UiTelemetryScalar> = {};
+  const schema = SIGNAL_FIELDS[code] as Record<string, string> | undefined;
+  if (!schema) return out;
   let count = 0;
   for (const [key, value] of Object.entries(input)) {
     if (count >= MAX_FIELDS_PER_RECORD) break;
     if (value === undefined) continue;
-    if (!VALID_TOKEN_RE.test(key) || SENSITIVE_KEY_RE.test(key)) continue;
+    if (!VALID_TOKEN_RE.test(key) || SENSITIVE_KEY_RE.test(key) || !Object.hasOwn(schema, key))
+      continue;
+    const kind = schema[key];
+    if (
+      kind !== "scalar" &&
+      !(kind === "string" && typeof value === "string") &&
+      !(kind === "boolean" && typeof value === "boolean") &&
+      !(kind === "number" && typeof value === "number") &&
+      !(kind === "integer" && Number.isInteger(value))
+    )
+      continue;
     if (typeof value === "number") {
       if (!Number.isFinite(value)) continue;
       out[key] = Number.isInteger(value) ? value : round1(value);
@@ -205,9 +237,11 @@ function domainMap<T>(create: () => T): Record<UiTelemetryDomain, T> {
 
 export class UiTelemetryClient {
   private readonly endpoint: string;
-  private readonly maxQueue: number;
-  private readonly maxBatch: number;
-  private readonly maxBodyBytes: number;
+  private readonly limits: SpoolLimits;
+  private readonly spool: SignalSpool;
+  private readonly principal: () => string | undefined;
+  private readonly online: () => boolean;
+  private readonly withLease: UiTelemetryOptions["withLease"];
   private readonly flushIntervalMs: number;
   private readonly batchThreshold: number;
   private readonly breadcrumbLimit: number;
@@ -218,12 +252,20 @@ export class UiTelemetryClient {
   private readonly scheduleIdle: NonNullable<UiTelemetryOptions["scheduleIdle"]>;
   private readonly identity: NonNullable<UiTelemetryOptions["identity"]>;
 
-  private queue: UiTelemetryRecord[] = [];
+  private readonly queue: SignalRing;
   private breadcrumbs = domainMap<UiTelemetryRecord[]>(() => []);
   private rate = domainMap<RateState>(() => ({ windowStart: 0, count: 0, dropped: 0 }));
   private busy = { scroll: false, ime: false };
   private signedOut = false;
-  private inFlight = false;
+  private inFlight: Promise<void> | undefined;
+  private active: AbortController | undefined;
+  private owner: string | undefined;
+  private authPaused = false;
+  private wakeRetry = false;
+  private sealPromise: Promise<void> | undefined;
+  private pendingLoss: Partial<Record<DropCause, number>> = {};
+  private storageReported = false;
+  private lossRestored = false;
   private cancelIdleFlush: (() => void) | null = null;
   private intervalId: ReturnType<typeof setInterval> | null = null;
   private readonly bootTag = Math.floor(Math.random() * 0x1000000).toString(36);
@@ -232,22 +274,30 @@ export class UiTelemetryClient {
 
   constructor(options: UiTelemetryOptions = {}) {
     this.endpoint = options.endpoint ?? DEFAULT_ENDPOINT;
-    this.maxQueue = options.maxQueue ?? DEFAULT_MAX_QUEUE;
-    this.maxBatch = options.maxBatch ?? DEFAULT_MAX_BATCH;
-    this.maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+    this.queue = new SignalRing(Math.max(1, options.maxQueue ?? DEFAULT_MAX_QUEUE));
+    this.principal = options.principal ?? (() => "fixture");
+    this.online = options.online ?? (() => globalThis.navigator?.onLine !== false);
+    this.withLease = options.withLease;
+    this.limits = {
+      ...DEFAULT_SPOOL_LIMITS,
+      ...options.spoolLimits,
+      maxBatch: options.maxBatch ?? DEFAULT_MAX_BATCH,
+      maxBodyBytes: options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
+    };
     this.flushIntervalMs = options.flushIntervalMs ?? DEFAULT_FLUSH_INTERVAL_MS;
     this.batchThreshold = options.batchThreshold ?? DEFAULT_BATCH_THRESHOLD;
     this.breadcrumbLimit = options.breadcrumbLimit ?? DEFAULT_BREADCRUMB_LIMIT;
     this.rateWindowMs = options.rateWindowMs ?? DEFAULT_RATE_WINDOW_MS;
     this.rateBudget = options.rateBudgetPerDomain ?? DEFAULT_RATE_BUDGET;
     this.now = options.now ?? (() => Date.now());
+    this.spool = new SignalSpool(this.limits, this.now, options.openSpool);
     this.send = options.send ?? defaultSend;
     this.scheduleIdle = options.scheduleIdle ?? defaultScheduleIdle;
     this.identity = options.identity ?? defaultIdentity;
   }
 
   get pendingCount(): number {
-    return this.queue.length;
+    return this.queue.length + this.spool.pending;
   }
 
   get droppedCount(): number {
@@ -270,18 +320,49 @@ export class UiTelemetryClient {
     }
   }
 
-  setSignedOut(value: boolean): void {
-    this.signedOut = value;
-    if (value) {
-      this.clear();
-    }
+  sealAndClear(): Promise<void> {
+    if (this.sealPromise) return this.sealPromise;
+    this.signedOut = true;
+    this.active?.abort();
+    this.clear();
+    this.stop();
+    this.sealPromise = (this.inFlight ?? Promise.resolve()).then(() => this.spool.clear());
+    return this.sealPromise;
   }
 
   clear(): void {
-    this.queue = [];
+    this.queue.clear();
+    this.pendingLoss = {};
     for (const domain of UI_TELEMETRY_DOMAINS) this.breadcrumbs[domain] = [];
     this.cancelIdleFlush?.();
     this.cancelIdleFlush = null;
+  }
+
+  private admit(domain: UiTelemetryDomain, code: UiSignalCode): boolean {
+    const owner = this.principal();
+    if (this.signedOut || !owner || !VALID_CODES.has(code) || !code.startsWith(`${domain}.`))
+      return false;
+    if (this.owner !== undefined && this.owner !== owner) {
+      // A page lifetime never rebinds to another principal. Seal memory now;
+      // its borrowed dataset is cleared by the existing sign-out barrier.
+      this.signedOut = true;
+      this.queue.clear();
+      return false;
+    }
+    this.owner = owner;
+    return true;
+  }
+
+  reconnect(): void {
+    this.wakeRetry = true;
+    this.requestIdleFlush();
+  }
+
+  resumeAuthenticated(): void {
+    if (this.owner === this.principal() && !this.signedOut) {
+      this.authPaused = false;
+      this.reconnect();
+    }
   }
 
   start(): void {
@@ -304,19 +385,19 @@ export class UiTelemetryClient {
    *  an anomaly subsequently flushes the breadcrumb ring). */
   breadcrumb(
     domain: UiTelemetryDomain,
-    code: string,
-    msg: string,
+    code: UiSignalCode,
+    _msg: string,
     fields?: UiTelemetryFields,
     traceId?: string,
   ): void {
-    if (this.signedOut || !VALID_CODE_RE.test(code)) return;
+    if (!this.admit(domain, code)) return;
     const record: UiTelemetryRecord = {
       ts_ms: this.now(),
       level: "debug",
       code,
       ...(traceId && VALID_TOKEN_RE.test(traceId) ? { trace_id: traceId } : {}),
-      msg: msg.slice(0, 200),
-      fields: sanitizeFields(fields),
+      msg: SIGNAL_DESCRIPTIONS[code],
+      fields: sanitizeFields(code, fields),
     };
     this.pushBreadcrumb(domain, record);
   }
@@ -326,24 +407,29 @@ export class UiTelemetryClient {
   record(
     domain: UiTelemetryDomain,
     level: UiTelemetryLevel,
-    code: string,
-    msg: string,
+    code: UiSignalCode,
+    _msg: string,
     fields?: UiTelemetryFields,
     traceId?: string,
   ): void {
-    if (this.signedOut || !VALID_CODE_RE.test(code)) return;
+    if (!this.admit(domain, code)) return;
     const ts = this.now();
-    const sanitized = sanitizeFields(fields);
+    const sanitized = sanitizeFields(code, fields);
     const record: UiTelemetryRecord = {
       ts_ms: ts,
       level: normalizeLevel(level),
       code,
       ...(traceId && VALID_TOKEN_RE.test(traceId) ? { trace_id: traceId } : {}),
-      msg: msg.slice(0, 200),
+      msg: SIGNAL_DESCRIPTIONS[code],
       fields: sanitized,
     };
     this.pushBreadcrumb(domain, record);
 
+    // Low-severity traffic must not consume the failure lane's admission.
+    if (level === "warn" || level === "error") {
+      this.enqueue(record);
+      return;
+    }
     const rate = this.rate[domain];
     if (ts - rate.windowStart >= this.rateWindowMs) {
       const prevDropped = rate.dropped;
@@ -356,13 +442,11 @@ export class UiTelemetryClient {
     }
     if (rate.count >= this.rateBudget) {
       rate.dropped += 1;
+      this.noteLoss("rate_limit", 1);
       return;
     }
     rate.count += 1;
     this.enqueue(record);
-    if (this.queue.length >= this.batchThreshold) {
-      this.requestIdleFlush();
-    }
   }
 
   /** Record an anomaly event and flush the domain's recent breadcrumb ring
@@ -371,12 +455,12 @@ export class UiTelemetryClient {
    *  the ring buffer). */
   anomaly(
     domain: UiTelemetryDomain,
-    code: string,
-    msg: string,
+    code: UiSignalCode,
+    _msg: string,
     fields?: UiTelemetryFields,
     traceId?: string,
   ): void {
-    if (this.signedOut || !VALID_CODE_RE.test(code)) return;
+    if (!this.admit(domain, code)) return;
     const ts = this.now();
     const incident = `inc-${this.bootTag}-${++this.incidentSeq}`;
     const recent = this.breadcrumbs[domain];
@@ -395,21 +479,19 @@ export class UiTelemetryClient {
       }
       this.breadcrumbs[domain] = [];
     }
-    const sanitized = sanitizeFields(fields);
+    const sanitized = sanitizeFields(code, fields);
     sanitized.incident = incident;
     if (this.queueDropped > 0) {
       sanitized.queue_dropped = this.queueDropped;
-      this.queueDropped = 0;
     }
     this.enqueue({
       ts_ms: ts,
       level: "warning",
       code,
       ...(traceId && VALID_TOKEN_RE.test(traceId) ? { trace_id: traceId } : {}),
-      msg: msg.slice(0, 200),
+      msg: SIGNAL_DESCRIPTIONS[code],
       fields: sanitized,
     });
-    this.requestIdleFlush();
   }
 
   private pushBreadcrumb(domain: UiTelemetryDomain, record: UiTelemetryRecord): void {
@@ -419,22 +501,20 @@ export class UiTelemetryClient {
   }
 
   private enqueue(record: UiTelemetryRecord): void {
-    if (this.queue.length >= this.maxQueue) {
-      // Evict the oldest debug/info record first so warnings/anomalies survive.
-      const dropIdx = this.queue.findIndex(
-        (item) => item.level === "debug" || item.level === "info",
-      );
-      this.queue.splice(dropIdx >= 0 ? dropIdx : 0, 1);
-      this.queueDropped += 1;
+    if (this.queue.push(record)) {
+      this.queueDropped++;
+      this.noteLoss("overflow", 1);
     }
-    this.queue.push(record);
+  }
+
+  private noteLoss(cause: DropCause, count: number): void {
+    this.pendingLoss[cause] = (this.pendingLoss[cause] ?? 0) + count;
   }
 
   requestIdleFlush(): void {
     if (
       this.signedOut ||
       this.inFlight ||
-      this.queue.length === 0 ||
       this.cancelIdleFlush !== null ||
       this.busy.scroll ||
       this.busy.ime
@@ -444,76 +524,216 @@ export class UiTelemetryClient {
     this.cancelIdleFlush = this.scheduleIdle(() => {
       this.cancelIdleFlush = null;
       if (this.busy.scroll || this.busy.ime) return;
-      void this.flush(false);
+      this.flush(false).catch((error) => this.storageFailure(error));
     });
   }
 
   flush(keepalive = false): Promise<void> {
-    if (this.signedOut || this.queue.length === 0) return Promise.resolve();
-    if (!keepalive && (this.inFlight || this.busy.scroll || this.busy.ime)) {
-      return Promise.resolve();
-    }
-    const batch = this.takeBatch();
-    if (!batch) return Promise.resolve();
-    this.inFlight = true;
-    return Promise.resolve(this.send(this.endpoint, batch, keepalive))
-      .catch(() => undefined)
+    if (this.signedOut || !this.principal()) return Promise.resolve();
+    if (this.owner !== undefined && this.owner !== this.principal()) return this.sealAndClear();
+    if (!keepalive && this.interactionBusy) return Promise.resolve();
+    this.owner ??= this.principal();
+    if (this.inFlight) return this.inFlight;
+    const controller = new AbortController();
+    this.active = controller;
+    const work = this.persistAndDrain(keepalive, controller.signal)
+      .catch((error) => {
+        // The spool retained the original immutable batch. Report the bounded
+        // fallback cause, not arbitrary IDB/browser exception text.
+        this.storageFailure(error);
+      })
       .finally(() => {
-        this.inFlight = false;
+        this.inFlight = undefined;
+        this.active = undefined;
       });
+    this.inFlight = work;
+    return work;
   }
 
-  private takeBatch(): string | null {
-    if (this.queue.length === 0) return null;
-    const id = this.identity();
-    const taken: UiTelemetryRecord[] = [];
-    const encoder = new TextEncoder();
-    const baseOverhead = 160;
-    let approxBytes = baseOverhead;
-    while (this.queue.length > 0 && taken.length < this.maxBatch) {
-      const next = this.queue[0]!;
-      const serialized = JSON.stringify(next);
-      const itemBytes = encoder.encode(serialized).byteLength + 2;
-      if (taken.length > 0 && approxBytes + itemBytes > this.maxBodyBytes) {
-        break;
-      }
-      this.queue.shift();
-      if (taken.length === 0 && approxBytes + itemBytes > this.maxBodyBytes) {
-        this.queueDropped += 1;
-        continue;
-      }
-      taken.push(next);
-      approxBytes += itemBytes;
+  private storageFailure(error: unknown): void {
+    if (this.storageReported || this.signedOut) return;
+    this.storageReported = true;
+    this.record("signals", "warn", SignalCodes.SignalsSpoolUnavailable, "spool unavailable", {
+      kind:
+        error instanceof Error && /^[A-Za-z0-9_.-]{1,64}$/.test(error.name)
+          ? error.name
+          : "unavailable",
+      phase: "persistence",
+    });
+  }
+
+  private async persistAndDrain(keepalive: boolean, signal: AbortSignal): Promise<void> {
+    if (!this.lossRestored) {
+      this.lossRestored = true;
+      this.restorePagehideLoss();
     }
-    if (taken.length === 0) return null;
-    const payload: UiTelemetryBatchPayload = {
-      platform: id.platform,
-      surface: id.surface,
-      build: id.build,
-      events: taken,
-    };
-    return JSON.stringify(payload);
+    const identity = this.identity();
+    const records = this.queue.drain();
+    for (const [cause, count] of Object.entries(this.pendingLoss))
+      records.push(dropEvent(cause as DropCause, count, this.now()));
+    this.pendingLoss = {};
+    const outcome = await this.spool.append(records.map((record) => spoolItem(record, identity)));
+    if (outcome === "unavailable") this.storageFailure(this.spool.lastFailure);
+    else this.storageReported = false;
+    if (
+      signal.aborted ||
+      this.signedOut ||
+      !this.online() ||
+      this.authPaused ||
+      this.owner !== this.principal()
+    )
+      return;
+    const run = () => this.drainOne(identity, keepalive, signal);
+    const key = this.spool.key;
+    if (key && this.withLease) await this.withLease(key, run);
+    else await run();
+  }
+
+  private async drainOne(
+    identity: ReturnType<UiTelemetryClient["identity"]>,
+    keepalive: boolean,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const owner = this.owner;
+    if (!owner || signal.aborted || this.signedOut || owner !== this.principal()) return;
+    const state = await this.spool.update((stored) => {
+      prepareSpoolBatch(stored, this.limits, this.now(), identity, owner);
+      if (this.wakeRetry && stored.batch) stored.batch.next = 0;
+    });
+    this.wakeRetry = false;
+    const batch = state.batch;
+    if (
+      !batch ||
+      batch.next > this.now() ||
+      signal.aborted ||
+      this.signedOut ||
+      owner !== this.principal()
+    )
+      return;
+    let outcome: "accepted" | "transient" | "rejected" = "transient";
+    try {
+      const status = await this.send(this.endpoint, batch.body, keepalive, signal);
+      if (status === 401 || status === 403) {
+        this.authPaused = true;
+        return;
+      }
+      if (status === undefined || (status >= 200 && status < 300)) outcome = "accepted";
+      else if (status !== 429 && status >= 400 && status < 500) outcome = "rejected";
+    } catch (error) {
+      // A network rejection is a transient outcome; its exact batch is kept.
+      if (signal.aborted || this.signedOut) return;
+      outcome = "transient";
+    }
+    if (signal.aborted || this.signedOut) return;
+    await this.spool.update((stored) => settleSpoolBatch(stored, batch.id, outcome, this.now()));
+  }
+
+  accountPagehide(): void {
+    const lost = this.queue.length + this.spool.memoryLoss();
+    if (!lost) return;
+    this.noteLoss("memory_unload", lost);
+    // In memory-only private mode the currently visible page still carries
+    // the loss count. If sessionStorage exists, keep only a principal-scoped
+    // count for the next page (no records/content).
+    try {
+      if (this.owner)
+        globalThis.sessionStorage?.setItem(`cowboy:signal-loss:${this.owner}`, String(lost));
+    } catch (error) {
+      this.storageFailure(error);
+    }
+  }
+
+  restorePagehideLoss(): void {
+    const owner = this.principal();
+    if (!owner) return;
+    try {
+      const key = `cowboy:signal-loss:${owner}`;
+      const count = Number(globalThis.sessionStorage?.getItem(key) ?? 0);
+      if (Number.isSafeInteger(count) && count > 0) this.noteLoss("memory_unload", count);
+      globalThis.sessionStorage?.removeItem(key);
+    } catch (error) {
+      this.storageFailure(error);
+    }
   }
 }
 
-const singleton = new UiTelemetryClient();
+async function openProductSpool(): Promise<BoundSpool | null> {
+  if (!globalThis.navigator?.locks || productSessionSignal().aborted) return null;
+  const owner = productSyncPrincipal();
+  if (!owner) return null;
+  const { productSyncDatabase } = await import("./productSyncDatabase");
+  const dataset = await productSyncDatabase.ready();
+  if (dataset.user_id !== owner || productSessionSignal().aborted) return null;
+  return {
+    key: `cowboy:signals:${dataset.dataset_id}`,
+    cache: productSyncDatabase.cache({ kind: "service", state: "signal-spool" }, { strict: true }),
+  };
+}
+
+const singleton = new UiTelemetryClient({
+  principal: productSyncPrincipal,
+  openSpool: openProductSpool,
+  withLease: async (key, drain) => {
+    await globalThis.navigator.locks.request(key, { ifAvailable: true }, async (lock) => {
+      if (lock) await drain();
+    });
+  },
+});
 let installed = false;
+
+export function sealUiTelemetry(): Promise<void> {
+  return singleton.sealAndClear();
+}
 
 export function installUiTelemetry(): void {
   if (installed || typeof globalThis.window === "undefined") return;
   installed = true;
   singleton.start();
-  globalThis.addEventListener("cowboy:product-sign-out", () => {
-    singleton.setSignedOut(true);
+  globalThis.addEventListener("cowboy:product-sign-out", (event) => {
+    const cleanup = singleton.sealAndClear();
+    if (event instanceof ProductSessionEndEvent) event.waitUntil(cleanup);
+    else
+      cleanup.catch((error) => {
+        discardSignal("shutdown", error);
+        singleton.accountPagehide();
+      });
   });
-  globalThis.addEventListener("pagehide", () => {
-    void singleton.flush(true);
+  globalThis.addEventListener("online", () => singleton.reconnect());
+  globalThis.addEventListener(PRODUCT_AUTH_COOKIE_CHANGED_EVENT, () =>
+    singleton.resumeAuthenticated(),
+  );
+  globalThis.addEventListener(PRODUCT_AUTH_SESSION_EVENT, () => {
+    singleton.restorePagehideLoss();
+    singleton.resumeAuthenticated();
+  });
+  globalThis.addEventListener("pagehide", (event) => {
+    const leaving = !(event as PageTransitionEvent).persisted;
+    if (leaving && globalThis.navigator?.onLine === false) singleton.accountPagehide();
+    singleton
+      .flush(true)
+      .then(() => {
+        if (leaving && globalThis.navigator?.onLine !== false) singleton.accountPagehide();
+      })
+      .catch(() => singleton.accountPagehide());
   });
   globalThis.document?.addEventListener("visibilitychange", () => {
     if (globalThis.document.visibilityState === "hidden") {
-      void singleton.flush(true);
+      singleton.flush(true).catch(() => singleton.accountPagehide());
     }
   });
+}
+
+export function recordClientSignalDrop(
+  count: number,
+  cause: DropCause,
+  channel: "ui" | "otlp",
+): void {
+  if (count > 0)
+    singleton.record("signals", "warn", SignalCodes.SignalsClientDropped, "client signal dropped", {
+      count,
+      cause,
+      channel,
+    });
 }
 
 export function isUiTelemetryBusy(): boolean {
@@ -526,7 +746,7 @@ export function setUiTelemetryBusy(channel: "scroll" | "ime", active: boolean): 
 
 export function recordUiBreadcrumb(
   domain: UiTelemetryDomain,
-  code: string,
+  code: UiSignalCode,
   msg: string,
   fields?: UiTelemetryFields,
   traceId?: string,
@@ -537,7 +757,7 @@ export function recordUiBreadcrumb(
 export function recordUiEvent(
   domain: UiTelemetryDomain,
   level: UiTelemetryLevel,
-  code: string,
+  code: UiSignalCode,
   msg: string,
   fields?: UiTelemetryFields,
   traceId?: string,
@@ -547,7 +767,7 @@ export function recordUiEvent(
 
 export function recordUiAnomaly(
   domain: UiTelemetryDomain,
-  code: string,
+  code: UiSignalCode,
   msg: string,
   fields?: UiTelemetryFields,
   traceId?: string,

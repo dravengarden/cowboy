@@ -61,7 +61,7 @@ async fn pass(state: &Arc<AppState>, shutdown: &tokio::sync::watch::Receiver<boo
             Some(Ok(())) => {
                 recovered += 1;
                 tracing::info!(
-                    event_name = "cowboy.execution.lifetime_reconciled",
+                    event_name = signal_codes::SignalCode::CowboyExecutionLifetimeReconciled.as_str(),
                     session = %meta.id,
                     "recreated an idle session's lost execution lifetime"
                 );

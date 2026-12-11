@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "./api/httpClient";
 // HTTP reads and WebSocket admission share these recovery hints. A browser's
 // online bit is a scheduling hint, not evidence that the Service responded.
 import { expectHttpOk } from "./httpResponse";
@@ -153,9 +154,9 @@ export async function readControllerJson<T>(
   action: string,
   signal = controllerReadSignal(),
 ): Promise<T> {
-  const response = await fetch(url, { cache: "no-store", signal });
+  const response = await apiFetch(url, { cache: "no-store", signal });
   await expectRecoveryHttpOk(response, action);
-  return (await response.json()) as T;
+  return (await apiFetchJson(response)) as T;
 }
 
 export type RecoveryHint = "online" | "foreground" | "pageshow" | "focus" | "connection_ready";

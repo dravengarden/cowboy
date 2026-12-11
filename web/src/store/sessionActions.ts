@@ -1,3 +1,4 @@
+import { recordActionFailure } from "../clientFailure";
 import { actionErrorMessage } from "../actionErrorMessage";
 import { type ConfigOptionChange, configOptionsMatchChanges } from "../configOptionMutation";
 import { SessionActionCancelled, type SessionActionOwner } from "../sessionActionWait";
@@ -45,6 +46,7 @@ export function reportRetainedClosures(sessions: readonly SessionMeta[]): void {
     if (session?.closing) continue;
     closingDeletes.delete(sessionId);
     if (session) {
+      recordActionFailure("delete", "ack", "environment_stop_unconfirmed");
       notify("Could not confirm this session's environment stopped. The session was kept; try deleting it again.");
     }
   }

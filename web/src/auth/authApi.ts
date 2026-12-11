@@ -1,3 +1,4 @@
+import { apiFetch, apiParseJson } from "../api/httpClient";
 import {
   disableSystemNotifications,
   getSystemNotificationPreferences,
@@ -34,7 +35,8 @@ export function isRecentProductAuthRequired(reason: unknown): boolean {
 }
 
 async function readJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
+  const response = await apiFetch(path, {
+    expectedStatuses: [428],
     ...init,
     cache: "no-store",
     credentials: "same-origin",
@@ -44,11 +46,11 @@ async function readJson<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     throw authApiError(response.status, response.statusText, text);
   }
-  return (text ? (JSON.parse(text) as T) : {}) as T;
+  return (text ? apiParseJson<T>(response, text) : {}) as T;
 }
 
 async function readPublicJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
+  const response = await apiFetch(path, {
     ...init,
     cache: "no-store",
     credentials: "omit",
@@ -59,7 +61,7 @@ async function readPublicJson<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     throw authApiError(response.status, response.statusText, text);
   }
-  return (text ? (JSON.parse(text) as T) : {}) as T;
+  return (text ? apiParseJson<T>(response, text) : {}) as T;
 }
 
 export interface AuthProtocolRequest {
@@ -161,7 +163,8 @@ async function probeAuthStatus(
       timeout !== undefined && typeof AbortSignal.any === "function"
         ? AbortSignal.any([read.signal, timeout])
         : read.signal;
-    response = await fetch("/api/auth/status", {
+    response = await apiFetch("/api/auth/status", {
+      expectedStatuses: [401, 403, 404, 501],
       cache: "no-store",
       credentials: "same-origin",
       headers: { accept: "application/json" },
@@ -181,7 +184,7 @@ async function probeAuthStatus(
   }
   try {
     const text = await response.text();
-    const decoded: unknown = text ? JSON.parse(text) : {};
+    const decoded: unknown = text ? apiParseJson(response, text) : {};
     // Validate the surrounding response before it can replace core observations.
     if (!authStatusFromJson(decoded) || decoded === null || typeof decoded !== "object") {
       return { kind: "unsupported", httpStatus: response.status };

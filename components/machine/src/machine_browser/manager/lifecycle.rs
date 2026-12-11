@@ -38,7 +38,7 @@ impl BrowserManager {
             // The running unit enforces another network policy than this
             // open requires (an adopted unit of an earlier Machine records
             // none): replace it instead of reusing a weaker sandbox.
-            tracing::warn!(event_name = "browser.open.network_changed",
+            tracing::warn!(event_name = signal_codes::SignalCode::BrowserOpenNetworkChanged.as_str(),
                 browser_account = %account_id.as_str(), running = ?existing.network,
                 requested = ?network, "browser instance replaced for its network policy");
             self.stop_instance(&existing, Reason::Superseded, true, None)
@@ -134,14 +134,14 @@ impl BrowserManager {
         let instance = match started {
             Ok(instance) => instance,
             Err(failure) => {
-                tracing::warn!(event_name = "browser.open.failed",
+                tracing::warn!(event_name = signal_codes::SignalCode::BrowserOpenFailed.as_str(),
                     browser_account = %account_id.as_str(), detail = %failure.detail,
                     reason = ?failure.reason, "browser open failed");
                 return hibernated(failure.reason);
             }
         };
         *slot.instance.lock() = Some(Arc::clone(&instance));
-        tracing::info!(event_name = "browser.instance.ready",
+        tracing::info!(event_name = signal_codes::SignalCode::BrowserInstanceReady.as_str(),
             browser_instance = %instance.instance_id,
             browser_account = %account_id.as_str(),
             browser_request = %request_id,
@@ -177,7 +177,7 @@ impl BrowserManager {
             Admission::Reserved { reservation, .. } => reservation,
             Admission::Exhausted => {
                 tracing::info!(
-                    event_name = "browser.open.refused",
+                    event_name = signal_codes::SignalCode::BrowserOpenRefused.as_str(),
                     browser_account = %account_id.as_str(),
                     reason = "Memory",
                     headroom_bytes = (self.headroom)(),
@@ -193,7 +193,7 @@ impl BrowserManager {
             Admission::Cancelled => return None,
         };
         tracing::info!(
-            event_name = "browser.open.admitted",
+            event_name = signal_codes::SignalCode::BrowserOpenAdmitted.as_str(),
             browser_account = %account_id.as_str(),
             budget_bytes = budget.bytes(),
             headroom_bytes = (self.headroom)(),
@@ -634,7 +634,7 @@ impl BrowserManager {
                 .state(request_id.map(ToOwned::to_owned))
                 .with_reason(reason));
         }
-        tracing::info!(event_name = "browser.stop.begin",
+        tracing::info!(event_name = signal_codes::SignalCode::BrowserStopBegin.as_str(),
             browser_instance = %instance.instance_id,
             browser_account = %instance.account_id.as_str(),
             browser_request = request_id.unwrap_or(""),
@@ -681,7 +681,7 @@ impl BrowserManager {
             )
             .await
         {
-            tracing::error!(event_name = "browser.stop.unconfirmed",
+            tracing::error!(event_name = signal_codes::SignalCode::BrowserStopUnconfirmed.as_str(),
                 browser_instance = %instance.instance_id, unit = %instance.unit,
                 "browser unit exit unconfirmed; instance retained");
             self.retain_unconfirmed(Retained {
@@ -708,7 +708,7 @@ impl BrowserManager {
         // set while termination was pending.
         let reason = instance.finalize_outcome(reason, unsaved);
         self.finish_stopped(instance);
-        tracing::info!(event_name = "browser.stop.done",
+        tracing::info!(event_name = signal_codes::SignalCode::BrowserStopDone.as_str(),
             browser_instance = %instance.instance_id,
             browser_account = %instance.account_id.as_str(),
             reason = ?reason, unsaved, generation = published.unwrap_or(0),

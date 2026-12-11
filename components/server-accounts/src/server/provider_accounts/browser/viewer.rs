@@ -333,7 +333,7 @@ async fn serve(
         &mut cancelled,
     )
     .await;
-    tracing::info!(event_name = "browser.viewer.ended",
+    tracing::info!(event_name = signal_codes::SignalCode::BrowserViewerEnded.as_str(),
         browser_account = %session.key.as_str(), browser_instance = %session.instance.instance_id,
         browser_attachment = %session.attachment_id, browser_end = end, "browser viewer stream ended");
     let _ = tokio::time::timeout(

@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "./api/httpClient";
 import { startWebKitStallProbe } from "./webkitStallProbe";
 import { networkDiagnostic } from "./networkUiTelemetry";
 import {
@@ -14,6 +15,7 @@ import { newUuid } from "./uuid";
 import { cleanTelemetryAttributes, cleanTelemetryMessage, retryTelemetryStatus, TelemetryQueue } from "./telemetryQueue.ts";
 import { type ClientSpan, createClientOtel } from "./otel.ts";
 import { OtlpTransport } from "./otelTransport.ts";
+import { type OtlpSignalCode, SignalCodes } from "./signalCodes.generated";
 import { installUiTelemetry } from "./uiTelemetry.ts";
 
 type LogLevel = "debug" | "info" | "warn" | "error";
@@ -101,7 +103,7 @@ export function markClientReloadIntent(reason: string, targetBuild?: string): vo
   } catch {
     // Reload still proceeds when WebKit denies session storage.
   }
-  reportClientLog("info", "client_reload_planned", "Matrix client reload planned", {
+  reportClientLog("info", SignalCodes.ClientClientReloadPlanned, "Matrix client reload planned", {
     reason,
     target_build: targetBuild ?? "unknown",
   });
@@ -110,7 +112,7 @@ export function markClientReloadIntent(reason: string, targetBuild?: string): vo
 
 export function reportClientLog(
   level: LogLevel,
-  eventName: string,
+  eventName: OtlpSignalCode,
   message: unknown,
   attributes: Record<string, Scalar> = {},
   operation?: ClientSpan,
@@ -139,7 +141,7 @@ export function reportClientIncident(
 ): void {
   if (!/^[a-zA-Z0-9_.:-]{1,64}$/.test(classification)) return;
   if (signedOut) return;
-  telemetry()?.log(severity === "warning" ? "warn" : "error", "runtime_incident", summary, { ...detail, classification, severity });
+  telemetry()?.log(severity === "warning" ? "warn" : "error", SignalCodes.RuntimeIncident, summary, { ...detail, classification, severity });
   queue.capture("incidents", {
     id: newId(),
     occurred_at_ms: Date.now(),
@@ -347,11 +349,11 @@ async function reportRuntimeIdentity(): Promise<void> {
   };
   try {
     const [versionResponse, workerResponse] = await Promise.all([
-      globalThis.fetch("/version", { cache: "no-store", signal: AbortSignal.timeout(8000) }),
-      globalThis.fetch("/sw.js", { cache: "no-store", signal: AbortSignal.timeout(8000) }),
+      apiFetch("/version", { cache: "no-store", signal: AbortSignal.timeout(8000) }),
+      apiFetch("/sw.js", { cache: "no-store", signal: AbortSignal.timeout(8000) }),
     ]);
     if (versionResponse.ok) {
-      const value = await versionResponse.json() as { version?: unknown };
+      const value = await apiFetchJson(versionResponse) as { version?: unknown };
       if (typeof value.version === "string") attributes.server_version = value.version.slice(0, 128);
     }
     if (workerResponse.ok) {
@@ -396,13 +398,16 @@ export function installObservability(): void {
     reportClientLog("error", "unhandled_rejection", event.reason);
     reportClientIncident("client_unhandled_rejection", CRASH_INCIDENT_SEVERITY, event.reason);
   });
+  let offlineSince = navigator.onLine === false ? performance.now() : undefined;
   globalThis.addEventListener("online", () => {
-    networkDiagnostic(undefined, "connectivity", { action: "online" });
+    networkDiagnostic(undefined, "connectivity", { action: "online", offline_duration_ms: offlineSince === undefined ? undefined : performance.now() - offlineSince });
+    offlineSince = undefined;
     reportClientLog("info", "network_online", "Browser network became available");
     void flushObservability();
   });
   globalThis.addEventListener("offline", () => {
-    networkDiagnostic(undefined, "connectivity", { action: "offline" });
+    offlineSince ??= performance.now();
+    networkDiagnostic(undefined, "connectivity", { action: "offline", offline_duration_ms: 0 });
     reportClientLog("warn", "network_offline", "Browser network became unavailable");
   });
   globalThis.addEventListener("pagehide", beaconFlush);

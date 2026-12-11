@@ -1,3 +1,4 @@
+import { apiFetch } from "./api/httpClient";
 // Putting a sent message back in the Prompt after its turn failed.
 //
 // sess-1795343291454: Antigravity refused a message with an image while its
@@ -222,7 +223,7 @@ export async function loadPromptImage(
   }
   const url = typeof block.url === "string" ? block.url : "";
   if (!ARTIFACT_URL.test(url)) return null;
-  const response = await fetch(url, {
+  const response = await apiFetch(url, {
     credentials: "same-origin",
     mode: "same-origin",
     redirect: "error",

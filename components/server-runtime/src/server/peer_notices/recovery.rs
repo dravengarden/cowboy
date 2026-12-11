@@ -223,7 +223,7 @@ pub(super) async fn enqueue_confirmed(
     text: &str,
     startup_failure_seq: Option<u64>,
 ) -> anyhow::Result<()> {
-    let commit = state.hub.pending_commit_lock(&record.sender).await;
+    let commit = begin_confirmed_notice(&state.hub, &record.sender).await;
     if deliverable_title(&state.hub, record).is_none() {
         return Ok(());
     }
@@ -253,7 +253,7 @@ pub(super) async fn enqueue_confirmed_batch(
     cmid: &str,
 ) -> anyhow::Result<()> {
     let sender = &notices[0].record.sender;
-    let commit = state.hub.pending_commit_lock(sender).await;
+    let commit = begin_confirmed_notice(&state.hub, sender).await;
     let mut valid = Vec::new();
     for notice in notices {
         if same_recovered_sessions(store, &state.hub, &notice.record).await? {
@@ -302,26 +302,57 @@ pub(super) fn arm_startup_cleanup(
     }
 }
 
+/// The same scoped, acknowledged pending-queue writer owns any internal
+/// Session notice, including built-in Service diagnostic notices. No new
+/// Session mutation edge is introduced by a producer.
+pub(in crate::server) struct ConfirmedNoticeCommit {
+    sender: String,
+    _commit: tokio::sync::OwnedMutexGuard<()>,
+}
+
+pub(in crate::server) async fn begin_confirmed_notice(
+    hub: &Hub,
+    sender: &str,
+) -> ConfirmedNoticeCommit {
+    ConfirmedNoticeCommit {
+        sender: sender.to_owned(),
+        _commit: hub.pending_commit_lock(sender).await,
+    }
+}
+
+pub(in crate::server) async fn write_confirmed_notice(
+    hub: &Hub,
+    commit: &ConfirmedNoticeCommit,
+    owner: Option<&str>,
+    cmid: &str,
+    text: &str,
+) -> anyhow::Result<String> {
+    let write = hub
+        .queue_durable_peer_notice(&commit.sender, owner, cmid, text)
+        .ok_or_else(|| anyhow::anyhow!("peer notice queue write not yet admitted"))?;
+    match tokio::time::timeout(NOTICE_ACK_TIMEOUT, write.ack).await {
+        Ok(Ok(Ok(true))) => Ok(write.row_id),
+        _ => anyhow::bail!("peer notice queue row was not acknowledged"),
+    }
+}
+
+pub(in crate::server) fn wake_confirmed_notice(hub: &Hub, sender: &str, row: &str) {
+    hub.drain_peer_notice(sender, row);
+}
+
 async fn queue_confirmed(
     state: &AppState,
     record: &PeerWatch,
     cmid: &str,
     text: &str,
-    commit: tokio::sync::OwnedMutexGuard<()>,
+    commit: ConfirmedNoticeCommit,
 ) -> anyhow::Result<()> {
-    let write = state
-        .hub
-        .queue_durable_peer_notice(&record.sender, record.owner.as_deref(), cmid, text)
-        .ok_or_else(|| anyhow::anyhow!("peer notice queue write not yet admitted"))?;
-    match tokio::time::timeout(NOTICE_ACK_TIMEOUT, write.ack).await {
-        Ok(Ok(Ok(true))) => {
-            drop(commit);
-            cache_metrics_api::heartbeat::completed(state, record, cmid);
-            state.hub.drain_peer_notice(&record.sender, &write.row_id);
-            Ok(())
-        }
-        _ => anyhow::bail!("peer notice queue row was not acknowledged"),
-    }
+    let row =
+        write_confirmed_notice(&state.hub, &commit, record.owner.as_deref(), cmid, text).await?;
+    drop(commit);
+    cache_metrics_api::heartbeat::completed(state, record, cmid);
+    wake_confirmed_notice(&state.hub, &record.sender, &row);
+    Ok(())
 }
 
 pub(super) async fn save_terminal(

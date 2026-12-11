@@ -297,7 +297,7 @@ pub fn admit_with_config(
         // Journal-retained (not evidence-only): routing is low volume and its
         // refusals leave no ledger row, so this is their only record.
         tracing::info!(
-            event_name = "cowboy.review.routed",
+            event_name = signal_codes::SignalCode::CowboyReviewRouted.as_str(),
             request_id = %request.request_id,
             purpose = ?request.purpose,
             provider,
@@ -440,7 +440,7 @@ pub fn check_fresh_rounds_with_config(
     };
     let rounds = rounds::logged_rounds(has_task, false, counts);
     tracing::info!(
-        event_name = "cowboy.review.routed",
+        event_name = signal_codes::SignalCode::CowboyReviewRouted.as_str(),
         request_id = %request.request_id,
         purpose = ?request.purpose,
         provider,
@@ -497,7 +497,7 @@ pub fn admit_continuation_with_config(
     let rounds = rounds::logged_rounds(has_task, true, counts);
     let decided = |outcome: &str| {
         tracing::info!(
-            event_name = "cowboy.review.routed",
+            event_name = signal_codes::SignalCode::CowboyReviewRouted.as_str(),
             request_id = %request.request_id,
             purpose = ?request.purpose,
             provider,
@@ -683,7 +683,7 @@ pub fn admit_analysis(
     };
     if let Some(chosen) = chosen {
         tracing::info!(
-            event_name = "cowboy.analysis.routed",
+            event_name = signal_codes::SignalCode::CowboyAnalysisRouted.as_str(),
             request_id = %request.request_id,
             provider = %target.agent,
             context_ask,

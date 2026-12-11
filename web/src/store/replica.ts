@@ -1,3 +1,5 @@
+import { recordActionFailure } from "../clientFailure";
+import type { OtlpSignalCode } from "../signalCodes.generated";
 import { deferredReceipt, type DeferredReceipt } from "../deferredReceipt";
 import { networkLoad } from "../networkUiTelemetry";
 import { createAuthoredSendGate } from "../authoredSendGate";
@@ -546,7 +548,7 @@ export function acceptsText(target: unknown): boolean {
  * separates a boot race from a permanently fenced record, so it reaches both
  * the telemetry log and the notification a reader can read back to us. */
 export function reportSyncStorageFailure(
-  event: string,
+  event: OtlpSignalCode,
   syncState: string,
   operation: string,
   error: unknown,
@@ -622,6 +624,7 @@ export function registerSync<T, M extends Mutators<T>>(
       // An addressed rejection is definitive, unlike a timeout or a generic
       // server error. Retire just its mutation, then paint the rebased title.
       rejecting.add(id);
+      recordActionFailure("rename", "ack", "refused");
       void store.confirmDurably([id]).then(() => {
         receipt?.reject(new Error(message));
       }, (error: unknown) => {

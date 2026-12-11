@@ -1,3 +1,4 @@
+import { apiParseJson } from "../api/httpClient";
 import { useEffect, useState } from "react";
 import { issueMachineEnrollmentRaw, revokeMachineEnrollmentRaw } from "../api/machineApi";
 import { useProductAuth } from "../auth/ProductAuthGate";
@@ -59,7 +60,7 @@ export function useMachineSetupController() {
         const text = await response.text();
         if (!response.ok) throw new Error(text || response.statusText);
         return text
-          ? (JSON.parse(text) as {
+          ? (apiParseJson(response,text) as {
               token: string;
               machine_id: string;
               display_name: string;
