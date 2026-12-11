@@ -556,6 +556,7 @@
           web-build-fileset
           ./tools/test-assert.ts
           ./tools/color-usage-audit.ts
+          ./tools/frontend-performance-delivery.ts
           ./contracts
           ./tests/fixtures
           ./plugins
