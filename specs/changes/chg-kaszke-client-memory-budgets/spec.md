@@ -93,6 +93,13 @@ pre-existing sidebar menu/drag fails (not a full Lab pass); the affected
 collapsed shell preview fixture passed on Desktop and Mobile layouts in
 light/dark and the reference stream/typing verdicts passed. This does
 not establish the future memory contract's soak/device acceptance.
+The Web-only release was published and activated on Hawk:
+transaction `1796993253352286065-0c2675a034ba` succeeded/committed at
+12:47:33 UTC, artifact
+`/nix/store/pwvhjgskwmx2i2wlc0ixbh1yf59wv669-cowboy-web-release`.
+Public /healthz and /version, SW and hashed entry cache headers verified;
+Controller PID unchanged and all four Machines remained online. This is
+release evidence, not proof that an already loaded page adopted the bundle.
 
 Remaining candidate owners, to attribute independently before changing:
 - Resident transcript/derived rows, ancestor/observed-child history and
@@ -333,10 +340,11 @@ dropped-input optimization or forced reload.
 
 ### ADDED req-cm6m04: Continuous memory evidence is bounded and capability negotiated
 
-Default off, independently live-disableable, typed Service configuration
-and scoped AI discovery/read/apply within the existing configuration
-authority. The approved memory surface/source scope is independent of the
-latency pilot and never silently widens it.
+Use typed, live Service setting `telemetry.client_memory_scope`:
+off (default), desktop-blink, desktop-webkit, mobile-webkit (tablet
+included), all (their union). Existing configuration authority exposes
+scoped AI discovery/read/apply. This is an independent kill switch and
+does not enable or widen the latency pilot.
 Require live principal-bound `client_memory_v1` admission and explicit
 surface/source capability, not a cached status or implicit scope expansion.
 Offer at most one idle sample per visible eligible page per five minutes
