@@ -536,7 +536,10 @@ match the worker identity.
     new plan.
   - A `planned` record is not moved to `stop_requested` and can still be
     aborted.
-  - An already `stop_requested` record still recovers through query.
+  - An already `stop_requested` record refuses `Resume`
+    (`AdvanceSessionAgent`) at protocol 73, recovers through `Abort`
+    (`AbortSessionAgentAdvance` returning `AlreadyAdvanced` or `Aborted`),
+    and still allows read-only `QuerySessionAgent`.
 
 **R3** (Linux, using the delegated-cgroup fixture of the existing
 containment tests; skipped where delegation is unavailable, as they are)
