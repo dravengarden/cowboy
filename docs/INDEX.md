@@ -466,6 +466,7 @@ part of the primary phone/desktop product path.
 - [`releases/cowboy-upgrades-2026-09-30.md`](releases/cowboy-upgrades-2026-09-30.md) — Matrix dependency upgrade — 2026-09-30
 - [`releases/curlseal-lilac-flow-2026-09-19.md`](releases/curlseal-lilac-flow-2026-09-19.md) — Curlseal / Lilac Flow branding release
 - [`releases/device-transport-security-2026-10-03.md`](releases/device-transport-security-2026-10-03.md) — Mandatory device authentication and HTTPS — 2026-10-03
+- [`releases/doc-translation-account-rollout-2026-12-11.md`](releases/doc-translation-account-rollout-2026-12-11.md) — Rollout of document translation on a named Codex account: pin, Codex 3.6.113, Controller, Web and Machine protocol 75 (Falcon workers refused) — 2026-12-11
 - [`releases/execution-binding-readers-2026-10-01.md`](releases/execution-binding-readers-2026-10-01.md) — Execution binding readers, 2026-10-01
 - [`releases/machine-buffer-sync-candidate-2026-09-17.md`](releases/machine-buffer-sync-candidate-2026-09-17.md) — Machine-owned synchronization candidate — 2026-09-17
 - [`releases/machine-installer-refresh-2026-10-03.md`](releases/machine-installer-refresh-2026-10-03.md) — Enrolled Machine installer refresh — 2026-10-03

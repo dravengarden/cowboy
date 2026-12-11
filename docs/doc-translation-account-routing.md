@@ -1,7 +1,9 @@
 # Document translation on a named Codex account
 
-Status: implemented (Machine protocol 75, Codex Plugin 3.6.113); the signed
-Codex release and the Machine rollout are pending. Amends [`req-9d4t6e`](../specs/domains/doc-translation.md#req-9d4t6e-translation-is-opt-in-and-refresh-free).
+Status: implemented (Machine protocol 75, Codex Plugin 3.6.113). Codex
+3.6.113 is published, and Hawk and OVH run protocol 75. Falcon and
+macbook-air are open; see the
+[rollout record](releases/doc-translation-account-rollout-2026-12-11.md). Amends [`req-9d4t6e`](../specs/domains/doc-translation.md#req-9d4t6e-translation-is-opt-in-and-refresh-free).
 
 ## Problem
 
