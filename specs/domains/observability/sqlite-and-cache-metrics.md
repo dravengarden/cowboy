@@ -30,6 +30,18 @@ scans remain incomplete coverage; historical windows do not claim
 observations for lanes that did not yet exist. Shared outlier, fingerprint
 and retention caps do not reopen.
 
+For a completed long hold, the same bounded detail and peak marker may
+retain the longest observed PROFILE-to-next-STMT gap with the two
+sanitized fingerprints and compile-time source sites. The optional
+next-dispatch measurement bounds the next execution's first poll through
+its trace start only when that poll follows the previous PROFILE.
+Measure observer action-handoff setup separately from the action body;
+both are subsets of idle time. These are wall-clock phase bounds, not
+attribution of pure CPU, scheduling or application execution. Omit
+unavailable endpoints (including close without another traced statement)
+rather than inventing a duration or source. No new record stream or
+writer-policy change.
+
 Source: `components/sqlite-observe/src/hooks.rs`, `components/sqlite-observe/src/holder.rs`,
 `components/sqlite-observe/src/action.rs`, `src/logs/sqlite_metrics.rs`.
 
@@ -39,6 +51,7 @@ Source: `components/sqlite-observe/src/hooks.rs`, `components/sqlite-observe/src
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_labeled_begin_reaches_holder`
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_action_guard_unwind_and_no_leak`
 - Verified-by: `test:src/logs/sqlite_metrics.rs::sqlite_observe_peak_holder_survives_daily_detail_exhaustion`
+- Verified-by: `test:src/logs/sqlite_metrics.rs::sqlite_observe_longest_interstatement_gap_identifies_actual_idle_boundary`
 - Verified-by: `test:src/logs/sqlite_metrics.rs::sqlite_observe_reserved_pool_markers_coverage_and_legacy_saturation`
 - Verified-by: `test:src/logs/sqlite_metrics.rs::sqlite_observe_daily_caps`
 - Verified-by: `test:components/store/src/store/read_reservations/tests.rs::sqlite_read_reservation_open_recycle_and_independent_admission`
