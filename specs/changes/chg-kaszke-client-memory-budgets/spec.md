@@ -69,6 +69,31 @@ cache retirement. This proves strong retention by the named owners,
 not that this workload occurred on the Mac or that all those references
 can be removed without a new lifetime contract.
 
+**Image owner retirement reproduced in Chromium.** Disposable Falcon
+diagnostic used unchanged shared `PlatformComposerEditor` and
+`ReviewCodeEditor`, actual synthetic ClipboardEvent, `fileToAttachment`,
+inline insert/delete and unmount, real theme, revision
+`2f171700348c30d71e5190a4ecd4a62ac92f984d` plus diagnostic-only fixture
+bundle `f818ea0c8e1fd306ee0f4eb4b078f6506425e4777ae2cc264367c0ae6a3dcb9e`.
+After 20 same-document warm Draft editor-gateway reopen/close cycles JS
+heap grew 18.9 → 20.7 MiB; actual Code/Review editor reopen/close grew
+16.1 → 16.9 MiB; documents, nodes (15) and listeners (46) stayed constant.
+After 21 distinct encoded 1024px image paste/delete/close cycles no
+editor was mounted, but 21 attachments still existed in the inline
+registry. CDP backing storage rose 19.9 → 33.4 MiB from the first to
+last image cycle; explicitly retiring only those fixture registry
+entries returned it to 19.2 MiB. The live editor Undo requirement no
+longer applies after that editor retires. This isolates a real owner
+retirement defect, not a physical IME test or a whole-client proof.
+
+The independent shell-cache fix is integrated at
+`0c2675a034bad5477784e33400ae4e0507932b21` with a passing complete gate.
+Quiet Falcon reference timing receipts before and after had the same
+pre-existing sidebar menu/drag fails (not a full Lab pass); the affected
+collapsed shell preview fixture passed on Desktop and Mobile layouts in
+light/dark and the reference stream/typing verdicts passed. This does
+not establish the future memory contract's soak/device acceptance.
+
 Remaining candidate owners, to attribute independently before changing:
 - Resident transcript/derived rows, ancestor/observed-child history and
   Diff/Review/Draft caches, including byte-heavy entries in count-limited
@@ -324,7 +349,7 @@ two-collector/callback/flush quotas (req-qqtn73 as updated by chg-q9hvcn),
 and does not start a separate transport request in flight. Pending
 immutable transport retry and dirty latency operations have priority;
 defer/skip memory honestly if no spare turn. A memory-only admitted page
-uses the same bounded owner, with no latency instrumentation enabled. Do not scan DOM/storage or
+uses the same bounded owner without latency instrumentation. No DOM/storage scans or
 serialize whole payloads at sample time; obtain O(1) counters at owner
 transitions and measure native self asynchronously. No always-running
 idle animation loop; no work on hot paths beyond existing owner bookkeeping.
@@ -336,7 +361,12 @@ unsupported/skipped/dropped/transport coverage, closed breach/streak
 counters and a same-workload growth classification through a versioned
 local-only aggregate. Separate engine, platform, form factor
 (desktop/mobile/tablet/other), container (native/installed/tab), loaded
-Web build, supported native build and closed metric-source labels. Use
+Web build and supported native build. Byte-source labels are
+attributed_os_footprint, native_self_footprint, blink_heap_estimate,
+inactive_payload, active_payload, authored_payload, undo_payload and
+decoded_pixels_estimate. Owner resource counts use a closed kind enum
+(tails, pages, editors, attachments, blob_urls, observers, listeners,
+timers, sockets, workers, pending_tasks); no global DOM scan. Use
 exact exogenous workload buckets: session metadata count (0–100, 101–500,
 501–1,000, >1,000) and visible mode (single conversation, single document,
 single code/review, multi-pane, other). These bounded enums plus the
@@ -344,11 +374,11 @@ existing bounded build/engine/platform vocabularies define the cohort.
 Retained/cache byte weight and object count are *observed values*, never
 cohort/reset keys; a leaking cache must not reset its growth evidence.
 Field growth within an exogenous bucket is a candidate, not proof that
-logical input volume stayed fixed. Use MiB bucket edges at 16,32,64,96,128,192,256,320,384,512,768,
+logical input volume stayed fixed. MiB edges: 16,32,64,96,128,192,256,320,384,512,768,
 1024,1536,2048,4096,8192 plus overflow for byte observations. No process IDs,
 session IDs, URLs, content, per-object memory or raw native diagnostics
 cross this boundary. Use existing authenticated page epoch/sequence and
-immutable retry dedup; no persistent profiling identity. Controller admission uses a separate explicit
+immutable retry dedup; no persistent profiling identity. Controller admission uses a separate
 `client_memory_v1` instrument/label/unit allowlist (bytes `By`, counts
 `1`), independent of the latency pilot's seconds-only predicate; old
 Controllers do not admit it. Persist memory points in a separate
@@ -417,11 +447,14 @@ independent runs of 20 identical cycles, each starting with two warm
 cycles and at least 10 minutes of warm-up. Each cycle reopens the same
 working set of 20 sessions (including one cold and one warm read),
 scrolls back and returns to its saved anchor, exercises an equivalent
-fixed-payload active/background stream and reconnect, pastes/deletes/
-undos the same synthetic image workload and retires its authoring view,
+fixed-payload transient active/background updates and reconnects to the
+same authoritative fixture snapshot, pastes/deletes/undos the same
+synthetic image workload and retires its authoring view,
 opens/closes the same Draft and Code/Review documents, then returns to
 the identical logical dataset, visible pane and settled state. No
-append-only fixture timeline masquerades as a leak cycle. For **each**
+append-only fixture timeline masquerades as a leak cycle; no reset hook
+may clear product caches between checkpoints. Exercise genuine growing
+content separately against owner/byte bounds. For **each**
 valid run compare post-GC heap and DOM at identical settled baseline/end
 checkpoints (delta <=8 MiB and DOM nodes <=5% increase); fail a hard
 limit in any run, not merely the worst/median hidden in a distribution.
