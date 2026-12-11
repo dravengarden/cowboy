@@ -654,22 +654,24 @@ const SQLITE_PURGE_GUARDS_SQL: &str = "\
 /// See `purge_deleted_pg`. Uses `BEGIN IMMEDIATE` so WAL write upgrades never
 /// fail with `SQLITE_BUSY_SNAPSHOT` under ordinary concurrent writes.
 pub(in crate::store) async fn purge_deleted_sqlite(
+    store: &crate::store::Store,
     storage: &SqliteStorage,
     retention_days: i64,
 ) -> Result<u64> {
     let now_ms = Utc::now().timestamp_millis();
     let retention_ms = retention_days.saturating_mul(86_400_000);
-    let mut tx = sql::immediate(&storage.pool, "session_lineage::purge_deleted_sqlite").await?;
     let select_sql = format!(
         "SELECT id FROM sessions WHERE deleted_at_ms IS NOT NULL \
          AND COALESCE(purge_after_at_ms, deleted_at_ms + ?1) <= ?2 {SQLITE_PURGE_GUARDS_SQL}"
     );
-    let purging: Vec<String> = sql::query_scalar(&select_sql)
-        .bind(retention_ms)
-        .bind(now_ms)
-        .fetch_all(&mut *tx)
-        .await
-        .context("select expired soft-deleted SQLite sessions")?;
+    let (mut tx, purging) = Box::pin(crate::store::eval_sources::pre_delete::begin_purge_sqlite(
+        store,
+        &storage.pool,
+        &select_sql,
+        retention_ms,
+        now_ms,
+    ))
+    .await?;
 
     let purging_json = serde_json::to_string(&purging)?;
     let to_archive: Vec<(String, i64)> = if purging.is_empty() {

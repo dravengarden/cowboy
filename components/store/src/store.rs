@@ -57,6 +57,7 @@ pub mod doc_translation_cache;
 pub use doc_translation_cache::{DocTranslationCacheEntry, DocTranslationCacheStats};
 pub mod draft_documents;
 pub mod eval_facts;
+pub use eval_facts::events_map::sources as eval_sources;
 pub mod experiments;
 pub mod in_flight_prompts;
 pub use in_flight_prompts::{
@@ -1765,7 +1766,8 @@ impl Store {
         events: &[Envelope],
         highwaters: &HashMap<String, u64>,
     ) -> Result<()> {
-        dispatch_storage!(self, upsert_event_batch(events, highwaters, &[], &[]))
+        self.upsert_event_batch_with_anchors(events, highwaters, &[], &[])
+            .await
     }
 
     /// [`Self::upsert_event_batch`] plus the durable anchors of new subagent and
@@ -1780,11 +1782,15 @@ impl Store {
         dispatch_storage!(
             self,
             upsert_event_batch(events, highwaters, anchors, occurrences)
-        )
+        )?;
+        eval_sources::mark_session_dirty(self, events);
+        Ok(())
     }
 
     pub async fn clear_events(&self, session_id: &str, calls_before_ms: i64) -> Result<()> {
-        dispatch_storage!(self, clear_events(session_id, calls_before_ms))
+        self.clear_conversation(session_id, calls_before_ms, None, None, None)
+            .await
+            .map(|_| ())
     }
 
     pub fn artifact_path(&self, name: &str) -> Option<std::path::PathBuf> {
@@ -1827,15 +1833,6 @@ impl Store {
 
     pub async fn delete_session(&self, session_id: &str) -> Result<()> {
         dispatch_storage!(self, delete_session(session_id))
-    }
-
-    pub async fn purge_deleted(&self, retention_days: i64) -> Result<u64> {
-        self.purge_prompt_dispatches_for_expired_sessions(retention_days)
-            .await?;
-        let purged = dispatch_storage!(self, purge_deleted(retention_days))?;
-        self.purge_orphaned_prompt_dispatches(prompt_dispatches::ORPHAN_GRACE_MS)
-            .await?;
-        Ok(purged)
     }
 
     /// Hand free database pages back to the filesystem after a purge. Only
@@ -5934,13 +5931,6 @@ impl PostgresStorage {
         Ok(())
     }
 
-    /// Delete one session's durable transcript while preserving its metadata
-    /// and monotonic `next_seq` watermark.
-    pub async fn clear_events(&self, session_id: &str, calls_before_ms: i64) -> Result<()> {
-        self.clear_conversation(session_id, calls_before_ms, None)
-            .await
-    }
-
     pub fn artifact_path(&self, name: &str) -> Option<std::path::PathBuf> {
         self.artifacts.path(name)
     }
@@ -6247,10 +6237,6 @@ impl PostgresStorage {
     #[allow(clippy::unused_self)]
     pub fn reclaim_free_pages(&self) -> impl std::future::Future<Output = Result<u64>> {
         std::future::ready(Ok(0))
-    }
-
-    pub async fn purge_deleted(&self, retention_days: i64) -> Result<u64> {
-        session_lineage::purge_deleted_pg(self, retention_days).await
     }
 
     /// Insert an incident idempotently. Raw evidence is retained in local logs;

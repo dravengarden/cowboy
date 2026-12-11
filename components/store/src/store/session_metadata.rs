@@ -222,11 +222,11 @@ impl Store {
         let fence = fence.as_ref().map(|(key, value)| (*key, value));
         match &self.backend {
             StorageBackend::Postgres(backend) => backend
-                .clear_conversation_inner(session_id, None, fence, &[])
+                .clear_conversation_inner(self, session_id, None, fence, &[])
                 .await
                 .map(|_| ()),
             StorageBackend::Sqlite(backend) => backend
-                .clear_conversation_inner(session_id, None, fence, &[])
+                .clear_conversation_inner(self, session_id, None, fence, &[])
                 .await
                 .map(|_| ()),
         }
@@ -257,12 +257,12 @@ impl Store {
         match &self.backend {
             StorageBackend::Postgres(backend) => {
                 backend
-                    .clear_conversation_inner(session_id, Some(calls_before_ms), fence, &also)
+                    .clear_conversation_inner(self, session_id, Some(calls_before_ms), fence, &also)
                     .await
             }
             StorageBackend::Sqlite(backend) => {
                 backend
-                    .clear_conversation_inner(session_id, Some(calls_before_ms), fence, &also)
+                    .clear_conversation_inner(self, session_id, Some(calls_before_ms), fence, &also)
                     .await
             }
         }
@@ -270,29 +270,25 @@ impl Store {
 }
 
 impl PostgresStorage {
-    pub(super) async fn clear_conversation(
-        &self,
-        session_id: &str,
-        calls_before_ms: i64,
-        fence: Option<ClearFence<'_>>,
-    ) -> Result<()> {
-        self.clear_conversation_inner(session_id, Some(calls_before_ms), fence, &[])
-            .await
-            .map(|_| ())
-    }
-
     /// `transcript`: delete it, archiving Calls created before this time.
     /// `also`: further settings written in the same transaction. An error
     /// from COMMIT is marked [`CommitUnconfirmed`].
     async fn clear_conversation_inner(
         &self,
+        store: &crate::store::Store,
         session_id: &str,
         transcript: Option<i64>,
         fence: Option<ClearFence<'_>>,
         also: &[ClearFence<'_>],
     ) -> Result<Option<serde_json::Value>> {
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let mut tx = sql::begin(&self.pool).await?;
+        let mut tx = Box::pin(crate::store::eval_sources::pre_delete::begin_clear_pg(
+            store,
+            &self.pool,
+            session_id,
+            transcript.is_some(),
+        ))
+        .await?;
         let merged = if let Some((key, proposed)) = fence {
             // Serialize native-root reads with advance and projection writers;
             // use the same session-first lock as lineage and widget writers.
