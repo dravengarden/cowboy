@@ -54,8 +54,24 @@ Queue submissions with notify were accepted for:
 | --- | --- |
 | `sess-q25qeb5x` / chg-kaszke | Desktop/iOS/PWA/native client sources, independent admission and capture/transport/report/query budgets, ownership/resource ceilings and regression gates. Provisional manifest verified at `415c4132e2622c337b12d4a2cbb7369706228151` (req-cm6m02/04/06/07/08), not an approved wire; consume only accepted semantic contract. |
 | `sess-9w3615m6` | Server process/runtime/channel/DB and owned-unit instruments, resource budget/verdict/cohort/alert rules, host-infrastructure requirements to Columbus (not implementation). This change alone owns generic Clio **query/trace** requests. Neither needs a Clio host collector or profile feature. Producer/consumer boundary acknowledged; interface handoff queued with notify. |
-| `sess-8xtekz5t` / chg-mtg03g, chg-q9hvcn/chg-s8y7kc | SQLite scheduling and field-evidence reliability. Reuse interval markers and attributed evidence. |
+| `sess-8xtekz5t` / chg-mtg03g, chg-q9hvcn/chg-s8y7kc | SQLite scheduling and field-evidence reliability. Completed coordination confirms exact current coverage and histogram contracts below; additional prospective fields remain unsupported until accepted/shipped. |
 | `sess-ch2s8zn5` (created in Clio workspace; initial prompt `initial:sess-ch2s8zn5`, notify accepted) | Generic, versioned offline caller query/trace/metric-interval/aggregate interface: exact IDs and bounded windows, stable keys/continuations, per-source coverage and clock metadata, mergeable results; distinct output vs work caps, tests across rotation and stopped collector. Clio owner must approve its own new contracts. No consumer topology, auth, client ingest, skew algorithm, resource collection/profiling, forwarding or deployment. |
+
+Clio dependency response: `sess-ch2s8zn5` completed its request turn,
+proposing `chg-pvqg8d`, digest
+`sha256:0bd00a8796d5c388dd97c548ad9205054b6de8c586e531faea332d0780099d8a`.
+The proposed generic `clio read-rpc` is versioned typed stdin/stdout JSON,
+local aliases only, absolute nanosecond windows, frozen bounded read snapshots
+and replayable cursors (explicit expiry), stable source/record keys,
+per-source coverage, raw emitter times, mergeable aggregate/metric interval
+contributions and limits. The Clio owner reports baseline checks passing
+(168 existing tests and doctests), **new fixture implementation and exact
+owner approval pending**, plus contribution-guide issue registration blocked
+by unavailable GitHub CLI auth. This is a proposal/receipt, not a shipped
+wire contract or a Matrix prerequisite for A/B. Consume only a released,
+verified interface. If a generic reader's snapshot lives only for a
+bounded reader process/lease, keep that lease separately capped or return
+typed cursor expiry; never silently re-run a newer snapshot on continuation.
 
 Do not modify the neighbors' in-flight packages or collector code. Catalog their
 accepted signals only after their own gates; unsupported signals are absent with
@@ -370,7 +386,15 @@ A complete local scan with no retained matches does not mean no failure;
 only claim evidence under that selection and capture policy. Preserve
 existing SQLite sampled/observed intervals and RUM population/verdict
 requirements; coverage is computed before display cap and across the
-requested population, never just rows on screen. Show source separation
+requested population, never just rows on screen. In the current SQLite
+five-minute marker, five drains, 295–305 sampled seconds, every sampled
+second observed, zero unobserved connections and a matching 295–305s
+interval span are required (`src/logs/sqlite_metrics.rs` used marker,
+`req-y10001/02`). Preserve separate Machine and pool namespace windows;
+missing intervals and hook/drop evidence cannot produce complete coverage.
+The existing RUM gate remains complete/non-conflicting, >=20 samples
+and >=80% observed delivery in the identical closed cohort; do not mix
+engine/build/source/phase or claim a missing page tail was observed. Show source separation
 when an aggregate is not sound. All sources unavailable differs from some
 successful partial; offline is not itself loss of retained evidence.
 
