@@ -1,6 +1,14 @@
-import { Box, Modal } from "@mui/material";
+import { Box } from "@mui/material";
 import { type ReactNode, useEffect, useRef } from "react";
-import { Action, KeyScope, ModalLayer, Overlay, Text, uiSize } from "../../ui";
+import { Action, Overlay, Text, uiSize } from "../../ui";
+import { DesktopDecisionModalHost as PromptModalRoot } from "../DesktopDecisionModalHost";
+import {
+  SessionActionPhaseNotice,
+  sessionActionCanDismiss,
+  sessionActionStatusDetail,
+} from "../../SessionActionPhaseNotice";
+import type { SessionActionProgress } from "../../useSessionActionProgress";
+export { DesktopDecisionModalHost as PromptModalRoot } from "../DesktopDecisionModalHost";
 import { usePromptConfirmKeys, type RepeatConfirm } from "./usePromptConfirmKeys";
 
 export interface PromptConfirmation {
@@ -16,6 +24,8 @@ export interface PromptConfirmation {
   disabledReason?: string | undefined;
   focusPrimary?: boolean | undefined;
   onConfirm: () => void;
+  sessionProgress?: SessionActionProgress | undefined;
+  pendingLabel?: string | undefined;
   onCancel: () => void;
   alternative?:
     | { label: string; run: () => void; shortcut: string; disabledReason?: string | undefined }
@@ -32,25 +42,36 @@ export function PromptConfirmModal(props: PromptConfirmation): React.JSX.Element
     const frame = requestAnimationFrame(() => primary.current?.querySelector("button")?.focus());
     return () => cancelAnimationFrame(frame);
   }, [props.focusPrimary]);
+  const phase = props.sessionProgress?.phase ?? null;
+  const pending = phase !== null;
+  const dismiss = props.sessionProgress?.dismiss ?? props.onCancel;
+  const confirm = () => {
+    if (!props.disabledReason && !pending) props.onConfirm();
+  };
   const keys = usePromptConfirmKeys({
     ...props,
-    onConfirm: () => {
-      if (!props.disabledReason) props.onConfirm();
-    },
+    repeat: pending ? undefined : props.repeat,
+    alternative: pending ? undefined : props.alternative,
+    onConfirm: confirm,
+    onCancel: dismiss,
   });
   return (
-    <PromptModalRoot onDismiss={props.onCancel} nodeRef={keys}>
+    <PromptModalRoot onDismiss={dismiss} nodeRef={keys}>
       <Overlay
         intent="confirm"
         title={props.title}
-        onClose={props.onCancel}
-        shortcuts={props.repeat ? [{ keys: props.repeat.label, label: "Again to confirm" }] : []}
+        onClose={dismiss}
+        closeDisabled={!sessionActionCanDismiss(phase)}
+        statusDetail={sessionActionStatusDetail(phase)}
+        shortcuts={
+          !pending && props.repeat ? [{ keys: props.repeat.label, label: "Again to confirm" }] : []
+        }
         footer={
           <>
             {props.alternative && (
               <Box title={props.alternative.disabledReason}>
                 <Action
-                  disabled={Boolean(props.alternative.disabledReason)}
+                  disabled={pending || Boolean(props.alternative.disabledReason)}
                   variant="secondary"
                   shortcut={props.alternative.shortcut}
                   onClick={props.alternative.run}
@@ -62,11 +83,12 @@ export function PromptConfirmModal(props: PromptConfirmation): React.JSX.Element
             <Box title={props.disabledReason} ref={primary}>
               <Action
                 disabled={Boolean(props.disabledReason)}
+                pending={pending}
                 variant={props.danger ? "danger" : "primary"}
                 shortcut="⌘↵"
-                onClick={props.onConfirm}
+                onClick={confirm}
               >
-                {props.label}
+                {pending ? (props.pendingLabel ?? props.label) : props.label}
               </Action>
             </Box>
           </>
@@ -78,6 +100,7 @@ export function PromptConfirmModal(props: PromptConfirmation): React.JSX.Element
           <ConsequenceSection title="Stops" items={props.stops} />
           <ConsequenceSection title="Lost" items={props.lost} />
           <ConsequenceSection title="Kept" items={props.keeps} />
+          {props.sessionProgress && <SessionActionPhaseNotice phase={phase} />}
         </Box>
       </Overlay>
     </PromptModalRoot>
@@ -103,32 +126,5 @@ function ConsequenceSection({
         </Text>
       ))}
     </Box>
-  );
-}
-
-/** MUI supplies focus containment/restoration and the portal, ModalLayer
- * supplies v4 centering, layering and exclusive ownership. The invisible
- * dialog paper is a viewport host, not another card or close action. */
-export function PromptModalRoot({
-  children,
-  nodeRef,
-  onDismiss,
-}: {
-  children: ReactNode;
-  nodeRef: React.RefObject<HTMLDivElement | null>;
-  onDismiss: () => void;
-}): React.JSX.Element {
-  return (
-    <Modal open hideBackdrop disableEscapeKeyDown>
-      <Box
-        ref={nodeRef}
-        tabIndex={-1}
-        sx={{ position: "relative", height: "100%", outline: "none" }}
-      >
-        <KeyScope focused>
-          <ModalLayer onDismiss={onDismiss}>{children}</ModalLayer>
-        </KeyScope>
-      </Box>
-    </Modal>
   );
 }

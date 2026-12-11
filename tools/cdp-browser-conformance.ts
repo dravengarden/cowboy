@@ -17,6 +17,7 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   "boot-snapshot": ["runBootSnapshotBrowserConformance", 4],
   "client-update": ["runClientUpdateFixture", 9],
   subscriptions: ["runSubscriptionsBrowserConformance", 155],
+  "session-action-wait": ["runSessionActionWaitBrowserConformance", 12],
   "session-context": ["runSessionContextBrowserConformance", 146],
   "desktop-viewport": ["runDesktopViewportBrowserConformance", 22],
   "transcript-restore-deadline": ["runTranscriptRestoreDeadlineBrowserConformance", 2],

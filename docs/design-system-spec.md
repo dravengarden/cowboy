@@ -365,6 +365,17 @@ consume the same scrim/filter and surface focus tier; popups never use
 the scrim/filter. Mobile retains its existing
 backdrop, touch and swipe behaviour.
 
+**Confirmed session actions:** Trash, live-session permanent deletion and
+Clear retain their decision surface while waiting for a connection or the
+Controller's acknowledgement. The primary action shows the pending verb and
+the shared inline `LoadingMark` (no separate spinner card), and a polite
+status names whether the request has been sent. Before dispatch, the header
+CloseAction (Esc) or Mobile Cancel rejects only the unsent request; after
+dispatch those controls are disabled, as are all re-confirmation paths.
+Direct actions use the same compact Desktop Overlay/ModalLayer and Mobile
+ConfirmSheet. Keep the Desktop modal status strip and ordinary focus
+restoration on settlement.
+
 ### 3.8 Unified Tooltips — Layer T (ephemeral, never a focus plane)
 
 Every hover hint uses the same elevated material as the rest of v4:

@@ -686,6 +686,17 @@ the highlight, `Enter` runs and a single `Esc` closes, as in every
 command palette. `Ctrl-[` explicitly enters its Normal list mode without
 closing the launcher (see [Command Palette](#command-palette)).
 
+**Confirmed session-action waits.** Clear, Trash moves and live-session
+deletion keep the originating confirmation (and its target/consequences)
+mounted until acknowledgement or failure. Its primary action becomes an
+inline pending action; `Mod+Enter`, the opening/repeat chord and other action
+controls are inert while pending. The same header × and fresh Esc cancel an
+unsent request, including one awaiting hydration. After dispatch × and Esc
+cannot dismiss it, and backdrop click cannot bypass that fence. The modal
+status strip remains owned by that layer; on settlement the existing modal
+host restores focus. Actions without a surviving confirmation use the same
+compact decision shell. Do not replay a sent request after a lost reply.
+
 ### Create
 
 **Desktop entry points.** The sidebar header carries a command-menu chip

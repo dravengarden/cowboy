@@ -37,6 +37,7 @@ import { useBackdropDismiss } from "./useBackdropDismiss";
 import { isImeKeyEvent } from "./imeKey";
 import { SheetActionKeyboardScope, SheetKeyboardDismiss } from "./SheetKeyboardDismiss";
 import { beginDecisionPress } from "./decisionPress";
+import { isTopmostDialog } from "./desktop/commands/modalGuard";
 
 const Z = 1250;
 const PROJECTION_MS = 110;
@@ -93,6 +94,10 @@ function prefersReducedMotion(): boolean {
     true;
 }
 
+/** A pending command must not animate away before its cancellation is
+ *  admitted. Blocking dismissal also blocks the actual drag, not just close. */
+export type SheetDismissal = "animated" | "immediate" | "blocked";
+
 export interface ObsidianSheetProps {
   readonly open: boolean;
   readonly onClose: () => void;
@@ -103,6 +108,7 @@ export interface ObsidianSheetProps {
   readonly floatingDismiss?: boolean | undefined;
   /** Pickers keep a stable canvas while filtering their results. */
   readonly fill?: boolean | undefined;
+  readonly dismissal?: SheetDismissal | undefined;
 }
 
 function ObsidianGrabberPill({ hasTitle }: { readonly hasTitle: boolean }): ReactNode {
@@ -118,6 +124,7 @@ export function ObsidianSheet({
   ariaLabel,
   floatingDismiss = false,
   fill = false,
+  dismissal = "animated",
 }: ObsidianSheetProps): ReactNode {
   const theme = useTheme();
   const sheetRef = useRef<HTMLDivElement | null>(null);
@@ -135,6 +142,8 @@ export function ObsidianSheet({
   const onCloseRef = useRef(onClose);
   const dismissingRef = useRef(false);
   onCloseRef.current = onClose;
+  const dismissalRef = useRef(dismissal);
+  dismissalRef.current = dismissal;
 
   useSheetStatusBar(open, theme.palette.background.default, theme.palette.common.black);
 
@@ -220,8 +229,24 @@ export function ObsidianSheet({
     };
   }, [open, paint]);
 
+  useEffect(() => {
+    if (dismissal !== "blocked" || dragRef.current === null) return;
+    dragRef.current = null;
+    if (rafRef.current !== 0) globalThis.cancelAnimationFrame(rafRef.current);
+    rafRef.current = 0;
+    pendingYRef.current = null;
+    paint(0, true);
+  }, [dismissal, paint]);
+
   const dismiss = useCallback((): void => {
     if (dismissingRef.current) return;
+    if (dismissalRef.current !== "animated") {
+      // If the request became non-cancellable during a drag, settle back.
+      // If it is still unsent, cancel before a reconnect can dispatch it.
+      if (yRef.current !== 0) paint(0, true);
+      if (dismissalRef.current === "immediate") onCloseRef.current();
+      return;
+    }
     dismissingRef.current = true;
     fireHaptic("light");
     paint(closedPxRef.current, true);
@@ -234,6 +259,7 @@ export function ObsidianSheet({
   const dismissBackdrop = useBackdropDismiss<HTMLDivElement>(dismiss);
 
   const onPointerDown = useCallback((e: ReactPointerEvent<HTMLDivElement>): void => {
+    if (dismissalRef.current === "blocked") return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     dragRef.current = {
@@ -245,7 +271,7 @@ export function ObsidianSheet({
 
   const onPointerMove = useCallback((e: ReactPointerEvent<HTMLDivElement>): void => {
     const d = dragRef.current;
-    if (!d) return;
+    if (!d || dismissalRef.current === "blocked") return;
     let y = d.startY + (e.clientY - d.startPointerY);
     if (y < 0) y *= 0.12;
     y = Math.min(y, closedPxRef.current);
@@ -320,11 +346,20 @@ export function ObsidianSheet({
     if (!open) return;
     const onKey = (e: KeyboardEvent): void => {
       // Escape inside an IME transaction cancels the marked text, not the sheet.
-      if (e.key === "Escape" && !isImeKeyEvent(e)) dismiss();
+      if (e.key !== "Escape" || isImeKeyEvent(e) || !isTopmostDialog(sheetRef.current)) return;
+      // Owned decision sheets consume Escape before a covered workbench's
+      // legacy bubble listener can close it, even when this wait is blocked.
+      if (dismissalRef.current !== "animated") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      }
+      dismiss();
     };
-    globalThis.addEventListener("keydown", onKey);
-    return () => globalThis.removeEventListener("keydown", onKey);
-  }, [open, dismiss]);
+    const capture = dismissal !== "animated";
+    globalThis.addEventListener("keydown", onKey, capture);
+    return () => globalThis.removeEventListener("keydown", onKey, capture);
+  }, [open, dismiss, dismissal]);
 
   if (!open) return null;
 
@@ -413,7 +448,7 @@ export function ObsidianSheet({
           sx={{
             flexShrink: 0,
             touchAction: "none",
-            cursor: "grab",
+            cursor: dismissal === "blocked" ? "default" : "grab",
             userSelect: "none",
             minHeight: title == null ? HANDLE_HEIGHT : undefined,
           }}
@@ -447,56 +482,83 @@ export function ObsidianSheet({
         >
           {children}
         <ScrollEdges /></Box>
-        {actions == null && floatingDismiss
-          ? (
-            <Box
-              data-obsidian-sheet-footer="overlay"
-              sx={(t) => ({
-                ...readerBottomEdge(t, t.palette.background.paper),
-                position: "absolute",
-                left: 0,
-                right: 0,
-                bottom: 0,
-                zIndex: 2,
-                px: 2,
-                pt: 0.5,
-                pb: FLOATING_CONTROLS_BOTTOM,
-                pointerEvents: "none",
-              })}
-            >
-              <MobileSheetDismiss onClose={dismiss} />
-            </Box>
-          )
-          : null}
-        {actions == null ? <SheetKeyboardDismiss standalone /> : (
+        <ObsidianSheetFooter
+          actions={actions}
+          floatingDismiss={floatingDismiss}
+          bodyScrolls={bodyScrolls}
+          sheetRef={sheetRef}
+          dismiss={dismiss}
+        />
+      </Paper>
+    </>
+  );
+}
+
+/** The existing mobile decision shelf and floating reader dismissal. */
+function ObsidianSheetFooter({
+  actions,
+  floatingDismiss,
+  bodyScrolls,
+  sheetRef,
+  dismiss,
+}: {
+  actions: ReactNode;
+  floatingDismiss: boolean;
+  bodyScrolls: boolean;
+  sheetRef: React.RefObject<HTMLDivElement | null>;
+  dismiss: () => void;
+}): ReactNode {
+  return (
+    <>
+      {actions == null && floatingDismiss
+        ? (
           <Box
-            data-mobile-decision-footer-shelf
-            onPointerDownCapture={beginDecisionPress}
-            onPointerDown={(event) => {
-              // Keep the keyboard and its action targets stationary until the
-              // selected click runs. Dismiss keyboard owns the explicit blur.
-              if (event.target instanceof Element && event.target.closest("button") && sheetRef.current?.contains(document.activeElement)) event.preventDefault();
-            }}
-            sx={(theme) => ({
-              flexShrink: 0,
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "stretch",
-              flexWrap: "nowrap",
-              gap: 1,
-              px: 2.25,
-              pt: 1,
-              pb: SAFE_INSIDE,
-              // The SAME plate every other Cancel/confirm bar uses — a confirm
-              // card and a sheet footer are one decision surface with two
-              // hosts, so they must not drift apart (decisionShelf.ts).
-              ...decisionShelfSurface(theme, { riser: bodyScrolls }),
+            data-obsidian-sheet-footer="overlay"
+            sx={(t) => ({
+              ...readerBottomEdge(t, t.palette.background.paper),
+              position: "absolute",
+              left: 0,
+              right: 0,
+              bottom: 0,
+              zIndex: 2,
+              px: 2,
+              pt: 0.5,
+              pb: FLOATING_CONTROLS_BOTTOM,
+              pointerEvents: "none",
             })}
           >
-            <SheetActionKeyboardScope>{actions}</SheetActionKeyboardScope>
+            <MobileSheetDismiss onClose={dismiss} />
           </Box>
-        )}
-      </Paper>
+        )
+        : null}
+      {actions == null ? <SheetKeyboardDismiss standalone /> : (
+        <Box
+          data-mobile-decision-footer-shelf
+          onPointerDownCapture={beginDecisionPress}
+          onPointerDown={(event) => {
+            // Keep the keyboard and its action targets stationary until the
+            // selected click runs. Dismiss keyboard owns the explicit blur.
+            if (event.target instanceof Element && event.target.closest("button") && sheetRef.current?.contains(document.activeElement)) event.preventDefault();
+          }}
+          sx={(theme) => ({
+            flexShrink: 0,
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "stretch",
+            flexWrap: "nowrap",
+            gap: 1,
+            px: 2.25,
+            pt: 1,
+            pb: SAFE_INSIDE,
+            // The SAME plate every other Cancel/confirm bar uses — a confirm
+            // card and a sheet footer are one decision surface with two
+            // hosts, so they must not drift apart (decisionShelf.ts).
+            ...decisionShelfSurface(theme, { riser: bodyScrolls }),
+          })}
+        >
+          <SheetActionKeyboardScope>{actions}</SheetActionKeyboardScope>
+        </Box>
+      )}
     </>
   );
 }
