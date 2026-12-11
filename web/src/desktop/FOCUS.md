@@ -1966,16 +1966,18 @@ glyph; neither has a Prompt unless attached to a session.
 
 Opening a pinned **Review** chip in the Transcript (click or the message
 cursor's resource verb `o` when the chip is the first resource), an Open
-Review/Bilingual card, a pinned-document widget reference, or a newly pinned
-message selects its standalone Doc workspace item, just like a sidebar Doc.
-It does not change the session's saved work-pane layout or file the document
-in the sidebar. Normal top tabs, Recent and the jumplist return to the
-session and its selected reader. A Bilingual card retains its reading-mode
-request on return, and opening beside carries the current mode. To read side
-by side, deliberately choose **Open session beside**
-(`o` in the Doc reader), or choose a review in the session's work-tab picker.
-The session review pill/switcher and workspace file/Code Review routes keep
-their session-context work panes.
+Review/Bilingual card, a pinned-document widget reference, a newly pinned
+message, or the top-bar Doc/Spec pill (`␣F`) stays in the owning session's
+view: the document opens as a tab of the focused work pane (or the pane
+already showing it), the session's Prompt stays bound and visible, and the
+pane's **Main** tab (`␣C`) or the jumplist returns to the conversation. It
+does not split the stage, change the session's layout, or file the document
+in the sidebar. A Bilingual card carries its reading-mode request. Only a
+sidebar Doc row (or a review whose session is archived or unavailable)
+selects the standalone Doc workspace item. To read side by side, deliberately
+choose **Open session beside** (`o` in the Doc reader), or choose a review in
+the session's work-tab picker. Workspace file/Code Review routes keep their
+session-context work panes.
 
 **Doc review.** The reader owns its keys while focused
 (`data-desktop-keys="own"`; only the leader passes through): `j/k` `gg/G`
