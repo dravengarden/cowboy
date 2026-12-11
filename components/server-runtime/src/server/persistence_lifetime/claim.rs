@@ -17,7 +17,7 @@ pub(in crate::server) enum ClaimExecutionLoss {
 type Claim = Result<anyhow::Result<NativeConversationPurgeClaim>, ClaimExecutionLoss>;
 
 enum Reply {
-    Result(Claim),
+    Result(Box<Claim>),
     Panic(Box<dyn std::any::Any + Send>),
 }
 
@@ -186,7 +186,7 @@ struct Ticket {
 impl Ticket {
     async fn result(mut self) -> Claim {
         match (&mut self.result).await {
-            Ok(Reply::Result(result)) => result,
+            Ok(Reply::Result(result)) => *result,
             Ok(Reply::Panic(panic)) => std::panic::resume_unwind(panic),
             Err(_) => Err(self
                 .claims
@@ -234,10 +234,10 @@ impl ActiveClaim {
                 tracing::error!("isolated SQLite purge claim panicked");
                 Reply::Panic(error.into_panic())
             }
-            result => Reply::Result(match loss {
+            result => Reply::Result(Box::new(match loss {
                 Some(loss) => Err(loss),
                 None => result.unwrap_or(Err(ClaimExecutionLoss::Lost)),
-            }),
+            })),
         };
         let _ = self.reply.send(reply);
     }
