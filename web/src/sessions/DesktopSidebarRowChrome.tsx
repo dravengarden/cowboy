@@ -1,27 +1,24 @@
-import { RenameLabel, renameSlot, renameSlotSx } from "../rename/renameSlots";
+import { RenameLabel, sidebarRenameSlot, renameSlotSx } from "../rename/renameSlots";
 import {
   DeleteOutlineOutlined,
   DriveFileMoveOutlined,
   EditNoteOutlined,
   ForkRightOutlined,
-  InfoOutlined,
   MoreVert,
   TuneOutlined,
 } from "@mui/icons-material";
 import { Box, Typography } from "@mui/material";
 import { createContext, type ReactNode, useContext, useMemo } from "react";
-import { useStore } from "@cowboy/state-store";
 import { HintTooltip, type HintTooltipProps } from "../HintTooltip";
 import { isManagedChild } from "../managedCalls";
 import type { SessionMeta } from "../protocol";
 import { ProviderIcon } from "../ProviderIcon";
 import { ChromeGroup } from "../ui";
-import { ContextDock, type ContextDockAction } from "../ui/primitives/ContextDock";
+import type { ContextDockAction } from "../ui/primitives/ContextDock";
 import { UI_ICON, UI_TYPE, UI_WEIGHT, uiSize } from "../ui/tokens/designTokens";
 import { tokenVar } from "../ui/themes/variables";
 import type { SessionRowCommand } from "./useSessionListCommands";
-import { SIDEBAR_PEEK_KEY, sidebarPeekMode } from "./sidebarPeek";
-import { toggleSidebarPeek } from "./useSidebarPeekCommands";
+import { SidebarPeek } from "./SidebarPeekHost";
 
 /** Status and grip occupy exactly the same slot, even when Order mode
  * replaces the status glyph. The provider logo never moves. */
@@ -173,7 +170,7 @@ export function DesktopSidebarRowText({
         >
           <Typography
             data-desktop-row-title
-            {...(renameKey ? renameSlot(renameKey, "sidebar") : {})}
+            {...(renameKey ? sidebarRenameSlot(renameKey) : {})}
             noWrap
             sx={{
               ...renameSlotSx,
@@ -193,6 +190,7 @@ export function DesktopSidebarRowText({
         </HintTooltip>
         {subtitle ? (
           <Box
+            data-rename-yield=""
             sx={{
               flex: "1 1 0",
               minWidth: `min(${sidebarActionGroupWidth(1)}, 100%)`,
@@ -245,6 +243,7 @@ export function DesktopSidebarRowText({
           actions && (
             <Box
               data-desktop-row-actions
+              data-rename-yield=""
               data-desktop-claims="Enter"
               sx={{
                 ml: "auto",
@@ -321,50 +320,32 @@ export function desktopSessionDockActions(
  * status glyphs and facts remain memoized. */
 export const SidebarActionsSuppressed = createContext(false);
 
-export function useSidebarPeekAction(): ContextDockAction {
-  const peek = useStore(sidebarPeekMode);
-  return useMemo(
-    () => ({
-      key: SIDEBAR_PEEK_KEY,
-      label: "Toggle session details peek",
-      caption: peek ? "Close peek" : "Peek details",
-      icon: <InfoOutlined />,
-      active: peek,
-      onInvoke: toggleSidebarPeek,
-    }),
-    [peek],
-  );
-}
-
 export function DesktopSessionRowActions({
   session,
   handedOff = false,
+  current = false,
   runCommand,
   tooltipContent,
 }: {
   session: SessionMeta;
   handedOff?: boolean | undefined;
+  current?: boolean | undefined;
   runCommand: (command: SessionRowCommand, el: HTMLElement) => void;
-  tooltipContent: ReactNode | (() => ReactNode);
+  tooltipContent: () => ReactNode;
 }) {
   const suppressed = useContext(SidebarActionsSuppressed);
   const canFork = !session.system && !isManagedChild(session) && !handedOff;
-  const peekAction = useSidebarPeekAction();
   const actions = useMemo(
-    () => [...desktopSessionDockActions(runCommand, { canFork }), peekAction],
-    [runCommand, canFork, peekAction],
+    () => desktopSessionDockActions(runCommand, { canFork }),
+    [runCommand, canFork],
   );
   return (
-    <ContextDock
+    <SidebarPeek
       enabled={!suppressed}
-      label={`${session.title} actions`}
-      placement="right-start"
-      boundarySelector="ul.MuiList-root, [data-desktop-region='sessions.list']"
-      boundaryAxis="vertical"
-      fuseOnHover={peekAction.active}
-      fuseOnFocus={peekAction.active}
+      label={`${session.title} details and actions`}
+      current={current}
       actions={actions}
-      tooltipContent={tooltipContent}
+      details={tooltipContent}
     />
   );
 }

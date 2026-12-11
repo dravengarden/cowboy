@@ -12,6 +12,7 @@ import {
   type FreezeAnchor,
 } from "../transcriptScrollAnchor";
 import { transcriptScrollTracker, type ScrollGeometry, type TranscriptScrollContext } from "../transcriptScrollTelemetry";
+import { createNativeScrollOwnershipRef } from "./transcriptDetachedExpansion";
 import { VIEWPORT_BACKFILL_PAGE_LIMIT } from "./TranscriptTailIndicators";
 
 export interface TranscriptSharedRefsInput {
@@ -54,7 +55,7 @@ function useTranscriptCoreRefs(input: TranscriptSharedRefsInput) {
     pageHeights?: number[];
   } | null>(null);
   const lastLayoutGeometryRef = useRef<ScrollGeometry | null>(null);
-  const nativeScrollActiveRef = useRef(false);
+  const [nativeScrollActiveRef] = useState(createNativeScrollOwnershipRef);
   const viewportRestoreActiveRef = useRef(false);
   const cancelViewportRestoreRef = useRef<() => void>(() => undefined);
   const [maskingViewportRestore, setMaskingViewportRestore] = useState(false);

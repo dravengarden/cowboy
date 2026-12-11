@@ -1,3 +1,4 @@
+import { SessionActionCancelled } from "./sessionActionWait";
 import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 import { directoryProjectRows, directoryProjects, findDirectoryProject } from "./directoryProjects";
@@ -189,4 +190,15 @@ test("batch deletion bounds requests, deduplicates identities, and preserves ind
   assertEquals(peak, 4);
   assertEquals(calls.sort(), ["a", "b", "c", "d", "e"]);
   assertEquals(failures, { b: "Machine offline" });
+});
+
+
+test("serialized confirmed session requests stop at the first unsent cancellation", async () => {
+  const calls: string[] = [];
+  const failures = await deleteSelectedSessions(["a", "b", "c"], async (id) => {
+    calls.push(id);
+    if (id === "b") throw new SessionActionCancelled();
+  }, 1);
+  assertEquals(calls, ["a", "b"]);
+  assertEquals(failures, {});
 });

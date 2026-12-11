@@ -10,12 +10,11 @@ import { EntityTooltipWidget, type TooltipKvRow, type UiTone } from "../ui";
 import type { MicroBadgeSpec } from "../ui/primitives/MicroBadge";
 import { tokenVar } from "../ui/themes/variables";
 import type { SubscriptionSnapshot } from "../subscriptionAccounts";
-import { ContextDock } from "../ui/primitives/ContextDock";
+import { SidebarPeek } from "./SidebarPeekHost";
 import { useSessionEffortOption, useSessionModelOption } from "../useSessionMetaStore";
 import {
   DesktopRowProviderIcon,
   SidebarActionsSuppressed,
-  useSidebarPeekAction,
 } from "./DesktopSidebarRowChrome";
 import { useContext } from "react";
 import { desktopSessionFacts } from "./DesktopSessionRowFacts";
@@ -188,19 +187,14 @@ function ChildPeekCard({
 /** Attached children retain their stable Detach/More controls. Give their
  * own information zone the same Peek key without duplicating those actions. */
 export function DesktopChildPeekDock(props: Parameters<typeof ChildPeekCard>[0]) {
-  const action = useSidebarPeekAction();
   const suppressed = useContext(SidebarActionsSuppressed);
   return (
-    <ContextDock
+    <SidebarPeek
       label={`${props.session.title} details`}
-      placement="right-start"
-      boundarySelector="ul.MuiList-root, [data-desktop-region='sessions.list']"
-      boundaryAxis="vertical"
+      current={props.active}
       enabled={!suppressed}
-      fuseOnHover={action.active}
-      fuseOnFocus={action.active}
-      actions={[action]}
-      tooltipContent={() => <ChildPeekCard {...props} />}
+      actions={[]}
+      details={() => <ChildPeekCard {...props} />}
     />
   );
 }

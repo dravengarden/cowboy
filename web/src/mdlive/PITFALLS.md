@@ -86,6 +86,14 @@ picker, and moves context usage/Compact and Clear to the Conversation dock.
 It retains the same captured-buffer, pending-edit hold, and IME guards;
 there is no additional editor focus owner or Mobile composer change.
 
+Clear's session-action confirmation now stays open through reconnect and
+acknowledgement. It still ends the Mobile input interaction at confirmation,
+closes the fullscreen editor, and releases the responder again after the
+confirmation actually closes (rather than only after its initial press).
+No CM6 extension, caret, IME, paste-menu, reveal or composition workaround
+changed; this is modal lifecycle chrome. Browser confirmation checks are not
+physical iOS acceptance, and pitfall #69 remains open.
+
 ## Extension inventory (`composerExtensions.ts`) — what's in and WHY
 
 The shared `livePreviewExtensions()` is a deliberate port of atomic-editor's

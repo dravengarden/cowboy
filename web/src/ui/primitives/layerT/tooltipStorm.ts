@@ -47,6 +47,9 @@ export interface TooltipIntent {
         readonly canFuse: (target: EventTarget | null) => boolean;
         readonly fuseOnHover?: boolean | undefined;
         readonly containsSurface: (target: EventTarget | null) => boolean;
+        /** A joined, pointer-transparent surface can cover another item.
+         * Keep its hover intent across that paint without intercepting clicks. */
+        readonly coversPointer?: ((event: Event) => boolean) | undefined;
         readonly containsAction: (target: EventTarget | null) => boolean;
         readonly containsFocus: (target: EventTarget | null) => boolean;
       }
@@ -60,6 +63,7 @@ interface Candidate {
   focusedAt?: number | undefined;
   fused?: boolean | undefined;
   pointerTarget?: EventTarget | null;
+  coveredPointer?: boolean | undefined;
   cancelEnter?: (() => void) | undefined;
   cancelLeave?: (() => void) | undefined;
 }
@@ -104,6 +108,7 @@ export class TooltipStorm {
    * independent timers while sweeping across neighbouring rows. */
   enter(intent: TooltipIntent): boolean {
     if (this.clock.now() < this.cooldownUntil) return false;
+    if (this.current?.coveredPointer && this.current.intent.id !== intent.id) return false;
     if (this.current?.intent.id === intent.id) {
       const current = this.current;
       if (current.focusedAt !== undefined && intent.dock) {
@@ -223,8 +228,15 @@ export class TooltipStorm {
     if (!current?.intent.containsPointer) return;
     const previous = current.pointerTarget ?? null;
     current.pointerTarget = target;
-    this.leave(current.intent.id, target, event);
     const dock = current.intent.dock;
+    current.coveredPointer =
+      current.visible && target !== null && dock?.coversPointer?.(event) === true;
+    if (current.coveredPointer) {
+      current.cancelLeave?.();
+      current.cancelLeave = undefined;
+      return;
+    }
+    this.leave(current.intent.id, target, event);
     if (
       this.current === current &&
       dock?.fuseOnHover &&

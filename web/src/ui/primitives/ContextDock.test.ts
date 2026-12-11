@@ -497,3 +497,31 @@ test("[PERF-CI-04] resting dock never calls lazy tooltip content", () => {
   assert.equal(calls, 0);
   assert.doesNotMatch(html, /Full meta/);
 });
+
+test("a joined detail surface remains pointer-transparent without letting covered rows steal its hover", () => {
+  const f = fixture();
+  let overExtension = true;
+  const base = f.dock("joined");
+  const joined: TooltipIntent = {
+    ...base,
+    dock: { ...base.dock!, coversPointer: () => overExtension },
+  };
+  f.storm.enter(joined);
+  f.clock.advance(550);
+  const other = f.dock("underneath");
+  f.point(new EventTarget());
+  assert.equal(f.storm.enter(other), false);
+  f.clock.advance(600);
+  assert.equal(f.events.at(-1), "joined:fused");
+  // Actual focus, clicks/scroll and other interactions still have their
+  // ordinary owners. Only hover admission across the joined paint is held.
+  f.storm.focusDock(other);
+  assert.equal(f.events.at(-1), "underneath:focus");
+  f.storm.focusDock(joined);
+  f.point(new EventTarget());
+  overExtension = false;
+  f.point(new EventTarget());
+  assert.equal(f.storm.enter(other), true);
+  f.clock.advance(80);
+  assert.equal(f.events.at(-1), "underneath:hover");
+});

@@ -12,7 +12,7 @@ import {
 } from "../api/pinnedDocsApi";
 import { lowPriorityInterval } from "../network/bandwidth";
 import { productSessionSignal } from "../productSessionEnd";
-import { EMPTY_SESSION_PINS, NO_PINNED_DOCS } from "./model";
+import { EMPTY_SESSION_PINS, NO_PINNED_DOCS, type WorkspacePinnedDocs } from "./model";
 
 type Listener = () => void;
 interface ListResource<T> {
@@ -33,7 +33,9 @@ const library = resource<readonly SessionPinnedDoc[]>(
   NO_PINNED_DOCS,
   async () => (await fetchPinnedDocs(true, productSessionSignal())).docs,
 );
-const knownDocs = new Map<string, SessionPinnedDoc>();
+let knownDocs: WorkspacePinnedDocs = new Map();
+const knownListeners = new Set<Listener>();
+const EMPTY_WORKSPACE_DOCS: WorkspacePinnedDocs = new Map();
 const bySession = new Map<string, ListResource<SessionPinnedDocs>>();
 
 function sessionResource(id: string) {
@@ -120,13 +122,37 @@ export function usePinnedDocLibrary() {
   return useResource(library, NO_PINNED_DOCS);
 }
 
-const subscribeLibrary = (listener: Listener) => observe(library, listener);
-const libraryLoaded = () => library.loaded;
+function subscribeKnown(listener: Listener) {
+  knownListeners.add(listener);
+  return () => {
+    knownListeners.delete(listener);
+  };
+}
+const knownSnapshot = () => knownDocs;
+const emptyKnownSnapshot = () => EMPTY_WORKSPACE_DOCS;
+const subscribeNoKnown = () => () => {};
 
-/** Keep unopened, persisted tabs through offline boot; only a successful
- * owner inventory can prove that a promoted document disappeared. */
-export function usePinnedDocLibraryReady() {
-  return useSyncExternalStore(subscribeLibrary, libraryLoaded, libraryLoaded);
+/** Standalone tabs/jumps also need session-only reviews. Reuse metadata from
+ * explicit pin/reader activity; do not promote these docs or fetch every
+ * saved tab's live snapshot just to display the strip. */
+export function useWorkspacePinnedDocs(
+  sidebar: readonly SessionPinnedDoc[],
+  enabled = true,
+): WorkspacePinnedDocs {
+  const get = enabled ? knownSnapshot : emptyKnownSnapshot;
+  const known = useSyncExternalStore(enabled ? subscribeKnown : subscribeNoKnown, get, get);
+  return useMemo(() => {
+    if (!enabled) return EMPTY_WORKSPACE_DOCS;
+    const docs = new Map(known);
+    for (const doc of sidebar) docs.set(doc.id, doc);
+    return docs;
+  }, [known, sidebar, enabled]);
+}
+
+function rememberKnownDoc(id: string, doc: SessionPinnedDoc | null) {
+  if (JSON.stringify(knownDocs.get(id)) === JSON.stringify(doc)) return;
+  knownDocs = new Map(knownDocs).set(id, doc);
+  for (const listener of knownListeners) listener();
 }
 
 export function useSessionPinnedDocs(id?: string | null) {
@@ -160,7 +186,7 @@ export function knownPinnedDoc(id: string): SessionPinnedDoc | undefined {
     const doc = resource.value.docs.find((candidate) => candidate.id === id);
     if (doc) return doc;
   }
-  return knownDocs.get(id);
+  return knownDocs.get(id) ?? undefined;
 }
 
 export function refreshPinnedDocs(sessionId?: string | null) {
@@ -170,7 +196,7 @@ export function refreshPinnedDocs(sessionId?: string | null) {
 
 export function rememberPinnedDoc(doc: SessionPinnedDoc) {
   if (productSessionSignal().aborted) return;
-  knownDocs.set(doc.id, doc);
+  rememberKnownDoc(doc.id, doc);
   const replace = (docs: readonly SessionPinnedDoc[], include: boolean) =>
     docs.some((candidate) => candidate.id === doc.id)
       ? docs.flatMap((candidate) =>
@@ -214,10 +240,13 @@ export async function updatePinnedDoc(id: string, input: PatchPinnedDoc) {
   return doc;
 }
 
-export async function removePinnedDoc(id: string) {
-  await deletePinnedDoc(id, productSessionSignal());
+/** A successful delete or a direct 404 is evidence that a workspace tab no
+ * longer resolves. Absence from the sidebar list alone never proves this. */
+export function forgetPinnedDoc(id: string) {
+  if (productSessionSignal().aborted) return;
   const doc = knownPinnedDoc(id);
-  knownDocs.delete(id);
+  if (!doc && knownDocs.get(id) === null) return;
+  rememberKnownDoc(id, null);
   publish(
     library,
     library.value.filter((entry) => entry.id !== id),
@@ -229,5 +258,10 @@ export async function removePinnedDoc(id: string) {
     });
   }
   refreshPinnedDocs(doc?.session_id);
+}
+
+export async function removePinnedDoc(id: string) {
+  await deletePinnedDoc(id, productSessionSignal());
+  forgetPinnedDoc(id);
   announceChange(id, null);
 }

@@ -1,5 +1,6 @@
 import {
   Add,
+  DeleteOutlineOutlined,
   DriveFileMoveOutlined,
   EditNoteOutlined,
   MoreVert,
@@ -7,9 +8,10 @@ import {
 } from "@mui/icons-material";
 import { Box } from "@mui/material";
 import { type ReactNode, useContext, useMemo } from "react";
-import { SidebarActionsSuppressed, useSidebarPeekAction } from "./DesktopSidebarRowChrome";
+import { SidebarActionsSuppressed } from "./DesktopSidebarRowChrome";
+import { SidebarPeek } from "./SidebarPeekHost";
 import type { FolderRow } from "../sessionTree";
-import { ContextDock, type ContextDockAction } from "../ui/primitives/ContextDock";
+import type { ContextDockAction } from "../ui/primitives/ContextDock";
 import { UI_FONT_FAMILY, uiSize } from "../ui/tokens/designTokens";
 import { FolderActivityBadges } from "./SessionListBadges";
 import type { SessionRowCommand } from "./useSessionListCommands";
@@ -30,11 +32,10 @@ export function DesktopSidebarFolderActions({
   onNew: () => void;
   onMenu: (anchor: HTMLElement) => void;
   runCommand?: ((command: SessionRowCommand, el: HTMLElement) => void) | undefined;
-  tooltipContent?: ReactNode | (() => ReactNode);
+  tooltipContent?: (() => ReactNode) | undefined;
   hasInformationGain?: ((anchor: HTMLElement) => boolean) | undefined;
 }) {
   const suppressed = useContext(SidebarActionsSuppressed);
-  const peekAction = useSidebarPeekAction();
   const actions = useMemo<ContextDockAction[]>(() => {
     const run = (command: SessionRowCommand) => (anchor: HTMLElement) => {
       anchor.focus({ preventScroll: true });
@@ -78,6 +79,13 @@ export function DesktopSidebarFolderActions({
               icon: <TuneOutlined />,
               onInvoke: run("preferences"),
             },
+            {
+              key: "X",
+              label: `Move ${row.folder.name} to Trash`,
+              caption: "Trash",
+              icon: <DeleteOutlineOutlined />,
+              onInvoke: run("trash"),
+            },
           ]
         : []),
       {
@@ -91,9 +99,8 @@ export function DesktopSidebarFolderActions({
           onMenu(anchor);
         },
       },
-      peekAction,
     ];
-  }, [canCreate, onMenu, onNew, row.folder.name, runCommand, peekAction]);
+  }, [canCreate, onMenu, onNew, row.folder.name, runCommand]);
   return (
     <>
       <Box
@@ -110,7 +117,7 @@ export function DesktopSidebarFolderActions({
             "& [data-desktop-folder-activity]": { display: "none" },
           },
           "& [role='note']": { fontFamily: UI_FONT_FAMILY.mono },
-          // Preserve the activity/count lane even with the exterior dock open.
+          // The activity/count lane stays in place during Peek.
           minHeight: uiSize(22),
         }}
       >
@@ -121,16 +128,11 @@ export function DesktopSidebarFolderActions({
           inert={movePicking}
         />
       </Box>
-      <ContextDock
-        label={`${row.folder.name} actions`}
-        placement="right-start"
-        boundarySelector="ul.MuiList-root, [data-desktop-region='sessions.list']"
-        boundaryAxis="vertical"
-        fuseOnHover={peekAction.active}
-        fuseOnFocus={peekAction.active}
+      <SidebarPeek
+        label={`${row.folder.name} details and actions`}
         enabled={!movePicking && !suppressed}
         actions={actions}
-        tooltipContent={tooltipContent}
+        details={tooltipContent ?? (() => null)}
         hasInformationGain={hasInformationGain}
       />
     </>

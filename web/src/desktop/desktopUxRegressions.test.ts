@@ -131,17 +131,25 @@ test("AppCockpitTopBar sidebar toggle uses ChromeAction with WS keycap and left-
     assertEquals(src.includes("<StatusDot"), false);
   }
 
-  // Sidebar ContextDocks and fold tooltips open on the right so vertical
-  // scanning never blocks or traps the pointer on adjacent rows.
+  const childFold = await readDesktop("../sessions/DesktopSessionChildFold.tsx");
+  assert(childFold.includes('placement="right"'));
+});
+
+
+test("Sessions normal row actions belong to joined Peek, not an exterior compact dock", async () => {
   for (const rel of [
     "../sessions/DesktopSidebarRowChrome.tsx",
     "../sessions/DesktopSidebarFolderActions.tsx",
+    "../sessions/SidebarSessionPeekCard.tsx",
   ]) {
     const src = await readDesktop(rel);
-    assert(src.includes('placement="right-start"'));
-    assert(src.includes('boundaryAxis="vertical"'));
-    assert(src.includes("fuseOnHover"));
+    assert(src.includes("<SidebarPeek"));
+    assert(!/<ContextDock\b/u.test(src));
   }
-  const childFold = await readDesktop("../sessions/DesktopSessionChildFold.tsx");
-  assert(childFold.includes('placement="right"'));
+  const card = await readDesktop("../sessions/SidebarPeekCard.tsx");
+  assert(card.includes('position: "fixed"'));
+  assert(card.includes("data-sidebar-peek-footer"));
+  assert(card.includes('pointerEvents: "none"'));
+  const row = await readDesktop("../sessions/sessionListRowStyles.ts");
+  assert(row.includes('transition: "none !important"'));
 });

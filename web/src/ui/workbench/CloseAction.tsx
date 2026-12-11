@@ -9,6 +9,7 @@ export interface CloseActionProps {
   shortcut?: string | undefined;
   /** False when the closing scope does not own focus (keycap goes inactive). */
   inScope?: boolean | undefined;
+  disabled?: boolean | undefined;
 }
 
 /**
@@ -21,6 +22,7 @@ export function CloseAction({
   subject,
   shortcut = "Esc",
   inScope,
+  disabled,
 }: CloseActionProps): React.JSX.Element {
   return (
     <ChromeAction
@@ -28,6 +30,7 @@ export function CloseAction({
       icon={<CloseRounded fontSize="inherit" />}
       shortcut={shortcut}
       inScope={inScope}
+      disabled={disabled}
       onClick={onClick}
     />
   );

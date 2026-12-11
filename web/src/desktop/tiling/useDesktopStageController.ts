@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef, useState, useSyncExternalStore, useEffect
 import type { DraftMetadata } from "../../documents/model";
 import type { DraftFlush } from "../../documents/DraftEditor";
 import type { SessionMeta } from "../../protocol";
+import type { ReadingMode } from "../docReview/annotations";
 import { peekSession } from "../../store";
 import {
   closePaneTab,
@@ -50,7 +51,7 @@ export interface DesktopStageOptions {
   rootKey: string | null;
   sessions: readonly SessionMeta[];
   drafts: readonly DraftMetadata[];
-  pick: (id: string) => void;
+  pick: (id: string, mode?: ReadingMode) => void;
   selectWorkspaceItem: (id: string) => void;
   draftBeforeLeave: React.MutableRefObject<DraftFlush>;
   onReload: (session: SessionMeta) => void;

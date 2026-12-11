@@ -991,5 +991,5 @@ fn signal_source_catalog_is_absolute_host_wiring_not_agent_policy() {
     }
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     let invalid = "schema = 1\n[diagnostics]\nsignal_source_catalog = \"relative.json\"\n";
-    assert!(!install(Scope::Service, &path, invalid).unwrap().is_valid());
+    assert!(install(Scope::Service, &path, invalid).is_err());
 }

@@ -14,7 +14,9 @@ import {
   Typography,
 } from "@mui/material";
 import { InAppRoot } from "./SessionFolderUi";
-import { ConfirmSheet } from "./Sheet";
+import { SessionActionConfirmSheet } from "./SessionActionConfirmSheet";
+import { useSessionActionProgress } from "./useSessionActionProgress";
+import type { SessionActionOwner } from "./sessionActionWait";
 import { DirectoryWorkbench } from "./DirectoryWorkbench";
 import { useDirectorySessionsStore } from "./useDirectorySessionsStore";
 import {
@@ -28,8 +30,6 @@ import { displayedSessionOrder } from "./sessionTree";
 import type { SessionMeta } from "./protocol";
 import { useSurfaceProfile } from "./surface/SurfaceProfile";
 import { useDialogFocus } from "./useDialogInputFocus";
-import { Kbd, useConfirmEnter } from "./Kbd";
-import { ENTER_LABEL, MOD_LABEL } from "./platform";
 
 export function DirectorySessionsSheet(
   { id, onClose }: { id: string; onClose: () => void },
@@ -57,7 +57,7 @@ export function DirectorySessionsView(
       tree: SessionFoldersValue;
       sessions: readonly SessionMeta[];
       deleting: ReadonlySet<string>;
-      removeSession: (id: string) => Promise<void>;
+      removeSession: (id: string, owner?: SessionActionOwner) => Promise<void>;
       onBackgroundFailure: (count: number) => void;
     },
 ): React.JSX.Element {
@@ -68,7 +68,8 @@ export function DirectorySessionsView(
   const choicesId = useId();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [confirm, setConfirm] = useState<SessionMeta[] | null>(null);
-  const [busy, setBusy] = useState(false);
+  const progress = useSessionActionProgress(confirm !== null, () => setConfirm(null));
+  const busy = progress.phase !== null;
   const [failures, setFailures] = useState<Record<string, string>>({});
   const [submitted, setSubmitted] = useState<Set<string>>(new Set());
   const mounted = useRef(true);
@@ -130,17 +131,17 @@ export function DirectorySessionsView(
     });
     anchor.current = sessionId;
   };
-  const remove = async () => {
-    if (!confirm || busy || !folder) return;
+  const remove = async (owner: SessionActionOwner) => {
+    if (!confirm || !folder) return;
     const ids = confirm.map((session) => session.id).filter((sessionId) =>
       sessions.some((session) =>
         session.id === sessionId && !session.closing
       ) && !deleting.has(sessionId)
     );
-    setConfirm(null);
-    setBusy(true);
     setFailures({});
-    const errors = await deleteSelectedSessions(ids, removeSession);
+    // The confirmed reconnect lane admits only one request at a time.
+    // Preserve per-session results; cancellation stops the unsent remainder.
+    const errors = await deleteSelectedSessions(ids, (id) => removeSession(id, owner), 1);
     if (!mounted.current) {
       const count = Object.keys(errors).length;
       if (count > 0) onBackgroundFailure(count);
@@ -148,9 +149,8 @@ export function DirectorySessionsView(
     }
     setFailures(errors);
     setSubmitted(new Set(ids));
-    setBusy(false);
+    setConfirm(null);
   };
-  useConfirmEnter(confirm !== null, () => void remove());
   return (
     <InAppRoot>
       <DirectoryWorkbench
@@ -343,26 +343,16 @@ export function DirectorySessionsView(
           <ScrollEdges /></Box>
         </Stack>
       </DirectoryWorkbench>
-      <ConfirmSheet
+      <SessionActionConfirmSheet
         portal={false}
         open={confirm !== null}
-        onClose={() => setConfirm(null)}
+        onClose={progress.dismiss}
         title={`Move ${confirm?.length ?? 0} sessions to Trash?`}
-        actions={
-          <>
-            <Button onClick={() => setConfirm(null)}>
-              Cancel<Kbd keys="Esc" />
-            </Button>
-            <Button
-              color="error"
-              variant="contained"
-              disabled={busy || !folder}
-              onClick={() => void remove()}
-            >
-              Move {confirm?.length ?? 0} to Trash<Kbd keys={`${MOD_LABEL}${ENTER_LABEL}`} />
-            </Button>
-          </>
-        }
+        label={`Move ${confirm?.length ?? 0} to Trash`}
+        pendingLabel="Moving to Trash…"
+        phase={progress.phase}
+        disabled={!folder}
+        onConfirm={() => progress.start(remove)}
       >
         <Stack spacing={1}>
           <Typography>
@@ -394,7 +384,7 @@ export function DirectorySessionsView(
             ))}
           <ScrollEdges /></Box>
         </Stack>
-      </ConfirmSheet>
+      </SessionActionConfirmSheet>
     </InAppRoot>
   );
 }

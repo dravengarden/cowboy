@@ -1,15 +1,94 @@
 // Functional Lab probes for the observed restore/gesture cohorts. The scroller
 // has real browser geometry; only the clocks are controlled so frame scheduling
 // on a busy host cannot decide the invariant.
+import { createElement, startTransition, Suspense, useLayoutEffect } from "react";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
 import { createFreezeAnchor } from "../transcriptScrollAnchor";
 import { getTranscriptViewport, type TranscriptViewport } from "../transcriptViewportStore";
 import { flushUiTelemetry, isUiTelemetryBusy } from "../uiTelemetry";
 import { createScrollCoreHelpers, type ScrollMutableState } from "./transcriptScrollCore";
 import { startViewportRestoreLoop } from "./useTranscriptAnchorEffects";
+import { createNativeScrollOwnershipRef, useDetachedExpansion } from "./transcriptDetachedExpansion";
 import type { TranscriptSharedRefs } from "./useTranscriptSharedRefs";
 
 const ref = <T>(current: T) => ({ current });
 const noop = () => undefined;
+
+export async function runTranscriptExpansionHandoffBrowserConformance(): Promise<string[]> {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const owner = createNativeScrollOwnershipRef();
+  let request: (rows: number | null, automatic?: boolean) => void = noop;
+  let commits = 0;
+  let suspended = false;
+  let blockExpansion = true;
+  let release: () => void = noop;
+  const ready = new Promise<void>((resolve) => { release = resolve; });
+  function Rows({ count }: { count: number }) {
+    if (count === 28 && blockExpansion) {
+      suspended = true;
+      throw ready;
+    }
+    return createElement(
+      "div", null, Array.from({ length: count }, (_, i) =>
+        createElement("div", { key: i, "data-fixture-row": i }, "Fixture transcript row"),
+      ),
+    );
+  }
+  function Window() {
+    const [rows, setRows] = useDetachedExpansion(owner);
+    request = setRows;
+    useLayoutEffect(() => { commits += 1; });
+    return createElement(Rows, { count: rows ?? 20 });
+  }
+  const count = () => container.querySelectorAll("[data-fixture-row]").length;
+  const waitFor = async (predicate: () => boolean, label: string) => {
+    for (let i = 0; i < 200; i++) {
+      if (predicate()) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error(`Timed out: ${label}`);
+  };
+  const nextFrame = () => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
+  try {
+    flushSync(() => root.render(createElement(Suspense, { fallback: null }, createElement(Window))));
+    if (count() !== 20) throw new Error("Missing initial recycled window");
+    // Let an automatic expansion begin rendering but not commit. A new wheel
+    // acquires ownership before the suspended render can land in the DOM.
+    startTransition(() => request(28, true));
+    await waitFor(() => suspended, "queued automatic expansion");
+    const beforeCommit = commits;
+    owner.current = true;
+    blockExpansion = false;
+    release();
+    await waitFor(() => commits > beforeCommit, "expansion render settled");
+    if (count() !== 20) throw new Error(`Queued expansion committed during native scrolling: ${count()} rows`);
+    owner.current = false;
+    await nextFrame();
+    if (count() !== 20) throw new Error("A discarded expansion replayed on settle");
+    flushSync(() => request(28, true));
+    if (count() !== 28) throw new Error("A fresh idle batch did not resume");
+    flushSync(() => request(36, true));
+    if (count() !== 36) throw new Error("A second idle batch did not commit");
+    const beforeInput = commits;
+    owner.current = true;
+    for (let i = 0; i < 100; i++) owner.current = true;
+    await nextFrame();
+    if (commits !== beforeInput) throw new Error("Reader input rendered a window with no pending expansion");
+    flushSync(() => request(44, true));
+    if (count() !== 36) throw new Error("Automatic expansion ignored reader ownership");
+    flushSync(() => request(44));
+    if (count() !== 44) throw new Error("Explicit expansion was blocked by automatic ownership guard");
+    return ["A queued automatic expansion cannot commit after reader ownership; fresh idle batches and explicit expansion remain available"];
+  } finally {
+    flushSync(() => root.unmount());
+    container.remove();
+  }
+}
 
 function realScroller() {
   const el = document.createElement("div");

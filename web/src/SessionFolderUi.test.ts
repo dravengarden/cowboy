@@ -34,7 +34,7 @@ test("folder sheets mount beside the session shells, not inline and not on body"
   // Trash confirmations follow the same placement: portalled to the host,
   // never through ConfirmSheet's own <body> portal.
   for (const trash of [trashSource, deleteFolderSource]) {
-    const confirms = [...trash.matchAll(/<ConfirmSheet\b([\s\S]*?)>/g)];
+    const confirms = [...trash.matchAll(/<(?:ConfirmSheet|SessionActionConfirmSheet)\b([\s\S]*?)>/g)];
     assert(confirms.length >= 1);
     for (const [, props] of confirms) assert((props ?? "").includes("portal={false}"));
     assertEquals((trash.match(/<InAppRoot>/g) ?? []).length, confirms.length);

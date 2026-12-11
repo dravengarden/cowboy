@@ -7,9 +7,9 @@ export function movedToTrash(
   session: SessionMeta,
   move: Promise<void>,
   options?: { onPinnedRefusal?: () => void; descendantCount?: number },
-): void {
+): Promise<void> {
   const title = session.title || "Session";
-  void move.then(() => {
+  return move.then(() => {
     // Only the root belongs in Undo: the Controller restores the still-trashed
     // batch, and an independently restored child must not block this step.
     recordUndo(`${sessionTrashSubject(title, options?.descendantCount ?? 0)} moved to Trash`, [{ kind: "restore_trash", sessions: [session.id] }]);

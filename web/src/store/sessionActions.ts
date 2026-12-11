@@ -1,7 +1,7 @@
 import { recordActionFailure } from "../clientFailure";
 import { actionErrorMessage } from "../actionErrorMessage";
 import { type ConfigOptionChange, configOptionsMatchChanges } from "../configOptionMutation";
-import { SessionActionCancelled } from "../sessionActionWait";
+import { SessionActionCancelled, type SessionActionOwner } from "../sessionActionWait";
 import type { SessionMeta } from "../protocol";
 import { send, sendWithAck } from "./connection";
 import { hydrateSession } from "./history";
@@ -56,13 +56,15 @@ export function reportRetainedClosures(sessions: readonly SessionMeta[]): void {
  * busy, until the authoritative `sessions` broadcast drops it or marks it
  * `closing`; a closing row stays busy until its environment stop resolves. A
  * lost round-trip restores the row and toasts instead of hanging forever. */
-export function deleteSession(sessionId: string, options: { quiet?: boolean } = {}): Promise<void> {
+export function deleteSession(sessionId: string, options: { quiet?: boolean; owner?: SessionActionOwner } = {}): Promise<void> {
   if (rt.state.deletingSessionIds.has(sessionId)) return Promise.resolve();
   markDeletingSession(sessionId, true);
   return sendWithAck(
     { type: "delete_session", session_id: sessionId },
     (snapshot) => !snapshot.sessions.some((session) => session.id === sessionId && !session.closing),
     "Delete session",
+    undefined,
+    options.owner,
   ).then(() => {
     if (rt.state.sessions.some((session) => session.id === sessionId && session.closing)) {
       closingDeletes.add(sessionId);

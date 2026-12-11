@@ -13,6 +13,7 @@ import type React from "react";
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { resolveSessionAction, type SessionAction } from "../agentCommands";
+import type { SessionActionOwner } from "../sessionActionWait";
 import { notifyLineageChanged } from "../ancestorHistory";
 import { ComposerSheet } from "../ComposerSheet";
 import { useTouchComposer } from "../ComposerTextarea";
@@ -497,10 +498,10 @@ function useSessionControlsModel({ sessionId, status }: { sessionId: string; sta
       timelineState.availableCommands,
     ],
   );
-  const runSessionAction = (action: SessionAction): Promise<void> => {
+  const runSessionAction = (action: SessionAction, owner?: SessionActionOwner): Promise<void> => {
     haptic();
     if (action.kind === "reset")
-      return resetSession(sessionId).then(() => {
+      return resetSession(sessionId, owner).then(() => {
         notifyLineageChanged(sessionId);
       });
     if (action.command !== undefined) {

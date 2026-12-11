@@ -56,7 +56,7 @@ export interface DocReviewProps extends ReviewSnapshot {
   onOpenPath?: (path: string) => void;
   onPin?: () => void;
   onPromote?: () => void;
-  onOpenSession?: () => void;
+  onOpenSession?: (mode: import("./annotations").ReadingMode) => void;
   onRemove?: () => void;
   onRestore?: () => void;
 }
@@ -464,7 +464,7 @@ function DocHeader({ c, props }: { c: Controller; props: DocReviewProps }) {
         )}
         {c.openSession && (
           <Action onClick={c.openSession}>
-            Open session <Keycap keys="o" />
+            Open session beside <Keycap keys="o" />
           </Action>
         )}
       </Stack>

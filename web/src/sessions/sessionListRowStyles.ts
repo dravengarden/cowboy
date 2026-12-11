@@ -9,6 +9,11 @@ import { UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
 export const CURRENT_ROW_FILL = 0.12;
 const DESKTOP_SIDEBAR_INDENT = 12;
 
+// The attached-child row and its inline editor must agree on when the
+// Peek slot reserves a second line.
+export const SIDEBAR_CHILD_PEEK_WRAP_QUERY =
+  "@container sidebar-child-row (max-width: calc(16em + 8px))";
+
 /** Workspace rows use a fill, not an edge or a standing border. The cursor
  * ring is paint-only: opening a session and moving the cursor are independent. */
 export function desktopInsetRowSx() {
@@ -32,6 +37,25 @@ export function desktopInsetRowSx() {
       bgcolor: tokenVar("accent.bg"),
     },
     "&:focus-within, &.Mui-focusVisible": focus,
+    // The visible portal paints one inset perimeter around the expanded
+    // union. Keep this actual row's content, geometry and containment;
+    // remove only the redundant header paint at the joined edge.
+    "&[data-sidebar-peek-joined]": {
+      background: "var(--sidebar-peek-fill) !important",
+      boxShadow: "none !important",
+      outline: "none !important",
+      // Cancel the workspace focus transition in the same paint. A
+      // dissolving old shadow/tint would briefly leave a second frame.
+      transition: "none !important",
+      "&[data-sidebar-peek-joined='bottom']": {
+        borderBottomLeftRadius: 0,
+        borderBottomRightRadius: 0,
+      },
+      "&[data-sidebar-peek-joined='top']": {
+        borderTopLeftRadius: 0,
+        borderTopRightRadius: 0,
+      },
+    },
     "&&.Mui-selected:focus-within, &&[data-desktop-current='true']:focus-within": currentFocus,
     // The workspace-wide focus stylesheet also paints programmatically
     // focused rows. Keep its ring, but use the sidebar's selected fills.

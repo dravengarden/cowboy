@@ -546,7 +546,10 @@ async function checkWidgetReaders(render: (child: ReactNode) => void) {
   return "Reader-first widget buttons and reference leaf components dispatch local file and pinned-doc refs";
 }
 
-export async function runSpecReviewBrowserConformance() {
+export async function runSpecReviewBrowserConformance(
+  onlyPinnedDocs = false,
+  capture?: () => Promise<void>,
+) {
   const original = globalThis.fetch;
   const prior = {
     state: rt.state,
@@ -599,6 +602,7 @@ export async function runSpecReviewBrowserConformance() {
     );
   }
   try {
+    if (onlyPinnedDocs) return await runPinnedDocsBrowserConformance(render, capture);
     render(<DesktopArtifactBrowser sessionId={SESSION} root="" focused />);
     const results = [...(await checkReader(transport, host)), ...(await checkSnapshot(transport))];
     host.style.width = "1340px";
@@ -608,7 +612,7 @@ export async function runSpecReviewBrowserConformance() {
       )),
     );
     results.push(await checkWidgetReaders(render));
-    results.push(...await runPinnedDocsBrowserConformance(render));
+    results.push(...(await runPinnedDocsBrowserConformance(render, capture)));
     return results;
   } finally {
     transport.release();

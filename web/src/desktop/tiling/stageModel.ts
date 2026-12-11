@@ -1,5 +1,9 @@
-import { pinnedDocId, pinnedDocKey } from "../../pinnedDocs/model";
-import type { SessionPinnedDoc } from "../../api/pinnedDocsApi";
+import {
+  pinnedDocId,
+  pinnedDocKey,
+  workspacePinnedDocAvailable,
+  type WorkspacePinnedDocs,
+} from "../../pinnedDocs/model";
 import { desktopRootKey } from "../desktopTabWorkingSet";
 import type { SessionMeta } from "../../protocol";
 import { eligibleSidebarSession, sidebarParentId } from "../../sessions/sessionChildGroups";
@@ -382,14 +386,14 @@ export function locationAvailable(
   location: JumpLocation,
   sessions: ReadonlyMap<string, SessionMeta>,
   drafts: readonly DraftMetadata[],
-  docs: readonly SessionPinnedDoc[] = [],
+  docs?: WorkspacePinnedDocs,
 ): boolean {
   const item = locationItem(location);
   if (!item) return false;
   const hasDraft = (id: string) =>
     drafts.some((draft) => draft.id === id && draft.kind === "document" && !draft.deleted);
   const docId = pinnedDocId(item.rootKey);
-  if (docId) return docs.some((doc) => doc.id === docId && doc.promoted_to_sidebar && doc.trashed_at_ms == null);
+  if (docId) return !!docs && workspacePinnedDocAvailable(docs, docId);
   if (item.rootKey.startsWith("draft:")) return hasDraft(item.rootKey.slice(6));
   if (!sessionAvailable(sessions.get(item.rootKey))) return false;
   const surface = item.tab?.surface;

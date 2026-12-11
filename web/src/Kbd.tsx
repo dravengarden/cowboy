@@ -8,6 +8,7 @@ import {
 import { useSurfaceProfile } from "./surface/SurfaceProfile";
 import { desktopConfirmEnterIntent } from "./confirmShortcut";
 import { popupOwnsKeys } from "./desktop/commands/hintTargets";
+import { exclusiveLayers } from "./desktop/commands/desktopKeyOwnership";
 import { desktopImeOwnsKey } from "./desktop/commands/imeShortcut";
 import { desktopCompositionActive } from "./desktop/commands/keyIntent";
 import { isTopmostDialog, owningDialog } from "./desktop/commands/modalGuard";
@@ -79,14 +80,17 @@ export function useConfirmEnter(
     const token = Symbol("confirm-enter");
     activeConfirmStack.push(token);
     const onKey = (e: KeyboardEvent): void => {
-      if (desktopCompositionActive() || popupOwnsKeys()) return;
+      if (desktopCompositionActive()) return;
       if (ownerRef.current !== undefined) {
         const ownElement = ownerRef.current.current;
         if (!ownElement || !isTopmostDialog(ownElement)) return;
         const ownDialog = owningDialog(ownElement);
+        // An explicitly owned v4 decision is itself an exclusive layer.
+        // Yield to a *different* popup/overlay, not to this decision's shell.
+        if (popupOwnsKeys() && exclusiveLayers().at(-1) !== ownDialog) return;
         const targetDialog = e.target instanceof Element ? owningDialog(e.target) : null;
         if (ownDialog && targetDialog && targetDialog !== ownDialog) return;
-      } else if (activeConfirmStack.at(-1) !== token) {
+      } else if (popupOwnsKeys() || activeConfirmStack.at(-1) !== token) {
         return;
       }
       if (ignoreWithin && e.target instanceof Element && e.target.closest(ignoreWithin)) return;

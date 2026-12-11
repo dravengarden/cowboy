@@ -259,7 +259,7 @@ test("Desktop fold puts the za slot on its chevron, including when idle", () => 
   }
 });
 
-test("Exterior row actions advertise live command bindings without reserving title space", () => {
+test("Expanded card footer advertises live row bindings without reserving title space", () => {
   const markup = renderToStaticMarkup(
     createElement(ContextDockActionStrip, {
       actions: desktopSessionDockActions(() => {}),
@@ -286,7 +286,7 @@ test("Exterior row actions advertise live command bindings without reserving tit
     createElement(DesktopSessionRowActions, {
       session: quietSidebarSession,
       runCommand: () => {},
-      tooltipContent: "Full identity",
+      tooltipContent: () => "Full identity",
     }),
   );
   assertStringIncludes(idle, 'data-ui-context-dock-keys="R M , F X S gh"');
@@ -295,11 +295,13 @@ test("Exterior row actions advertise live command bindings without reserving tit
       session: quietSidebarSession,
       handedOff: true,
       runCommand: () => {},
-      tooltipContent: "Full identity",
+      tooltipContent: () => "Full identity",
     }),
   );
   assertStringIncludes(handedOffIdle, 'data-ui-context-dock-keys="R M , X S gh"');
   assert(!idle.includes("<button"));
+  assertStringIncludes(idle, "data-sidebar-peek-host");
+  assert(!idle.includes("Full identity"));
   const title = renderToStaticMarkup(
     createElement(DesktopSidebarRowText, {
       title: "Long session title",

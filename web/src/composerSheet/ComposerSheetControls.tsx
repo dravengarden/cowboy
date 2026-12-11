@@ -21,7 +21,7 @@ import { ClearBranchNotice } from "../ClearBranchNotice";
 import { ConfirmConsequence } from "../ConfirmConsequence";
 import { type TranscriptProjection } from "../explore/exploreStore";
 import { haptic } from "../haptic";
-import { Kbd } from "../Kbd";
+import { Kbd, useConfirmEnter } from "../Kbd";
 import { NetworkButton } from "../NetworkActionFeedback";
 import { ENTER_LABEL, MOD_LABEL } from "../platform";
 import { useReliableTouchTap } from "../useReliableTouchTap";
@@ -29,6 +29,9 @@ import { QueueDeliverySettings } from "../QueueDeliverySettings";
 import { type RunConfigPreset } from "../runConfigPresets";
 import { workspaceOptionsSummary } from "../sessionSettingsPresentation";
 import { ConfirmSheet } from "../Sheet";
+import { SessionActionConfirmSheet } from "../SessionActionConfirmSheet";
+import { useSessionActionProgress } from "../useSessionActionProgress";
+import type { SessionActionOwner } from "../sessionActionWait";
 import { setPaused } from "./useComposerSheetStore";
 import { desktopSize, glyphSize } from "../surface/desktopSize";
 import type { ConfigOption, SessionMeta } from "../protocol";
@@ -48,9 +51,61 @@ export function SessionActionConfirmDialog({
   activeTurn: boolean;
   disableRestoreFocus?: boolean;
   onClose: () => void;
-  onConfirm: () => Promise<void>;
+  onConfirm: (owner?: SessionActionOwner) => Promise<void>;
 }): React.JSX.Element {
   void disableRestoreFocus;
+  const resetting = action?.kind === "reset";
+  const progress = useSessionActionProgress(resetting, onClose);
+  useConfirmEnter(action !== null && !resetting, () => void onConfirm());
+  const body = action !== null && (
+    <>
+      <DialogContentText>{action.detail}</DialogContentText>
+      <ConfirmConsequence
+        tone={action.destructive ? "error" : "primary"}
+        irreversible={action.destructive}
+      >
+        {action.kind === "slash" && action.command !== undefined
+          ? (
+            <>
+              Sends{" "}
+              <Box
+                component="code"
+                sx={{
+                  fontFamily: "ui-monospace, monospace",
+                  px: 0.5,
+                  py: 0.125,
+                  borderRadius: 0.75,
+                  bgcolor: "action.hover",
+                }}
+              >
+                {action.command}
+              </Box>{" "}
+              to {provider || "the agent"}
+              {activeTurn ? " (queued — the agent is mid-turn)" : ""}.
+            </>
+          )
+          : `Resets ${provider || "the agent"} to a fresh context now${
+            activeTurn ? " (ends the current turn)" : ""
+          }.`}
+      </ConfirmConsequence>
+      {action.destructive && sessionId && <ClearBranchNotice sessionId={sessionId} />}
+    </>
+  );
+  if (resetting) {
+    return (
+      <SessionActionConfirmSheet
+        open
+        title={`${action.label}?`}
+        label="Clear"
+        pendingLabel="Clearing conversation…"
+        phase={progress.phase}
+        onClose={progress.dismiss}
+        onConfirm={() => progress.start(onConfirm)}
+      >
+        {body}
+      </SessionActionConfirmSheet>
+    );
+  }
   return (
     <ConfirmSheet
       open={action !== null}
@@ -78,40 +133,7 @@ export function SessionActionConfirmDialog({
         </>
       )}
     >
-      {action !== null && (
-        <>
-          <DialogContentText>{action.detail}</DialogContentText>
-          <ConfirmConsequence
-            tone={action.destructive ? "error" : "primary"}
-            irreversible={action.destructive}
-          >
-            {action.kind === "slash" && action.command !== undefined
-              ? (
-                <>
-                  Sends{" "}
-                  <Box
-                    component="code"
-                    sx={{
-                      fontFamily: "ui-monospace, monospace",
-                      px: 0.5,
-                      py: 0.125,
-                      borderRadius: 0.75,
-                      bgcolor: "action.hover",
-                    }}
-                  >
-                    {action.command}
-                  </Box>{" "}
-                  to {provider || "the agent"}
-                  {activeTurn ? " (queued — the agent is mid-turn)" : ""}.
-                </>
-              )
-              : `Resets ${provider || "the agent"} to a fresh context now${
-                activeTurn ? " (ends the current turn)" : ""
-              }.`}
-          </ConfirmConsequence>
-          {action.destructive && sessionId && <ClearBranchNotice sessionId={sessionId} />}
-        </>
-      )}
+      {body}
     </ConfirmSheet>
   );
 }
