@@ -122,9 +122,12 @@ Source: `components/server-telemetry/src/server/telemetry_binding.rs`,
 
 ### req-v10008: UI anomaly evidence and scoped reads
 
-High-detail UI diagnostics are separate bounded best-effort records;
-backpressure drops must not induce interaction-time retries. Normalize
-and sanitize records. Analytical overview/anomaly reads return no-store
+High-detail UI diagnostics are separate bounded records; backpressure must
+not induce interaction-time retries, and loss is spooled within a bound or
+reported (`req-fs5spn`), never silent. Ingestion validates codes against the
+signal registry, retains unknown codes as `signals.unknown_code` with
+`submitted_code`, and deduplicates uploads by `batch_id`. Normalize and
+sanitize records. Analytical overview/anomaly reads return no-store
 responses, with Product scope limited to the authenticated owner (all only
 for auth-off or authorized admin reads). Anomaly cursors survive rotation;
 incomplete scans must not issue a continuation cursor.
@@ -136,6 +139,7 @@ Source: `src/ui_logs.rs`,
 - Verified-by: `test:src/ui_logs.rs::ui_anomalies_require_exact_owner_and_report_degraded_retention`
 - Verified-by: `test:src/ui_logs.rs::analytical_ui_anomalies_content_keyset_survives_rotation_and_byte_trimming`
 - Verified-by: `test:src/ui_logs.rs::analytical_ui_anomalies_fixed_validation_and_no_cursor_on_incomplete_scan`
+- Verified-by: test:src/ui_logs.rs::unknown_codes_are_retained_with_submitted_code_and_batches_dedupe
 
 ### req-v10009: Analytical budgets and completeness
 
