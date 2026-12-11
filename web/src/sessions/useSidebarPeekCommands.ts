@@ -19,8 +19,8 @@ function focusedSidebarRow(): HTMLElement | null {
   return row;
 }
 
-/** Both the registered key and the dock's pointer toggle use the same
- * preference and durable row. A pointer-opened fused dock returns to the
+/** Both the registered key and the card's pointer toggle use the same
+ * preference and durable row. A dwell-opened card returns to the
  * focus phase too, so turning Peek off closes the card immediately. */
 export function setSidebarPeek(row: HTMLElement, on: boolean): void {
   row.focus({ preventScroll: true });

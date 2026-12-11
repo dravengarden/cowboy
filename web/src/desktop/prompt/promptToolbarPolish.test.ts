@@ -654,9 +654,9 @@ test("only the Prompt owns command registrations and confirmation requests", () 
   );
   assert.match(
     stageSource,
-    /writable && !promptOwns && <PromptSessionConfirm data=\{confirmation\}/,
+    /writable && !promptOwns && <PromptSessionConfirm key=\{confirmation\.sessionId\} data=\{confirmation\}/,
   );
-  assert.match(composerToolbar, /dialogs: <PromptSessionConfirm data=\{confirmation\}/);
+  assert.match(composerToolbar, /dialogs: <PromptSessionConfirm key=\{confirmation\.sessionId\} data=\{confirmation\}/);
   assert.match(
     stageSource,
     /promptOwns \? \(\) => requestPromptCompact\(session\.id\) : actions\.compact\.open/,

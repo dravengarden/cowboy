@@ -70,7 +70,7 @@ test("Compact, Clear and Stop belong to the reader dock, not the Top bar", async
   assert(dock.includes("DESKTOP_SHORTCUTS.compact"));
   assert(dock.includes("DESKTOP_SHORTCUTS.clear"));
   assert(toolbarSource.includes("shortcut: DESKTOP_SHORTCUTS.stop"));
-  assert(sessionActionsSource.includes("resetSession(sessionId)"));
+  assert(sessionActionsSource.includes("resetSession(sessionId, owner)"));
   assert(sessionActionsSource.includes('id: "prompt.compact"'));
   assert(sessionActionsSource.includes('id: "prompt.clear"'));
   assert(sessionActionsSource.includes('regions: ["prompt.composer", "conversation.transcript"]'));

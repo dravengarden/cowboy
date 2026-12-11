@@ -9,6 +9,7 @@ import {
 } from "../../contextUsageRecord";
 import { importantHaptic } from "../../haptic";
 import type { Status } from "../../protocol";
+import type { SessionActionOwner } from "../../sessionActionWait";
 import { useProviderCatalog } from "../../providerCatalog";
 import { cancelTurn, currentSessions, notify, resetSession, submitPrompt } from "../../store";
 import { useCompactionContext } from "../../useCompactionContext";
@@ -142,7 +143,10 @@ export function usePromptSessionActions(
   useProviderCatalog();
   const session = useDesktopSessionById(sessionId);
   const timeline = useDesktopTopBarTimeline(sessionId);
-  const [open, setOpen] = useState<ActionKind | null>(null);
+  const [request, setRequest] = useState<{ sessionId: string; action: ActionKind } | null>(null);
+  const open = request?.sessionId === sessionId ? request.action : null;
+  const setOpen = useCallback((action: ActionKind) => setRequest({ sessionId, action }), [sessionId]);
+  const close = useCallback(() => setRequest((current) => current === request ? null : current), [request]);
   const [cache, setCache] = useState<{
     sessionId: string;
     data: SessionCacheMetricsResponse;
@@ -178,8 +182,8 @@ export function usePromptSessionActions(
     return () => controller.abort();
   }, [open, sessionId]);
   useEffect(() => {
-    if (!busy) setOpen((action) => (action === "stop" ? null : action));
-  }, [busy]);
+    if ((request && request.sessionId !== sessionId) || (!busy && open === "stop")) close();
+  }, [busy, close, open, request, sessionId]);
   // The bound Prompt is the sole receiver of its confirmation requests.
   // A split reader opens its own local confirmation directly, so a request
   // sent to the Prompt cannot open a second modal in a bound reader.
@@ -203,13 +207,12 @@ export function usePromptSessionActions(
       globalThis.removeEventListener(CLEAR_EVENT, clear);
       globalThis.removeEventListener(COMPACT_EVENT, compact);
     };
-  }, [busy, hasClear, hasCompact, compacting, sessionId, registerCommands]);
+  }, [busy, hasClear, hasCompact, compacting, sessionId, registerCommands, setOpen]);
   usePromptLifecycleCommands(registerCommands, { busy, compacting, hasCompact, hasClear }, setOpen);
-  const close = useCallback(() => setOpen(null), []);
-  const confirm = (): void => {
+  const confirm = async (owner?: SessionActionOwner): Promise<void> => {
     const action = open;
-    setOpen(null);
     const current = currentSessions().find((entry) => entry.id === sessionId);
+    if (action !== "clear" || !current || current.system || current.closing || current.trashed_at_ms) close();
     if (!action || !current || current.system || current.closing || current.trashed_at_ms) return;
     if (action === "stop") {
       if (current.status === "busy") {
@@ -217,9 +220,16 @@ export function usePromptSessionActions(
         cancelTurn(sessionId);
       }
     } else if (action === "clear" && clear) {
-      void resetSession(sessionId)
-        .then(() => notifyLineageChanged(sessionId))
-        .catch((error: Error) => notify(error.message));
+      try {
+        await resetSession(sessionId, owner);
+        notifyLineageChanged(sessionId);
+      } catch (error) {
+        notify(error instanceof Error ? error.message : "Could not clear the conversation.");
+      } finally {
+        close();
+      }
+    } else if (action === "clear") {
+      close();
     } else if (action === "compact" && compact?.command) {
       context.beginRefresh();
       void submitPrompt(sessionId, compact.command, []).catch((error: Error) => {

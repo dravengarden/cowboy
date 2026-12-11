@@ -46,6 +46,7 @@ import {
   useQuietMinutes,
 } from "./TranscriptTailIndicators";
 import type { TranscriptSharedRefs } from "./useTranscriptSharedRefs";
+import { useDetachedExpansion } from "./transcriptDetachedExpansion";
 
 function useConversationClearAnimation(
   sessionId: string,
@@ -290,7 +291,7 @@ function useLiveTranscriptWindow(
   const [liveMountedRows, setLiveMountedRows] = useState<number | null>(() =>
     seeded ? TRANSCRIPT_LIVE_MOUNTED_ROWS : null
   );
-  const [expandingRows, setExpandingRows] = useState<number | null>(null);
+  const [expandingRows, setExpandingRows] = useDetachedExpansion(nativeScrollActiveRef);
   const mountedRows = (followingLive ? liveMountedRows : expandingRows) ?? items.length;
   const windowLive =
     shouldWindowLiveTranscript({
@@ -332,7 +333,9 @@ function useLiveTranscriptWindow(
     const frame = requestAnimationFrame(() => {
       if (nativeScrollActiveRef.current) return;
       const next = expandingRows + DETACH_ROWS_PER_FRAME;
-      setExpandingRows(next >= items.length ? null : next);
+      // Filling offscreen retained rows is background work. A new native
+      // gesture must be able to preempt it before the ownership recheck.
+      startTransition(() => setExpandingRows(next >= items.length ? null : next, true));
     });
     return () => cancelAnimationFrame(frame);
   }, [followingLive, windowLive, expanding, expandingRows, mountedRows, items.length, drawerCatchupStep]);
@@ -348,7 +351,7 @@ function useLiveTranscriptWindow(
         const entry = entries[0];
         if (!entry?.isIntersecting || nativeScrollActiveRef.current) return;
         if (expanding) {
-          setExpandingRows(null);
+          startTransition(() => setExpandingRows(null, true));
         } else if (entry.intersectionRect.height > 1) {
           setLiveMountedRows((current) => current === null
             ? null

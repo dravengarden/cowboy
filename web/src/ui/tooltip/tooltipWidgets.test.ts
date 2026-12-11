@@ -9,7 +9,7 @@ import { DesktopFocusLayerStore } from "../../desktop/desktopLayerFocusStore";
 import { AgentsFoldedBadges, AgentsSummaryTooltip } from "../../desktop/tiling/DesktopAgentsGroup";
 import type { StageAgent } from "../../desktop/tiling/agentsModel";
 import { FolderIdentityTooltip, SessionIdentityTooltip } from "../../SessionRowTitle";
-import { FolderActionsTooltip } from "../../sessions/SessionListRows";
+import { DesktopSidebarFolderActions } from "../../sessions/DesktopSidebarFolderActions";
 import { ChildFoldTooltip } from "../../sessions/DesktopSessionChildFold";
 import { DesktopSessionMetadataTooltip } from "../../sessions/DesktopSessionRowFacts";
 import { FolderActivityTooltip } from "../../sessions/SessionListBadges";
@@ -512,18 +512,18 @@ test("folded Agents badges show running/attention and +history independently, wi
   assert.doesNotMatch(idle, /\+59|data-ui-micro-badge="accent"|data-ui-micro-badge="warning"/);
 });
 
-test("folder Actions showcase advertises only supported keys and the focused-row scope", () => {
-  const markup = render(h(FolderActionsTooltip, { canCreate: true }));
-  for (const part of [
-    'aria-label="S"',
-    'aria-label="M"',
-    'aria-label="R / I"',
-    'aria-label="A"',
-    "Focused folder",
-  ]) {
-    assert.ok(markup.includes(part), part);
-  }
-  assert.doesNotMatch(render(h(FolderActionsTooltip, { canCreate: false })), /aria-label="A"/);
+test("folder Peek host registers only supported footer verbs, without a second shortcut group", () => {
+  const markup = (canCreate: boolean) => render(h(DesktopSidebarFolderActions, {
+    row: folderRow,
+    canCreate,
+    movePicking: false,
+    onNew: () => {},
+    onMenu: () => {},
+    runCommand: () => {},
+  }));
+  assert.match(markup(true), /data-ui-context-dock-keys="A R M , X S gh"/);
+  assert.match(markup(false), /data-ui-context-dock-keys="R M , X S gh"/);
+  assert.doesNotMatch(markup(true), /data-ui-context-dock-action=|<kbd/);
 });
 
 test("Agents metric reports the whole flyout breakdown, even zero states", () => {

@@ -365,6 +365,17 @@ consume the same scrim/filter and surface focus tier; popups never use
 the scrim/filter. Mobile retains its existing
 backdrop, touch and swipe behaviour.
 
+**Confirmed session actions:** Trash, live-session permanent deletion and
+Clear retain their decision surface while waiting for a connection or the
+Controller's acknowledgement. The primary action shows the pending verb and
+the shared inline `LoadingMark` (no separate spinner card), and a polite
+status names whether the request has been sent. Before dispatch, the header
+CloseAction (Esc) or Mobile Cancel rejects only the unsent request; after
+dispatch those controls are disabled, as are all re-confirmation paths.
+Direct actions use the same compact Desktop Overlay/ModalLayer and Mobile
+ConfirmSheet. Keep the Desktop modal status strip and ordinary focus
+restoration on settlement.
+
 ### 3.8 Unified Tooltips — Layer T (ephemeral, never a focus plane)
 
 Every hover hint uses the same elevated material as the rest of v4:
@@ -502,22 +513,16 @@ its text or add layout height for a hover/cursor affordance.
   luminous focus border/halo; it is never independently focused. A
   5 CSS-px invisible safe bridge connects the host and dock.
 - **Four edges:** `bottom-end`, `top-end`, `right-start`, `left-start`,
-  `bottom-start`, `top-start`. Sidebar session/folder rows use
-  `right-start` (`boundaryAxis="vertical"`),
-  clipped vertically to their scrollport while opening into the right margin so
-  vertical pointer/keyboard scanning never covers adjacent rows. Default focus
-  is the slim action strip; rich information is opt-in on keyboard focus.
-  The compact 24px action strip, caption, side bridge, and explicit full-path
-  copy controls accept pointer events. The rest of the info zone stays
-  pointer-transparent (`pointer-events: none`). Transcript messages and tool
-  rows use `top-end`, inside the reader viewport clear of
-  permanent controls.
-  Try the opposite edge, then the perpendicular pair when the preferred
-  footprint does not fit. Clamp only parallel to an edge, never along
-  the attached axis back over content. Keep the Layer T viewport/status
-  clearances. If a rich card has no exterior fit, retain the compact
-  actions; if even those have no fit (e.g. a reply fills the whole reader),
-  do not cover the row: its keyboard/persistent pane commands still work.
+  `bottom-start`, `top-start`. Exterior docks such as sidebar inline rename
+  use `right-start` (`boundaryAxis="vertical"`), clipped vertically to their
+  scrollport while opening into the right margin. Transcript messages and
+  tool rows use `top-end`, inside the reader viewport clear of permanent
+  controls. Try the opposite edge, then the perpendicular pair when the
+  preferred footprint does not fit. Clamp only parallel to an edge, never
+  along the attached axis back over content. Keep the Layer T
+  viewport/status clearances. If a rich dock has no exterior fit, retain
+  the compact actions; if even those have no fit, do not cover the row:
+  its keyboard/persistent pane commands still work.
 - **Keyboard-pure:** explicit row focus acquires one immediate action
   dock, even during hover cooldown, with no information card or entrance
   animation. A `j/k` cursor handoff switches the owning item without a
@@ -550,6 +555,37 @@ its text or add layout height for a hover/cursor affordance.
   capture observer and a weak registry keep idle rows marker-only, with
   no per-row timer, listener, geometry read or resize observer.
 
+**Sessions card exception (joined Peek).** The dense sidebar's session and
+folder cursor no longer opens an exterior compact dock. Reserve one small
+`gh` slot at the right of session Line 2 (trailing slot on single-line rows).
+Only the singleton keyboard cursor or rested hover reveals the real button,
+muted with a down chevron. At full dwell or explicit sticky Peek, the
+same row surface extends to contain rich details first and the real action
+strip as its footer (no duplicated shortcut table). Attached children retain
+their stable Detach/More controls and join their details; at narrow widths
+reserve a second line for the Peek hint instead of squeezing child identity. The sticky toggle
+lights and the chevron points up; an ephemeral dwell expansion does not
+change the preference. Cursor motion and click preserve the row's ownership.
+
+Use the shared four-edge bounds and a zero attachment gap: a joined card
+matches the entire row width, extends below or flips above, and never
+side-slides away from its real header. A fixed portal paints one inset
+perimeter over the union and an opaque extension matching the header's
+token-based material. Suppress the original header perimeter and round only
+the outer corners. There is no shadow seam, title occlusion, list reflow or
+additional focus plane. Retain the joined footer alone when the full details
+cannot fit either vertical edge. Keep all idle row containment; only
+expanded content measures and observes geometry. The `gh` hint uses the
+same 80ms rested hover admission and details use the 550ms dwell;
+in sticky mode reveal both at once. Transparent details do not take
+pointer events (except full-path copy), and crossing that paint must not
+admit another row's hover before reaching a footer command. The footer
+caption is reserved and action-specific. Its visible keys replace the
+same row's residual Status Bar hints; collapsed row verbs stay available.
+Order, Move, drag and exclusive layers suppress the card, inline rename
+retains its own Save/Cancel dock, and the sticky preference is not changed
+by these temporary owners.
+
 The Sidebar's Line 2 starts flush at the row's own left inset (no
 status-column padding). Account, route and compact model remain legible;
 `gemini-pro-orchestrator[-variant]` becomes `orch[-variant]` in that
@@ -559,8 +595,8 @@ effort if reported, route), retaining unavailable binding diagnostics.
 Source and execution paths are single-line monospace values with a
 middle ellipsis and a full accessible name; click-to-copy is the one
 interactive exception inside the info zone. Use the shared two-column
-grid, tabular numerals and semantic tokens, intrinsic width capped by
-the dock's maximum. One Links value combines non-zero total/running/
+grid, tabular numerals and semantic tokens, bounded to the joined row width
+(standalone tooltips retain their width cap). One Links value combines non-zero total/running/
 worker/fork counts, with non-zero attention in warning tone. The linked
 parent's chevron displays its `za` slot in place when it has the cursor:
 `l`/`zo` open, `h`/`zc` close, `za` toggles that row's fold.

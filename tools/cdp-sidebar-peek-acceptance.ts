@@ -1,5 +1,4 @@
-/** Trusted input and screenshots against the isolated real Sessions Navigator.
- * Pass --baseline from the pre-change worktree to capture the old focus card. */
+/** Trusted input and fused-card screenshots against the isolated real Sessions Navigator. */
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -7,14 +6,14 @@ import { openFixturePage, type FixturePage } from "./cdp-fixture";
 
 const [endpoint = "http://127.0.0.1:9222", out = "/tmp/cowboy-sidebar-peek"] =
   process.argv.slice(2);
-const baseline = process.argv.includes("--baseline");
 await mkdir(out, { recursive: true });
 const parent = '[data-desktop-item="sidebar-parent"]';
 const info = "[data-ui-context-dock-info]";
-const peek = '[data-ui-context-dock-action="gh"]';
+const peek = "[data-sidebar-peek-toggle]";
+const card = "[data-sidebar-peek-card]";
 const fold = '[data-session-child-fold="sidebar-parent"]';
 const active = "document.activeElement";
-const hasInfo = `Boolean(document.querySelector('${info}')?.getClientRects().length)`;
+const hasInfo = `Boolean(document.querySelector('${info}')?.getClientRects().length && getComputedStyle(document.querySelector('${info}')).visibility==="visible")`;
 const pressed = `document.querySelector('${peek}')?.getAttribute("aria-pressed")`;
 const cursor = `${active}?.getAttribute("data-desktop-item")`;
 const expanded = `document.querySelector('${fold}')?.getAttribute("aria-expanded")==="true"`;
@@ -25,7 +24,10 @@ async function until(page: FixturePage, expression: string, message: string, tim
     if (await page.evaluate<boolean>(expression)) return;
     await Bun.sleep(30);
   } while (Date.now() < deadline);
-  throw new Error(message);
+  const state = await page.evaluate(
+    `(() => {const r=document.activeElement,c=document.querySelector('${card}');return {cursor:r?.dataset.desktopItem,row:r?.getBoundingClientRect().toJSON(),card:c?.getBoundingClientRect().toJSON(),side:c?.dataset.sidebarPeekPlacement,visibility:c&&getComputedStyle(c).visibility,info:c?.querySelector('${info}')?.textContent,sticky:localStorage.getItem("cowboy:sidebar-peek")}})()`,
+  );
+  throw new Error(`${message}: ${JSON.stringify(state)}`);
 }
 
 /** Keep the same disposable context and origin, but require a new Document.
@@ -96,16 +98,20 @@ async function click(page: FixturePage, selector: string) {
 
 async function focusParent(page: FixturePage) {
   await page.evaluate(`__sidebarFixture.host.focus(); document.querySelector('${parent}').focus()`);
-  await until(
-    page,
-    "!!document.querySelector('[data-ui-context-dock][data-ui-context-dock-placement]')",
-    "focus dock missing",
-  );
+  await until(page, `!!document.querySelector('${parent} ${peek}')`, "inline focus hint missing");
 }
 
-async function capture(page: FixturePage, theme: string, stage: string) {
+async function capture(page: FixturePage, theme: string, stage: string, sidebarOnly = false) {
   await Bun.sleep(120);
-  const shot = await page.send("Page.captureScreenshot", { format: "png" });
+  const clip = sidebarOnly
+    ? await page.evaluate(
+        `(() => {const r=__sidebarFixture.host.querySelector('[data-desktop-region="sessions.list"]').getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,scale:1}})()`,
+      )
+    : undefined;
+  const shot = await page.send("Page.captureScreenshot", {
+    format: "png",
+    ...(clip ? { clip } : {}),
+  });
   await writeFile(join(out, `${theme}-${stage}.png`), Buffer.from(shot.data, "base64"));
 }
 
@@ -131,20 +137,20 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(report) }
   try {
     assert.equal((await page.report).ok, true);
     await focusParent(page);
-    if (baseline) {
-      await until(page, `!!document.querySelector('${info}')`, "base focus card missing");
-      await capture(page, theme, "before-focus");
-      console.log(
-        JSON.stringify({ theme, browser: page.browser, digest: page.digest, baseline: true }),
-      );
-      continue;
-    }
     assert.equal(await page.evaluate(hasInfo), false);
-    await capture(page, theme, "after-focus");
+    assert.equal(await page.evaluate(`!!document.querySelector('${card}')`), false);
     await key(page, "j");
-    await until(page, `${cursor}==="sidebar-quiet" && !${hasInfo}`, "j must keep the dock slim");
+    await until(
+      page,
+      `${cursor}==="sidebar-quiet" && !${hasInfo}`,
+      "j must keep the row collapsed",
+    );
     await key(page, "k");
-    await until(page, `${cursor}==="sidebar-parent" && !${hasInfo}`, "k must keep the dock slim");
+    await until(
+      page,
+      `${cursor}==="sidebar-parent" && !${hasInfo}`,
+      "k must keep the row collapsed",
+    );
     // p is a live legacy Order command; gh is deliberately disjoint.
     await key(page, "p");
     await until(
@@ -161,7 +167,7 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(report) }
     await focusParent(page);
     await chord(page, "g", "h");
     await until(page, `${hasInfo} && ${pressed}==="true"`, "gh did not reveal peek");
-    await capture(page, theme, "after-peek");
+
     await key(page, "j");
     await until(
       page,
@@ -180,6 +186,7 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(report) }
       `(async()=>{__sidebarFixture.cleanup(); const {renderDesktopSidebarPreview}=await import("/fixture.js"); globalThis.__sidebarFixture=await renderDesktopSidebarPreview(false,true); return true})()`,
     );
     await focusParent(page);
+    await capture(page, theme, "collapsed", true);
     await key(page, " ", "Space");
     await until(page, "!!document.querySelector('[data-leader-entry=gh]')", "peek missing in Here");
     await capture(page, theme, "which-key");
@@ -190,7 +197,20 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(report) }
       `document.querySelector('${info}')?.textContent.includes("opus · high · OVH → Hawk")`,
       "long-path run metadata missing",
     );
-    await capture(page, theme, "peek-long-paths");
+    await until(
+      page,
+      `document.querySelector('${card}')?.dataset.sidebarPeekPlacement==="bottom"`,
+      "mid-list card must extend below the title",
+    );
+    await capture(page, theme, "expanded-mid-list", true);
+    // Move through a pointer-transparent part over another row before
+    // reaching the copy control. The paint must not admit that row's hint.
+    const transparent = await page.evaluate<{ x: number; y: number }>(
+      `(() => {const e=document.querySelector('${info}'), r=e.getBoundingClientRect();for(let y=r.top+4;y<r.bottom-4;y+=6){const x=r.left+8,hit=document.elementFromPoint(x,y);if(hit?.closest('[data-desktop-item]')&&!e.contains(hit))return {x,y}}throw Error("no transparent point over sibling")})()`,
+    );
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...transparent });
+    await Bun.sleep(180);
+    assert.equal(await page.evaluate(hasInfo), true, "pointer traversal stole expanded owner");
     const path = await page.evaluate<string>(
       'document.querySelector("[data-sidebar-copy-path=Workspace]").getAttribute("aria-label").slice("Copy Workspace: ".length)',
     );
@@ -201,6 +221,21 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(report) }
       "copy target did not copy the full path",
     );
     assert.equal(await page.evaluate(cursor), "sidebar-parent");
+    // Resize the fixture's actual scrollport around the lower visible row.
+    // Scroll/resize can legitimately dismiss Layer T, so use the real gh
+    // command after settling this new geometry rather than assuming a hover
+    // intent survives an artificial viewport change.
+    await chord(page, "g", "h");
+    await until(page, `!${hasInfo} && ${pressed}==="false"`, "close before positioning bottom row");
+    await page.evaluate('__sidebarFixture.placeNearBottom("sidebar-quiet")');
+    await chord(page, "g", "h");
+    await until(
+      page,
+      `${cursor}==="sidebar-quiet" && ${hasInfo} && document.querySelector('${card}')?.dataset.sidebarPeekPlacement==="top"`,
+      "bottom row must flip its entire card up",
+    );
+    await capture(page, theme, "expanded-flipped-bottom", true);
+    await page.evaluate('__sidebarFixture.host.style.height="640px"');
 
     await reloadFixture(page);
     await focusParent(page);
@@ -210,8 +245,8 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(report) }
     await key(page, "Escape", "Escape");
     await until(
       page,
-      "!document.querySelector('[data-ui-context-dock]')",
-      "second Esc did not dismiss the slim dock",
+      `!document.querySelector('${card}') && !document.querySelector('${peek}')`,
+      "second Esc did not preserve the old hint dismissal",
     );
     await focusParent(page);
 
@@ -241,11 +276,7 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(report) }
       `(() => {const r=document.querySelector('${parent}').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`,
     );
     await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
-    await until(
-      page,
-      "!!document.querySelector('[data-ui-context-dock=hover]')",
-      "pointer slim phase absent",
-    );
+    await until(page, `!!document.querySelector('${peek}')`, "pointer inline hint absent");
     assert.equal(await page.evaluate(hasInfo), false);
     await until(page, hasInfo, "pointer dwell did not reveal details");
     await capture(page, theme, "pointer-dwell");
@@ -260,7 +291,7 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(report) }
         browser: page.browser,
         digest: page.digest,
         tests:
-          "trusted j/k, gh, p collision, Here click, exact path copy, real reload, Escape, za/zo/zc/l/h, staged hover",
+          "trusted j/k, gh, p collision, Here click, joined mid-list/bottom flip, transparent hover, exact copy, reload, Escape, za/zo/zc/l/h, staged hover",
         screenshots: out,
       }),
     );

@@ -15,6 +15,11 @@ import { managementEntryFixture } from "../providerManagement.fixture";
 import { loadProviderCatalog, resetProviderCatalog } from "../providerCatalogRegistry";
 import { bindProductSyncPrincipal } from "../productSyncIdentity";
 import type { Inbound, SessionMeta } from "../protocol";
+import {
+  applyDocumentFontScale,
+  FONT_SCALE_DEFAULT,
+  LINE_HEIGHT_DEFAULT,
+} from "../readingSettings";
 import { sessionFolderMutators, type SessionFoldersValue } from "../sessionFolders";
 import { draftMutators, type DraftDocument, type DraftMutationArgs } from "../documents/model";
 
@@ -117,8 +122,22 @@ function installRenameHttp(probe: RenameFixtureProbe) {
   }) as typeof fetch;
 }
 
-function installRenameControllerFixture() {
-  let titles = Object.fromEntries(sessions.map((session) => [session.id, session.title]));
+function installRenameControllerFixture(includeChild: boolean) {
+  const fixtureSessions = includeChild
+    ? [
+        ...sessions,
+        {
+          ...sessions[0]!,
+          id: "rename-child",
+          title: "Worker",
+          parent_session_id: SESSION,
+          parent_relation: "delegation" as const,
+          delegation_task_id: "t31-child",
+          created_at_ms: now + 1,
+        },
+      ]
+    : sessions;
+  let titles = Object.fromEntries(fixtureSessions.map((session) => [session.id, session.title]));
   let folders: SessionFoldersValue = {
     folders: [
       {
@@ -200,7 +219,7 @@ function installRenameControllerFixture() {
     constructor() {
       setTimeout(() => {
         this.onopen?.();
-        this.publish({ type: "sessions", sessions });
+        this.publish({ type: "sessions", sessions: fixtureSessions });
         this.publish({
           type: "sync_patch",
           state: "title",
@@ -236,8 +255,17 @@ function installRenameControllerFixture() {
   return probe;
 }
 
-export async function mountRenameBrowserFixture(surface: "desktop" | "touch") {
-  const probe = installRenameControllerFixture();
+export async function mountRenameBrowserFixture(
+  surface: "desktop" | "touch",
+  { narrow = false, includeChild = false } = {},
+) {
+  if (narrow) {
+    applyDocumentFontScale(document.documentElement, FONT_SCALE_DEFAULT, LINE_HEIGHT_DEFAULT);
+    localStorage.setItem("cowboy.desktop.shellGeometry.v1", JSON.stringify({ sidebarWidth: 240 }));
+  }
+  if (includeChild)
+    localStorage.setItem("cowboy:session-children:expanded", JSON.stringify([SESSION]));
+  const probe = installRenameControllerFixture(includeChild);
   Object.assign(globalThis, { renameFixture: probe });
   bindProductSyncPrincipal("rename-fixture");
   localStorage.setItem("cowboy:active", SESSION);
@@ -287,7 +315,7 @@ export async function mountRenameBrowserFixture(surface: "desktop" | "touch") {
 }
 
 export async function runRenameBrowserConformance(): Promise<string[]> {
-  const probe = await mountRenameBrowserFixture("desktop");
+  const probe = await mountRenameBrowserFixture("desktop", { narrow: true, includeChild: true });
   const { checkRenameBrowser } = await import("./renameBrowserChecks");
   return checkRenameBrowser(probe);
 }

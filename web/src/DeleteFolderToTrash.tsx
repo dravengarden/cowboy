@@ -7,14 +7,14 @@ import { ScrollEdges } from "@cowboy/app-shell";
 // drafts up to the destination first, then moves the emptied folder to Trash.
 
 import { Box, Button, Checkbox, Stack, Typography } from "@mui/material";
-import { ChatBubbleOutline, DeleteOutline, DescriptionOutlined } from "@mui/icons-material";
+import { ChatBubbleOutline, DescriptionOutlined } from "@mui/icons-material";
 import { useMemo, useState } from "react";
 import { documentNotice } from "./documents/DocumentNotifications";
 import { recordUndo } from "./undoActions";
-import { Kbd, useConfirmEnter } from "./Kbd";
-import { ENTER_LABEL, MOD_LABEL } from "./platform";
 import { InAppRoot } from "./SessionFolderUi";
-import { ConfirmSheet } from "./Sheet";
+import { SessionActionConfirmSheet } from "./SessionActionConfirmSheet";
+import { useSessionActionProgress } from "./useSessionActionProgress";
+import { SessionActionCancelled, type SessionActionOwner } from "./sessionActionWait";
 import type { SessionFolder, SessionFoldersValue } from "./sessionFolders";
 import type { FolderDeletePlan } from "./trashModel";
 import type { SessionMeta } from "./protocol";
@@ -142,36 +142,36 @@ export function DeleteFolderToTrashShell(
     [items],
   );
   const [keep, setKeep] = useState<ReadonlySet<string>>(() => working);
-  const [busy, setBusy] = useState(false);
+  const progress = useSessionActionProgress(true, onClose);
+  const busy = progress.phase !== null;
   const kept = items.filter((item) => keep.has(item.key) || item.working).length;
-  const confirm = (): void => {
-    if (busy) return;
-    setBusy(true);
+  const confirm = async (owner: SessionActionOwner): Promise<void> => {
     const keptItems = items.filter((item) => keep.has(item.key) || item.working);
-    void (async (): Promise<void> => {
+    try {
       for (const item of keptItems.filter((entry) => entry.kind === "draft")) {
-        const owner = draftRepository().document(item.id);
-        await owner.hydrate();
-        await owner.change({ type: "move", parent_id: destination });
-        await owner.whenSynced();
+        const draft = draftRepository().document(item.id);
+        await draft.hydrate();
+        await draft.change({ type: "move", parent_id: destination });
+        await draft.whenSynced();
       }
       await moveFolderPinsForTrash(plan.pinnedDocs ?? [], new Set(keptItems.filter((entry) => entry.kind === "pinned_doc").map((entry) => entry.id)), destination);
       await trashFolderKeeping(
         folder.id,
         keptItems.filter((entry) => entry.kind === "session").map((entry) => entry.id),
         destination,
+        [],
+        owner,
       );
-    })().then(() => {
       onClose();
       recordUndo(
         kept ? `"${folder.name}" moved to Trash; ${String(kept)} kept in ${destinationName}` : `"${folder.name}" moved to Trash`,
         [{ kind: "restore_trash", folders: [folder.id] }],
       );
-    }).catch((error: unknown) => {
-      documentNotice(error instanceof Error ? error.message : "Could not move the folder to Trash.");
-    }).finally(() => setBusy(false));
+    } catch (error) {
+      if (error instanceof SessionActionCancelled) onClose();
+      else documentNotice(error instanceof Error ? error.message : "Could not move the folder to Trash.");
+    }
   };
-  useConfirmEnter(!busy, confirm);
   const toggle = (key: string): void =>
     setKeep((previous) => {
       const next = new Set(previous);
@@ -187,23 +187,15 @@ export function DeleteFolderToTrashShell(
   ].filter((part): part is string => part !== null);
   return (
     <InAppRoot>
-      <ConfirmSheet
+      <SessionActionConfirmSheet
         portal={false}
         open
-        onClose={onClose}
+        onClose={progress.dismiss}
         title={`Delete "${folder.name}"?`}
-        actions={
-          <>
-            <Button onClick={onClose} color="inherit" disabled={busy}>
-              Cancel
-              <Kbd keys="Esc" />
-            </Button>
-            <Button onClick={confirm} color="error" variant="contained" disabled={busy} startIcon={<DeleteOutline />}>
-              {deleteFolderActionLabel(items.length, kept)}
-              <Kbd keys={`${MOD_LABEL}${ENTER_LABEL}`} />
-            </Button>
-          </>
-        }
+        label={deleteFolderActionLabel(items.length, kept)}
+        pendingLabel="Moving folder to Trash…"
+        phase={progress.phase}
+        onConfirm={() => progress.start(confirm)}
       >
         <Stack spacing={1}>
           <Typography variant="body2" color="text.secondary">
@@ -242,9 +234,7 @@ export function DeleteFolderToTrashShell(
               color="inherit"
               disabled={busy}
               onClick={(): void => {
-                if (busy) return;
-                setBusy(true);
-                void moveFolderPinsForTrash((plan.pinnedDocs ?? []).filter((entry) => entry.doc.sidebar_folder_id === folder.id), new Set((plan.pinnedDocs ?? []).map((entry) => entry.doc.id)), destination).then(() => trashFolderOnlyOnController(folder.id))
+                progress.start(() => moveFolderPinsForTrash((plan.pinnedDocs ?? []).filter((entry) => entry.doc.sidebar_folder_id === folder.id), new Set((plan.pinnedDocs ?? []).map((entry) => entry.doc.id)), destination).then(() => trashFolderOnlyOnController(folder.id))
                   .then((delta) => {
                     onClose();
                     recordUndo(`"${folder.name}" moved to Trash; contents kept in ${destinationName}`, [{
@@ -255,8 +245,7 @@ export function DeleteFolderToTrashShell(
                   })
                   .catch((error: unknown) => {
                     documentNotice(error instanceof Error ? error.message : "Could not move the folder to Trash.");
-                  })
-                  .finally(() => setBusy(false));
+                  }));
               }}
               sx={{ alignSelf: "flex-start", textAlign: "left" }}
             >
@@ -264,7 +253,7 @@ export function DeleteFolderToTrashShell(
             </Button>
           )}
         </Stack>
-      </ConfirmSheet>
+      </SessionActionConfirmSheet>
     </InAppRoot>
   );
 }

@@ -10,13 +10,26 @@ import { DesktopCockpitCommands } from "../desktop/tiling/DesktopCockpitCommands
 import { DesktopTilingWorkStage } from "../desktop/tiling/DesktopTilingWorkStage";
 import { AppCockpitMainPaneBody } from "../desktop/tiling/CockpitMainPane";
 import { DesktopPinnedDocPill } from "../desktop/tiling/DesktopPinnedDocPill";
+import { DesktopTabStrip } from "../desktop/DesktopTabStrip";
+import { useAppDesktopTabsAndVisits } from "../app/useAppDesktopTabs";
+import { isMac } from "../platform";
+import {
+  annotationKey,
+  writeAnnotations,
+  type ReadingMode,
+} from "../desktop/docReview/annotations";
 import { AgentsGroupContext } from "../desktop/tiling/agentsContext";
 import { useAgentsGroupController } from "../desktop/tiling/useAgentsGroupController";
 import type { Envelope, SessionMeta } from "../protocol";
-import type { PatchPinnedDoc, PinnedDocCard, SessionPinnedDoc } from "../api/pinnedDocsApi";
+import type {
+  AdvertisedRecognizersResponse,
+  PatchPinnedDoc,
+  PinnedDocCard,
+  SessionPinnedDoc,
+} from "../api/pinnedDocsApi";
 import { rt, setInteractiveState } from "../store/state";
 import { pinnedDocId, pinnedDocKey } from "./model";
-import { usePinnedDocRoute, openStandalonePinnedDoc, openMobileDoc } from "./navigation";
+import { openStandalonePinnedDoc, openMobileDoc } from "./navigation";
 import { MobilePinnedDocSheetHost } from "./MobilePinnedDocSheetHost";
 import { MobileDocRefHost } from "./MobileDocRefHost";
 import { NoticeRow } from "../NoticeRow";
@@ -47,21 +60,26 @@ const CHILD: SessionMeta = {
 const SESSIONS = [SESSION, CHILD];
 const PARENTS = new Map([[CHILD.id, SESSION.id]]);
 const CHILD_PIN = pinnedDoc({
-  id: "doc-child123",
+  id: "doc-c1h2d345",
   session_id: CHILD.id,
   title: "Folded child's review",
   message_id: "child-message",
 });
-const CHILD_TIMELINE: Envelope[] = [{
-  session_id: CHILD.id,
-  seq: 1,
-  kind: "update",
-  update: {
-    sessionUpdate: "agent_message_chunk",
-    messageId: "child-message",
-    content: { type: "text", text: "Review from the folded conversation." },
+const CHILD_TIMELINE: Envelope[] = [
+  {
+    session_id: CHILD.id,
+    seq: 1,
+    kind: "update",
+    update: {
+      sessionUpdate: "agent_message_chunk",
+      messageId: "child-message",
+      content: {
+        type: "text",
+        text: "Review from the folded conversation. Review " + CHILD_PIN.id,
+      },
+    },
   },
-}];
+];
 const SPEC_ID = "doc-spec1234";
 const PINNED_SPEC = pinnedDoc({
   id: SPEC_ID,
@@ -73,6 +91,46 @@ const PINNED_SPEC = pinnedDoc({
   spec_digest: "sha256:" + "c".repeat(64),
   promoted_to_sidebar: false,
 });
+const CHIP_PIN = pinnedDoc({
+  id: "doc-af3146n9",
+  title: "Transcript review proposal",
+  promoted_to_sidebar: false,
+  sidebar_folder_id: "",
+});
+const QUOTED_DIGEST = "sha256:" + CHIP_PIN.snapshot_sha;
+const RESOURCE_URI = "https://github.com/fixture/repo/pull/42";
+const RESOURCE_PIN = pinnedDoc({
+  id: "doc-a9b8c7d6",
+  title: "Plugin resource review",
+  source_kind: "plugin_resource",
+  resource_uri: RESOURCE_URI,
+  resource_plugin_id: "github",
+  resource_kind: "pull_request",
+  resource_key: "42",
+  message_id: null,
+  promoted_to_sidebar: false,
+  sidebar_folder_id: "",
+});
+const RECOGNIZERS: AdvertisedRecognizersResponse = {
+  recognizers: [
+    {
+      id: "github-pr",
+      plugin_id: "github",
+      label: "PR",
+      kind: "uri",
+      scheme: "https",
+      segments: [
+        ...["github.com", "fixture", "repo", "pull"].map((value) => ({
+          type: "literal" as const,
+          value,
+        })),
+        { type: "var", name: "id", class: "uint" },
+      ],
+      companion_token: "sha256_hex64",
+    },
+  ],
+  scan_cap_bytes: 64 * 1024,
+};
 const CARD: PinnedDocCard = {
   kind: "_cowboy.doc_card",
   doc_id: PIN_ID,
@@ -138,7 +196,18 @@ const TIMELINE: Envelope[] = [
     update: {
       sessionUpdate: "agent_message_chunk",
       messageId: "message-one",
-      content: { type: "text", text: PIN_TEXT },
+      content: {
+        type: "text",
+        text:
+          PIN_TEXT +
+          "\n\nReview " +
+          CHIP_PIN.id +
+          " (digest " +
+          QUOTED_DIGEST +
+          ").\n\nResource: `" +
+          RESOURCE_URI +
+          "`.",
+      },
     },
   },
   {
@@ -173,13 +242,14 @@ function clickText(label: string, root: ParentNode = document) {
   check(control, "Control missing: " + label);
   control.click();
 }
-function press(key: string) {
+function press(key: string, init: KeyboardEventInit = {}) {
   const event = new KeyboardEvent("keydown", {
     key,
     code: key === " " ? "Space" : /^[a-z]$/i.test(key) ? "Key" + key.toUpperCase() : key,
     shiftKey: /^[A-Z]$/.test(key),
     bubbles: true,
     cancelable: true,
+    ...init,
   });
   flushSync(() => (document.activeElement ?? document.body).dispatchEvent(event));
 }
@@ -190,8 +260,36 @@ function focusReview() {
   return reader;
 }
 
+function jump(direction: -1 | 1) {
+  press(direction === 1 ? "_" : "-", {
+    code: "Minus",
+    altKey: !isMac,
+    ctrlKey: isMac,
+    shiftKey: direction === 1,
+  });
+}
+
+const standaloneReview = (id: string) =>
+  document.querySelector(
+    `[data-cockpit-standalone] [data-pinned-review-id="${id}"] [data-ui-doc-review]`,
+  );
+const transcript = () =>
+  document.querySelector("[data-desktop-stage-pane='1'] [data-ui-conversation-reader]");
+const chipRow = () => document.querySelector("[data-transcript-review-chips]");
+
+async function backToTranscript() {
+  focusReview();
+  await sleep(50);
+  jump(-1);
+  await until(transcript, "Jump back did not restore the transcript");
+}
+
 function fixtureTransport(fallback: typeof fetch) {
-  const docs = new Map<string, SessionPinnedDoc>([[PIN_ID, pinnedDoc()], [CHILD_PIN.id, CHILD_PIN]]);
+  const docs = new Map<string, SessionPinnedDoc>([
+    [PIN_ID, pinnedDoc()],
+    [CHILD_PIN.id, CHILD_PIN],
+    [CHIP_PIN.id, CHIP_PIN],
+  ]);
   const patches: PatchPinnedDoc[] = [];
   const creates: Record<string, unknown>[] = [];
   let reloads = 0;
@@ -219,6 +317,7 @@ function fixtureTransport(fallback: typeof fetch) {
     const method = init?.method ?? "GET";
     if (path === "/api/pinned-docs")
       return Response.json({ docs: [...docs.values()].filter((doc) => doc.promoted_to_sidebar) });
+    if (path === "/api/review-recognizers") return Response.json(RECOGNIZERS);
     if (path === `/api/sessions/${CHILD.id}/pinned-docs`)
       return Response.json({ docs: [CHILD_PIN], active_spec_id: null });
     if (path === `/api/sessions/${PIN_SESSION}/pinned-docs`) {
@@ -226,7 +325,9 @@ function fixtureTransport(fallback: typeof fetch) {
         const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
         creates.push(body);
         const doc =
-          body.source_kind === "vasco_spec"
+          (body.source as { kind?: string } | undefined)?.kind === "resource"
+            ? RESOURCE_PIN
+            : body.source_kind === "vasco_spec"
             ? PINNED_SPEC
             : pinnedDoc({
                 id: "doc-new12345",
@@ -330,22 +431,33 @@ function fixtureTransport(fallback: typeof fetch) {
 }
 
 const picks: string[] = [];
-function pick(key: string) {
+function pick(key: string, mode?: ReadingMode) {
   picks.push(key);
   const id = pinnedDocId(key);
-  if (id) openStandalonePinnedDoc(id);
+  if (id) openStandalonePinnedDoc(id, mode);
   else globalThis.location.hash = "";
 }
 
-function StageFixtureContent() {
+function StageFixtureContent({ nav }: { nav: ReturnType<typeof useAppDesktopTabsAndVisits> }) {
   const stage = useDesktopStage();
   const agents = useAgentsGroupController(PIN_SESSION);
   const draftBeforeLeave = useRef(async () => {});
   return (
     <AgentsGroupContext.Provider value={agents}>
-      <DesktopCockpitCommands onNewSession={NOOP} onOpenSettings={NOOP} recent={[]}>
+      <DesktopCockpitCommands onNewSession={NOOP} onOpenSettings={NOOP} recent={nav.desktopRecent}>
         <Box sx={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0 }}>
-          <Box sx={{ display: "flex", height: 36 }}>{stage.root && <DesktopPinnedDocPill />}</Box>
+          <Box sx={{ display: "flex", height: 36 }}>
+            <DesktopTabStrip
+              unified
+              items={nav.desktopTabItems}
+              currentKey={nav.workspaceItemKey}
+              visits={nav.desktopVisitKeys}
+              exists={nav.workspaceItemExists}
+              onOpen={stage.nav.pick}
+              onRename={NOOP}
+            />
+            {stage.root && <DesktopPinnedDocPill />}
+          </Box>
           <Box sx={{ display: "flex", flex: 1, minHeight: 0 }}>
             <Box
               data-desktop-pane="sessions"
@@ -387,12 +499,21 @@ function StageFixtureContent() {
 }
 
 function StageFixture() {
-  const id = usePinnedDocRoute();
-  const root = id ? null : SESSION;
+  const nav = useAppDesktopTabsAndVisits({
+    surface: "desktop",
+    sessions: SESSIONS,
+    trashedSessions: [],
+    sessionsLoaded: true,
+    activeId: SESSION.id,
+    pendingCreatedSession: null,
+    sessionsCollapsed: false,
+    draftRoute: { active: false, id: null },
+    draftLibrary: { entries: [], error: null, loaded: true },
+  });
   const draftBeforeLeave = useRef(async () => {});
   const stage = useDesktopStageController({
-    root,
-    rootKey: id ? pinnedDocKey(id) : SESSION.id,
+    root: nav.active,
+    rootKey: nav.workspaceItemKey,
     sessions: SESSIONS,
     parents: PARENTS,
     drafts: [],
@@ -407,10 +528,133 @@ function StageFixture() {
   return (
     <Box ref={stage.geometry.widthRef} sx={{ display: "flex", flex: 1, minHeight: 0, minWidth: 0 }}>
       <DesktopStageContext.Provider value={stage}>
-        <StageFixtureContent />
+        <StageFixtureContent nav={nav} />
       </DesktopStageContext.Provider>
     </Box>
   );
+}
+
+async function checkTranscriptReviewChip(capture?: () => Promise<void>) {
+  await until(chipRow, "Transcript review chip missing");
+  const label = "Review " + CHIP_PIN.id;
+  check(chipRow()?.textContent?.includes(QUOTED_DIGEST.slice(0, 15)), "Quoted digest missing");
+  check(document.querySelector("[data-cockpit-layout='1']"), "Initial layout is not single pane");
+  clickText(label, chipRow()!);
+  await until(
+    () => document.querySelector(`[data-pinned-review-id="${CHIP_PIN.id}"] [data-ui-doc-review]`),
+    "Transcript review did not open",
+  );
+  if (capture) {
+    await sleep(150);
+    await capture();
+  }
+  check(
+    standaloneReview(CHIP_PIN.id) &&
+      !document.querySelector("[data-cockpit-grid]") &&
+      !transcript(),
+    "Transcript review chip opened a split instead of the current view",
+  );
+  const docTab = () =>
+    document.querySelector<HTMLElement>(`[data-desktop-tab="${pinnedDocKey(CHIP_PIN.id)}"]`);
+  await until(
+    () =>
+      docTab()?.getAttribute("aria-selected") === "true" &&
+      docTab()?.textContent?.includes(CHIP_PIN.title),
+    "Unfiled review did not acquire its named workspace tab",
+  );
+  check(
+    !document.querySelector(`[data-desktop-item="${pinnedDocKey(CHIP_PIN.id)}"]`),
+    "Opening a Review promoted it to the sidebar",
+  );
+  // Keep this tab using the real tab-strip gesture; an unfiled doc must not
+  // get pruned simply because the sidebar inventory does not contain it.
+  docTab()!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+  await until(() => docTab()?.dataset.desktopTabState === "kept", "Could not keep review tab");
+  await backToTranscript();
+  check(
+    document.querySelector("[data-cockpit-layout='1']"),
+    "Default review changed the saved session layout",
+  );
+  await until(
+    () => docTab()?.textContent?.includes(CHIP_PIN.title),
+    "Leaving review pruned its kept tab",
+  );
+  await sleep(50);
+  jump(1);
+  await until(() => standaloneReview(CHIP_PIN.id), "Jump forward skipped unfiled review");
+
+  // The explicit side-by-side action must reuse the same annotation identity.
+  writeAnnotations(annotationKey(PIN_SESSION, "reply:message-one", CHIP_PIN.id), [
+    {
+      id: "chip-note",
+      revision: CHIP_PIN.snapshot_sha,
+      blockHash: "",
+      occurrence: 0,
+      section: "Canonical plan",
+      quote: "Review this exact proposal.",
+      readingMode: "en",
+      comment: "Keep this note across views",
+      resolved: false,
+    },
+  ]);
+  await until(
+    () => standaloneReview(CHIP_PIN.id)?.textContent?.includes("Keep this note across views"),
+    "Review note missing",
+  );
+  clickText("Open session beside", focusReview());
+  await until(
+    () =>
+      document
+        .querySelector(`[data-desktop-stage-pane='2'] [data-pinned-review-id="${CHIP_PIN.id}"]`)
+        ?.textContent?.includes("Keep this note across views"),
+    "Explicit split lost the review or its doc-keyed annotation",
+  );
+  check(transcript(), "Explicit split lost the originating transcript");
+  const msg = chipRow()?.closest<HTMLElement>("[data-key][data-desktop-item]");
+  check(msg, "Review chip's message row missing");
+  msg.click();
+  await until(
+    () => msg.hasAttribute("data-reader-focused-message"),
+    "Review chip message did not acquire the cursor",
+  );
+  await sleep(50);
+  press("o");
+  await until(
+    () => standaloneReview(CHIP_PIN.id),
+    "Message-cursor o did not open the same standalone review",
+  );
+  await backToTranscript();
+  check(
+    document.querySelector("[data-cockpit-layout='1x2']"),
+    "Opening from a split changed the saved layout",
+  );
+  return "Transcript chip click and cursor o open standalone, quoted digest and doc-keyed annotations survive, kept tab and jump history work; explicit split remains";
+}
+
+async function checkPluginResource(mock: ReturnType<typeof fixtureTransport>) {
+  await until(
+    () => chipRow()?.textContent?.includes("Review PR"),
+    "Plugin resource Review chip missing",
+  );
+  clickText("Review PR", chipRow()!);
+  await until(
+    () => standaloneReview(RESOURCE_PIN.id),
+    "Plugin resource chip did not open standalone",
+  );
+  const created = () =>
+    mock.creates.filter(
+      (body) => (body.source as { uri?: string } | undefined)?.uri === RESOURCE_URI,
+    ).length;
+  check(created() === 1, "Plugin resource did not create its canonical pin");
+  await backToTranscript();
+  clickText("Review PR", chipRow()!);
+  await until(
+    () => standaloneReview(RESOURCE_PIN.id),
+    "Existing resource pin did not reopen standalone",
+  );
+  check(created() === 1, "Plugin resource opened a duplicate pin");
+  await backToTranscript();
+  return "Plugin resource Review chip resolves or reuses a pin and opens the same standalone stage";
 }
 
 async function checkDesktop(mock: ReturnType<typeof fixtureTransport>) {
@@ -435,10 +679,7 @@ async function checkDesktop(mock: ReturnType<typeof fixtureTransport>) {
     () => document.querySelector(`[data-pinned-review-id="${SPEC_ID}"] [data-ui-doc-review]`),
     "Passive spec did not open",
   );
-  const left = document.querySelector(
-    "[data-desktop-stage-pane='1'] [data-ui-conversation-reader]",
-  );
-  check(left, "Origin transcript missing");
+  check(transcript(), "Origin transcript missing for explicit top-bar review");
   const card = document.querySelector(`[data-pinned-doc-card="${PIN_ID}"]`)!;
   check(
     card.textContent?.includes("Agent summary") && card.textContent.includes("Controller:"),
@@ -446,19 +687,29 @@ async function checkDesktop(mock: ReturnType<typeof fixtureTransport>) {
   );
   clickText("Bilingual", card);
   await until(
-    () =>
-      document.querySelector("[data-desktop-stage-pane='2'] [data-doc-reading-mode='bilingual']"),
-    "Bilingual pinned review did not open in the right tab",
+    () => standaloneReview(PIN_ID)?.getAttribute("data-doc-reading-mode") === "bilingual",
+    "Bilingual card did not open standalone in the requested reading mode",
   );
-  check(document.querySelector("[data-cockpit-layout='1x2']"), "Review did not expand 1x2");
-  check(
-    document.querySelector("[data-desktop-stage-pane='1'] [data-ui-conversation-reader]") === left,
-    "Origin transcript remounted",
+  check(!document.querySelector("[data-cockpit-grid]"), "Bilingual card opened a split");
+  await backToTranscript();
+  await sleep(50);
+  jump(1);
+  await until(
+    () => standaloneReview(PIN_ID)?.getAttribute("data-doc-reading-mode") === "bilingual",
+    "Jump forward lost the explicit Bilingual reading request",
   );
   const reloads = mock.reloads;
   clickText("Reload", focusReview());
   await until(() => mock.reloads > reloads, "Explicit reload did not use POST");
   await sleep(100);
+  clickText("Open session beside", focusReview());
+  await until(
+    () =>
+      document.querySelector(
+        `[data-desktop-stage-pane='2'] [data-pinned-review-id="${PIN_ID}"] [data-doc-reading-mode="bilingual"]`,
+      ),
+    "Explicit Open session beside lost the originating session or reading mode",
+  );
   focusReview();
   await sleep(50);
   press(" ");
@@ -489,14 +740,17 @@ async function checkDesktop(mock: ReturnType<typeof fixtureTransport>) {
   );
   clickText("Pinned spec link", widget);
   await until(
-    () => document.querySelector(`[data-pinned-review-id="${SPEC_ID}"]`),
-    "Widget LinkNode did not open pinned review",
+    () => standaloneReview(SPEC_ID),
+    "Widget LinkNode did not open pinned review standalone",
   );
-  clickText("Open pinned document", widget);
-  await until(
-    () => document.querySelector(`[data-pinned-review-id="${PIN_ID}"] [data-ui-doc-review]`),
-    "Widget pinned-doc button did not open right tab",
+  await backToTranscript();
+  clickText("Open pinned document", document.querySelector('[data-widget-row="ref"]')!);
+  await until(() => standaloneReview(PIN_ID), "Widget pinned-doc button did not open standalone");
+  check(
+    standaloneReview(PIN_ID)?.getAttribute("data-doc-reading-mode") === "en",
+    "A fresh default activation inherited Bilingual mode",
   );
+  await backToTranscript();
   const row = document.querySelector<HTMLElement>(`[data-desktop-item="${pinnedDocKey(PIN_ID)}"]`);
   check(row, "Promoted doc missing from sidebar");
   row.click();
@@ -583,13 +837,13 @@ async function checkDesktop(mock: ReturnType<typeof fixtureTransport>) {
     "Message pin did not submit durable message ID",
   );
   await until(
-    () => document.querySelector('[data-pinned-review-id="doc-new12345"]'),
-    "Manually pinned message did not open",
+    () => standaloneReview("doc-new12345"),
+    "Manually pinned message did not open standalone",
   );
   return [
     "passive active spec pill",
-    "right-side persistent bilingual Review tab, reload and unchanged transcript",
-    "␣F active spec ranking, widget LinkNode/file/pinned-doc dispatch",
+    "card Bilingual reading request and reload in standalone review; explicit open-with-session",
+    "␣F active spec ranking, widget LinkNode/pinned-doc standalone and unchanged file routing",
     "standalone sidebar open and ␣SM explicit Top level, open-with-session",
     "assistant message pin by durable message_id",
   ];
@@ -615,7 +869,15 @@ async function checkFoldedOrigin() {
       ?.textContent?.includes("Review from the folded conversation."),
     "Review was paired with Main instead of the actual originating child",
   );
-  return "promoted folded child's standalone review reopens beside its origin in the root workspace";
+  await until(chipRow, "Folded child Review chip missing");
+  clickText("Review " + CHILD_PIN.id, chipRow()!);
+  await until(() => standaloneReview(CHILD_PIN.id), "Folded child chip did not open standalone");
+  await backToTranscript();
+  check(
+    transcript()?.textContent?.includes("Review from the folded conversation."),
+    "Jump back returned to Main instead of folded child",
+  );
+  return "Folded child's sidebar and chip open standalone; explicit split and jump back restore the actual child reader in the root workspace";
 }
 
 function MobileFixture() {
@@ -646,7 +908,10 @@ function MobileFixture() {
   );
 }
 
-export async function runPinnedDocsBrowserConformance(render: (child: ReactNode) => void) {
+export async function runPinnedDocsBrowserConformance(
+  render: (child: ReactNode) => void,
+  capture?: () => Promise<void>,
+) {
   const priorFetch = globalThis.fetch;
   const priorHash = globalThis.location.hash;
   const mock = fixtureTransport(priorFetch);
@@ -666,7 +931,11 @@ export async function runPinnedDocsBrowserConformance(render: (child: ReactNode)
   );
   try {
     render(<StageFixture />);
-    const results = await checkDesktop(mock);
+    const results = [
+      await checkTranscriptReviewChip(capture),
+      await checkPluginResource(mock),
+      ...(await checkDesktop(mock)),
+    ];
     results.push(await checkFoldedOrigin());
     render(<MobileFixture />);
     await until(

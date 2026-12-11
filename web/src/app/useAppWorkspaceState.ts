@@ -21,6 +21,7 @@ import {
 import { documentNotice } from "../documents/DocumentNotifications";
 import type { DraftFlush } from "../documents/DraftEditor";
 import { pinnedDocId } from "../pinnedDocs/model";
+import type { ReadingMode } from "../desktop/docReview/annotations";
 import { openMobileDoc, openStandalonePinnedDoc, isPinnedDocHash } from "../pinnedDocs/navigation";
 import { openDrafts, type useDraftRoute } from "../documents/navigation";
 import {
@@ -162,23 +163,23 @@ function createWorkspaceItemPicker(args: {
     setDrawerOpen,
     setActiveId,
   } = args;
-  function pick(id: string): void {
+  function pick(id: string, mode?: ReadingMode): void {
     const measurement = pinnedDocId(id) ? undefined : beginSwitch(id);
     if (!draftRoute.id) {
       measurement?.accept();
-      selectWorkspaceItem(id);
+      selectWorkspaceItem(id, mode);
       return;
     }
     const select = (): void => {
       measurement?.accept();
-      selectWorkspaceItem(id);
+      selectWorkspaceItem(id, mode);
     };
     void draftBeforeLeave.current().then(select).catch((error: Error) => {
       measurement?.fail();
       documentNotice(error.message);
     });
   }
-  function selectWorkspaceItem(id: string): void {
+  function selectWorkspaceItem(id: string, mode?: ReadingMode): void {
     globalThis.dispatchEvent(new CustomEvent("cowboy:transcript-save-viewport"));
     // Selection is navigation, so acknowledge it in the same input frame.
     // The target shell (session identity, status and composer) can render
@@ -189,7 +190,7 @@ function createWorkspaceItemPicker(args: {
     const pinned = pinnedDocId(id);
     if (pinned) {
       if (mobile) openMobileDoc({ kind: "pinned_doc", id: pinned });
-      else openStandalonePinnedDoc(pinned);
+      else openStandalonePinnedDoc(pinned, mode);
     } else if (id.startsWith("draft:")) openDrafts(id.slice(6));
     else {
       openSession(id);

@@ -1,3 +1,4 @@
+import { useSessionActionProgress } from "../../useSessionActionProgress";
 import { ClearBranchNotice } from "../../ClearBranchNotice";
 import { CacheImpactMark, Text } from "../../ui";
 import { PromptConfirmModal } from "./PromptConfirmModal";
@@ -8,6 +9,7 @@ type Confirmation = ReturnType<typeof usePromptSessionActions>["confirmation"];
 
 export function PromptSessionConfirm({ data }: { data: Confirmation }) {
   const { open, close, confirm, busy, compact, clear, cache, used, size, stale } = data;
+  const clearProgress = useSessionActionProgress(open === "clear", close);
   if (open === null || (open === "stop" && !busy)) return null;
   if (open === "stop")
     return (
@@ -21,7 +23,7 @@ export function PromptSessionConfirm({ data }: { data: Confirmation }) {
           "Conversation, unsent Prompt, drafts and queued messages.",
           "Independent background tasks.",
         ]}
-        onConfirm={confirm}
+        onConfirm={() => void confirm()}
         onCancel={close}
       />
     );
@@ -69,7 +71,9 @@ export function PromptSessionConfirm({ data }: { data: Confirmation }) {
           )}
         </>
       }
-      onConfirm={confirm}
+      sessionProgress={clearing ? clearProgress : undefined}
+      pendingLabel={clearing ? "Clearing conversation…" : undefined}
+      onConfirm={clearing ? () => clearProgress.start(confirm) : () => void confirm()}
       onCancel={close}
     />
   );

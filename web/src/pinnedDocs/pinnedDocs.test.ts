@@ -16,7 +16,17 @@ import { pinnedDoc, pinnedDetail, PIN_FOLDER, PIN_ID, PIN_SESSION } from "./pinn
 import { scanTranscriptReviewReferences } from "../desktop/docReview/reviewRecognizers";
 import { openResourcePinId } from "./useReviewRecognizers";
 import { approvalRefreshMatches } from "./approval";
-import { pinnedDocKey, preferredPin, reviewSnapshotOf, liveSidebarDocs, matchingResourcePin } from "./model";
+import {
+  pinnedDocKey,
+  preferredPin,
+  reviewSnapshotOf,
+  liveSidebarDocs,
+  matchingResourcePin,
+  workspacePinnedDocAvailable,
+  type WorkspacePinnedDocs,
+} from "./model";
+import { openStageRef } from "../desktop/tiling/usePinnedStageRoutes";
+import type { DesktopStageController } from "../desktop/tiling/useDesktopStageController";
 import { buildSessionTree, desktopSessionParents, sessionTreeRowKey } from "../sessionTree";
 import { buildTrashTree } from "../trashModel";
 import { createTilingState, decodeTilingState, openPaneTab } from "../desktop/stage/tilingStore";
@@ -183,8 +193,76 @@ test("persistent right-side pin preserves session and other tabs, decodes, and r
   const standalone = stageLocation(pinnedDocKey(PIN_ID), createTilingState())!;
   assert.equal(standalone.sessionId, null);
   assert.equal(
-    locationAvailable(standalone, new Map(), [], [pinnedDoc({ session_id: null })]),
+    locationAvailable(
+      standalone,
+      new Map(),
+      [],
+      new Map([[PIN_ID, pinnedDoc({ session_id: null })]]),
+    ),
     true,
+  );
+});
+
+test("transcript pinned refs select the standalone workspace route, while file refs still open session review tabs", () => {
+  const calls: unknown[][] = [];
+  const stage = {
+    root: origin,
+    fleet: { get: () => new Map([[origin.id, origin]]) },
+    nav: {
+      openPinnedDocHere: (...args: unknown[]) => calls.push(["workspace", ...args]),
+      openReviewHere: (...args: unknown[]) => calls.push(["review", ...args]),
+    },
+  } as unknown as DesktopStageController;
+  openStageRef(stage, origin.id, { kind: "pinned_doc", doc_id: PIN_ID }, "bilingual");
+  assert.deepEqual(calls, [["workspace", origin.id, origin.id, PIN_ID, "bilingual"]]);
+  calls.length = 0;
+  openStageRef(stage, origin.id, { kind: "file", path: "README.md" });
+  assert.deepEqual(calls, [
+    [
+      "review",
+      origin.id,
+      origin.id,
+      {
+        id: `doc:${origin.id}:README.md`,
+        surface: { kind: "doc", sessionId: origin.id, itemId: "README.md" },
+      },
+    ],
+  ]);
+  calls.length = 0;
+  openStageRef(stage, origin.id, { kind: "file", path: "src/main.rs", line: 42 });
+  assert.equal(calls[0]?.[0], "review");
+  const tab = calls[0]?.[3] as ReturnType<typeof pinnedReviewTab>;
+  assert.equal(tab.surface.kind, "review");
+  assert.equal(tab.surface.itemId, "file:src/main.rs");
+  assert.equal(tab.surface.kind === "review" && tab.surface.line, 42);
+});
+
+test("unfiled pins remain workspace and jumplist destinations without sidebar promotion", () => {
+  const doc = pinnedDoc({ promoted_to_sidebar: false, sidebar_folder_id: "" });
+  const key = pinnedDocKey(doc.id);
+  const location = stageLocation(key, createTilingState())!;
+  const pins: WorkspacePinnedDocs = new Map([[doc.id, doc]]);
+  assert.deepEqual(liveSidebarDocs([doc], folders), []);
+  assert.equal(workspacePinnedDocAvailable(pins, doc.id, folders), true);
+  assert.equal(locationAvailable(location, new Map(), [], pins), true);
+  assert.deepEqual(
+    desktopRecentItems([{ key, at: 1 }], origin.id, [origin], [], undefined, new Map(), [doc]).map(
+      (item) => item.key,
+    ),
+    [key],
+  );
+  // A sidebar-only inventory cannot prove an unfiled pin missing, including
+  // a saved tab after reload. A direct 404/delete and Trash are decisive.
+  assert.equal(locationAvailable(location, new Map(), [], new Map()), true);
+  assert.equal(locationAvailable(location, new Map(), [], new Map([[doc.id, null]])), false);
+  assert.equal(
+    locationAvailable(location, new Map(), [], new Map([[doc.id, { ...doc, trashed_at_ms: 1 }]])),
+    false,
+  );
+  const trashedFolder = { ...folders, folders: [{ ...folders.folders[0]!, trashed_at_ms: 1 }] };
+  assert.equal(
+    workspacePinnedDocAvailable(new Map([[doc.id, pinnedDoc()]]), doc.id, trashedFolder),
+    false,
   );
 });
 

@@ -54,6 +54,7 @@ if (
   suite !== "subscriptions" &&
   suite !== "client-update" &&
   suite !== "session-context" &&
+  suite !== "session-action-wait" &&
   suite !== "boot-snapshot" &&
   suite !== "elicitation" &&
   suite !== "widgets" &&
@@ -69,19 +70,21 @@ if (!outDir?.startsWith("/")) {
 }
 const fixtureEntryUrl = (path, base) =>
   new URL(
-    suite === "widget-gallery"
-      ? "../web/src/widgetGalleryBrowserFixture.tsx"
-      : suite === "attention"
-        ? "../web/src/desktop/attention/attentionBrowserConformance.tsx"
-        : suite === "rename"
-          ? "../web/src/rename/renameBrowserFixture.tsx"
-          : suite === "desktop-palette"
-            ? "../web/src/desktop/commands/paletteBrowserConformance.tsx"
-            : suite === "delegation"
-              ? "../web/src/delegationBrowserConformance.tsx"
-              : suite === "option-popups"
-                ? "../web/src/desktop/optionPopupBrowserConformance.tsx"
-                : path,
+    suite === "session-action-wait"
+      ? "../web/src/sessionActionWaitBrowserConformance.tsx"
+      : suite === "widget-gallery"
+        ? "../web/src/widgetGalleryBrowserFixture.tsx"
+        : suite === "attention"
+          ? "../web/src/desktop/attention/attentionBrowserConformance.tsx"
+          : suite === "rename"
+            ? "../web/src/rename/renameBrowserFixture.tsx"
+            : suite === "desktop-palette"
+              ? "../web/src/desktop/commands/paletteBrowserConformance.tsx"
+              : suite === "delegation"
+                ? "../web/src/delegationBrowserConformance.tsx"
+                : suite === "option-popups"
+                  ? "../web/src/desktop/optionPopupBrowserConformance.tsx"
+                  : path,
     base,
   );
 
@@ -139,6 +142,7 @@ await build({
         suite === "subscriptions" ||
         suite === "client-update" ||
         suite === "session-context" ||
+        suite === "session-action-wait" ||
         suite === "elicitation" ||
         suite === "widget-gallery" ||
         suite === "attention" ||
@@ -212,6 +216,7 @@ await build({
     suite === "client-update" ||
     suite === "subscriptions" ||
     suite === "session-context" ||
+    suite === "session-action-wait" ||
     suite === "elicitation" ||
     suite === "widgets" ||
     suite === "widget-gallery" ||

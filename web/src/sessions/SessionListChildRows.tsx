@@ -1,4 +1,4 @@
-import { RenameLabel, renameSlot, renameSlotSx } from "../rename/renameSlots";
+import { RenameLabel, renameSlot, renameSlotSx, sidebarRenameSlot } from "../rename/renameSlots";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import {
   ChevronRight,
@@ -38,6 +38,7 @@ import type { summarizeSessionChildren } from "./sessionChildGroups";
 import { prefetchSessionRowTail } from "./sessionListActions";
 import type { SessionListRowsContext } from "./SessionListRows";
 import {
+  SIDEBAR_CHILD_PEEK_WRAP_QUERY,
   SessionRowMemo,
   sidebarSortableMemoKey,
   sidebarSortableStyle,
@@ -212,6 +213,14 @@ function buildChildRowSx({
       gap: uiSize(4),
       containerType: "inline-size",
       containerName: "sidebar-child-row",
+      // At large scale/narrow width the Peek slot gets its own meta lane.
+      // Keep child identity and the existing Detach target on the first line.
+      flexWrap: "wrap",
+      "& > [data-sidebar-peek-host]": {
+        [SIDEBAR_CHILD_PEEK_WRAP_QUERY]: {
+          flexBasis: "100%",
+        },
+      },
       fontSize: UI_TYPE.base,
       borderRadius: `${UI_RADIUS.tail}px`,
       ...(deleting && { pointerEvents: "none", opacity: 0.55 }),
@@ -263,6 +272,7 @@ function ChildRowTrailingControls({
           <IconButton
             disableRipple={desktop}
             data-session-child-detach={s.id}
+            data-rename-yield=""
             data-desktop-claims="Enter"
             aria-label={`Detach ${s.title} to top-level`}
             onPointerDown={(event): void => {
@@ -300,6 +310,7 @@ function ChildRowTrailingControls({
         <IconButton
           disableRipple={desktop}
           className="cowboy-session-actions"
+          data-rename-yield={desktop ? "" : undefined}
           data-desktop-claims={desktop ? "Enter" : undefined}
           data-desktop-session-more={desktop ? "true" : undefined}
           aria-label={deleting ? `Deleting ${s.title}` : `row actions ${s.id}`}
@@ -435,8 +446,10 @@ export function SessionListChildRow({
             }}
             sx={buildChildRowSx({ row, ctx, deleting, pulse })}
           >
-            <ChildRowTitle row={row} desktop={desktop} selected={selected} taskIdCue={taskIdCue} />
-            <ChildRowTrailingControls row={row} ctx={ctx} deleting={deleting} menuOpen={menuOpen} />
+            <ChildRowBody desktop={desktop}>
+              <ChildRowTitle row={row} desktop={desktop} selected={selected} taskIdCue={taskIdCue} />
+              <ChildRowTrailingControls row={row} ctx={ctx} deleting={deleting} menuOpen={menuOpen} />
+            </ChildRowBody>
             {desktop && !deleting && (
               <DesktopChildPeekDock
                 session={s}
@@ -449,6 +462,16 @@ export function SessionListChildRow({
         )}
       />
     </SidebarActionsSuppressed.Provider>
+  );
+}
+
+function ChildRowBody({ desktop, children }: { desktop: boolean; children: React.ReactNode }) {
+  return desktop ? (
+    <Box sx={{ flex: "1 1 0", minWidth: 0, display: "flex", alignItems: "center", gap: uiSize(4) }}>
+      {children}
+    </Box>
+  ) : (
+    <>{children}</>
   );
 }
 
@@ -467,7 +490,7 @@ function ChildRowTitle({
   const title = (
     <Typography
       data-desktop-row-title={desktop ? true : undefined}
-      {...renameSlot(s.id, "sidebar")}
+      {...(desktop ? sidebarRenameSlot(s.id) : renameSlot(s.id, "sidebar"))}
       variant="body2"
       noWrap
       sx={{
@@ -501,6 +524,7 @@ function ChildRowTitle({
         <Box
           component="span"
           data-session-child-task-id={taskIdCue}
+          data-rename-yield={desktop ? "" : undefined}
           sx={{
             fontFamily: desktop ? UI_FONT_FAMILY.mono : MONO,
             fontSize: desktop ? UI_TYPE.xs : "0.6875rem",

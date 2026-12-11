@@ -1,8 +1,8 @@
 import { desktopRootKey } from "../desktopTabWorkingSet";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { usePinnedDocLibrary } from "../../pinnedDocs/library";
-import { pinnedDocId } from "../../pinnedDocs/model";
-import type { SessionPinnedDoc } from "../../api/pinnedDocsApi";
+import { usePinnedDocLibrary, useWorkspacePinnedDocs } from "../../pinnedDocs/library";
+import { pinnedDocId, pinnedDocKey, type WorkspacePinnedDocs } from "../../pinnedDocs/model";
+import type { ReadingMode } from "../docReview/annotations";
 import type { DraftFlush } from "../../documents/DraftEditor";
 import type { DraftMetadata } from "../../documents/model";
 import { documentNotice } from "../../documents/DocumentNotifications";
@@ -53,8 +53,8 @@ export interface StageNavigationOptions {
   state: TilingState;
   sessions: ReadonlyMap<string, SessionMeta>;
   drafts: readonly DraftMetadata[];
-  pinnedDocs?: readonly SessionPinnedDoc[];
-  pick: (id: string) => void;
+  pinnedDocs?: WorkspacePinnedDocs;
+  pick: (id: string, mode?: ReadingMode) => void;
   selectWorkspaceItem: (id: string) => void;
   draftBeforeLeave: React.MutableRefObject<DraftFlush>;
   snapshotPrompt: () => boolean;
@@ -107,7 +107,8 @@ function sameItem(a: JumpLocation | null, b: JumpLocation | null): boolean {
  * owned by App, but stage/tab moves and Back/Forward share its jumplist. */
 export function useStageNavigation(options: StageNavigationOptions) {
   const workspace = useDesktopWorkspace();
-  const pinnedDocs = usePinnedDocLibrary();
+  const sidebarDocs = usePinnedDocLibrary();
+  const pinnedDocs = useWorkspacePinnedDocs(sidebarDocs);
   const live = useRef<StageNavigationOptions>({ ...options, pinnedDocs });
   live.current = { ...options, pinnedDocs };
   const workspaceRef = useRef(workspace);
@@ -136,7 +137,7 @@ export function useStageNavigation(options: StageNavigationOptions) {
     const next = stageLocation(current.rootKey, state);
     if (previous && !sameItem(previous, next)) history.update((value) => pushJump(value, previous));
   }
-  function pick(key: string, forceRoute = false) {
+  function pick(key: string, forceRoute = false, mode?: ReadingMode) {
     const current = live.current;
     const origin = capture(current);
     cancelPending();
@@ -146,7 +147,7 @@ export function useStageNavigation(options: StageNavigationOptions) {
       return;
     }
     if (origin && current.rootKey) recordDesktopVisitPosition(current.rootKey, origin);
-    pickStageRoute(current, key, forceRoute, manualUpdate);
+    pickStageRoute(current, key, forceRoute, manualUpdate, mode);
   }
   function focusPane(paneId: PaneSlotId) {
     const current = live.current;
@@ -231,9 +232,45 @@ export function useStageNavigation(options: StageNavigationOptions) {
     focusRequest: (key, sessionId) => focusStageApproval(live, key, sessionId),
     locationLabel: (target) => stageLocationLabel(live.current, target),
   };
+  return {
+    navigation,
+    pick,
+    manualUpdate,
+    focusPane,
+    focusSlot,
+    jump,
+    cancelPending,
+    ...stageReviewOpeners(live, pick, navigateTop, manualUpdate, focusSlot),
+  };
+}
+
+/** Both routes fence async reader completions against the actual current
+ * root. Only the explicit work-review route changes the owning pane layout. */
+function stageReviewOpeners(
+  live: React.RefObject<StageNavigationOptions>,
+  pick: (key: string, forceRoute?: boolean, mode?: ReadingMode) => void,
+  navigateTop: (key: string, prepare?: () => void) => Promise<boolean>,
+  manualUpdate: (reduce: (state: TilingState) => TilingState) => void,
+  focusSlot: (id: PaneSlotId) => void,
+) {
   const openWithSession = (sessionId: string, tab: import("../stage/tilingStore").WorkPaneTab) =>
     openSessionWithReview(live.current, sessionId, tab, navigateTop, manualUpdate, focusSlot);
-  const openReviewHere = (expectedRoot: string, sessionId: string, tab: import("../stage/tilingStore").WorkPaneTab) => {
+  const openPinnedDocHere = (
+    expectedRoot: string,
+    sessionId: string,
+    id: string,
+    mode?: ReadingMode,
+  ) => {
+    const current = live.current;
+    if (current.rootKey !== expectedRoot || !sessionAvailable(current.sessions.get(sessionId)))
+      return;
+    pick(pinnedDocKey(id), false, mode ?? "en");
+  };
+  const openReviewHere = (
+    expectedRoot: string,
+    sessionId: string,
+    tab: import("../stage/tilingStore").WorkPaneTab,
+  ) => {
     const current = live.current;
     const session = current.sessions.get(sessionId);
     if (current.rootKey !== expectedRoot || !sessionAvailable(session)) return;
@@ -242,10 +279,12 @@ export function useStageNavigation(options: StageNavigationOptions) {
       void openWithSession(sessionId, tab).catch((error: Error) => documentNotice(error.message));
       return;
     }
-    manualUpdate((state) => openSessionReviewTab(state, expectedRoot, session, tab, current.parents));
+    manualUpdate((state) =>
+      openSessionReviewTab(state, expectedRoot, session, tab, current.parents),
+    );
     focusSlot(2);
   };
-  return { navigation, pick, manualUpdate, focusPane, focusSlot, jump, cancelPending, openWithSession, openReviewHere };
+  return { openWithSession, openReviewHere, openPinnedDocHere };
 }
 
 function scheduleSlotFocus(
@@ -307,11 +346,12 @@ function pickStageRoute(
   key: string,
   forceRoute: boolean,
   manualUpdate: (reduce: (state: TilingState) => TilingState) => void,
+  mode?: ReadingMode,
 ) {
   const root = desktopRootKey(key, current.parents);
   const child = current.sessions.get(key);
   if (forceRoute || root === key || !child) {
-    current.pick(key);
+    current.pick(key, mode);
     return;
   }
   const selectChild = (state: TilingState) =>
@@ -403,7 +443,7 @@ function stageLocationLabel(options: StageNavigationOptions, target: JumpLocatio
   return (
     (target.sessionId && options.sessions.get(target.sessionId)?.title) ||
     (key && options.sessions.get(key)?.title) ||
-    options.pinnedDocs?.find((doc) => doc.id === pinnedDocId(key))?.title ||
+    options.pinnedDocs?.get(pinnedDocId(key) ?? "")?.title ||
     options.drafts.find((draft) => key === `draft:${draft.id}`)?.title ||
     "previous item"
   );
@@ -475,7 +515,10 @@ function useRestoreScroll(
         if (Math.abs(scroller.scrollTop - expected.scrollTop) < 1 || remaining === 0) {
           if (expected.paneId !== null)
             focusWorkSlot(expected.paneId, workspace.current.focusRegion);
-          else workspace.current.focusRegion("prompt.composer");
+          else
+            workspace.current.focusRegion(
+              pinnedDocId(locationItem(expected)?.rootKey) ? "cockpit.doc" : "prompt.composer",
+            );
           return;
         }
       }

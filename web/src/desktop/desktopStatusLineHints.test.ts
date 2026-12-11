@@ -138,6 +138,20 @@ const BASE_HINT_OPTIONS = {
   resizingLayout: false,
   workspaceCommandMode: false,
 };
+test("Sessions status strip hands only the expanded row's verbs to the card footer", () => {
+  const keys = (sidebarHints: string) => desktopStatusLineHints({
+    ...BASE_HINT_OPTIONS, focusedRegion: "sessions.list", sidebarHints,
+  }).map((hint) => hint.keys);
+  const collapsed = keys("R M , F X S gh| za");
+  for (const key of ["R", "M", ",", "F", "X", "S", "A", "N", "zM/zR"]) assert(collapsed.includes(key));
+  assert(!collapsed.includes("gh") && !collapsed.includes("za/zM/zR"));
+  const expanded = keys("R M , F X S gh|R M , F X S za");
+  for (const key of ["R", "M", ",", "F", "X", "S", "gh"]) assert(!expanded.includes(key));
+  for (const key of ["A", "N", "J/K", "zM/zR"]) assert(expanded.includes(key));
+  const folder = keys("R M , X S A gh|R M , X S A");
+  assert(!folder.includes("F") && !folder.includes("A") && folder.includes("za/zM/zR"));
+});
+
 const REST_SPOTLIGHT = { armed: false, typed: "" };
 const SETTINGS_LAYER: DesktopFocusLayerEntry = {
   id: "settings",

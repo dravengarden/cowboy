@@ -361,6 +361,7 @@ export interface OverlayProps {
   footer?: ReactNode | undefined;
   bodyPadding?: boolean | undefined;
   onClose?: (() => void) | undefined;
+  closeDisabled?: boolean | undefined;
   children: ReactNode;
   sx?: SxProps<Theme> | undefined;
 }
@@ -371,12 +372,14 @@ function OverlayHeader({
   headerActions,
   isMobile,
   onClose,
+  closeDisabled,
 }: {
   title: string;
   subtitle?: string | undefined;
   headerActions?: ReactNode | undefined;
   isMobile: boolean;
   onClose?: (() => void) | undefined;
+  closeDisabled?: boolean | undefined;
 }): React.JSX.Element {
   return (
     <>
@@ -401,7 +404,7 @@ function OverlayHeader({
         </Box>
         <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(6), flexShrink: 0 }}>
           {headerActions}
-          {onClose && !isMobile ? <CloseAction subject="dialog" onClick={onClose} /> : null}
+          {onClose && !isMobile ? <CloseAction subject="dialog" onClick={onClose} disabled={closeDisabled} /> : null}
         </Box>
       </Box>
       <Divider />
@@ -489,16 +492,8 @@ function useOverlayFocusLayer(intent: OverlayIntent, isMobile: boolean) {
   };
 }
 
-/**
- * Single adaptive Overlay presentation contract owned by Matrix Core:
- * - Desktop `inspector`/`form`: space-maximizing workspace modal (`min(1240px, 95vw)` × `min(820px, 88vh)`)
- *   with unified `Keycap` shortcut legend and full keyboard navigation.
- * - Desktop `picker`: generous wide modal (`min(760px, 94vw)`).
- * - Desktop `confirm`: focused dialog (`460px`) with explicit `Y`/`N`/`Esc` shortcuts.
- * - Mobile `confirm`: restrained `12px` inset card docked at bottom.
- * - Mobile `inspector`/`form`/`picker`: raised Detent sheet (`12px` top radius)
- *   keeping part of the page visible above (`P-MOBILE-003`).
- */
+/** Shared adaptive presentation: Desktop uses a size tier and modal status
+ * strip; Mobile uses the touch decision card or raised workbench geometry. */
 export function Overlay({
   intent,
   surface = "desktop",
@@ -511,6 +506,7 @@ export function Overlay({
   footer,
   bodyPadding = true,
   onClose,
+  closeDisabled = false,
   children,
   sx,
 }: OverlayProps): React.JSX.Element {
@@ -555,6 +551,7 @@ export function Overlay({
     <Box
       role="dialog"
       aria-modal="true"
+      aria-label={title}
       data-desktop-focus-layer={desktopLayer ? layerId : undefined}
       data-ui-exclusive-layer=""
       data-ui-overlay={intent}
@@ -595,6 +592,7 @@ export function Overlay({
           headerActions={headerActions}
           isMobile={isMobile}
           onClose={onClose}
+          closeDisabled={closeDisabled}
         />
       ) : null}
 
@@ -624,7 +622,7 @@ export function Overlay({
         label={title ?? "Dialog"}
         detail={statusDetail}
         hints={shortcuts ?? (onClose && !title ? [{ keys: "Esc", label: "Close" }] : undefined)}
-        hasClose={Boolean(title && onClose)}
+        hasClose={Boolean(title && onClose && !closeDisabled)}
       >
         {dialog}
       </ModalCockpitScope>

@@ -38,6 +38,7 @@ export interface ActionProps {
   iconOnly?: boolean | undefined;
   fullWidth?: boolean | undefined;
   ariaLabel?: string | undefined;
+  dataAttributes?: Record<`data-${string}`, string> | undefined;
   onClick?: (() => void) | undefined;
   sx?: SxProps<Theme> | undefined;
 }
@@ -104,6 +105,7 @@ export function Action({
   iconOnly = false,
   fullWidth = false,
   ariaLabel,
+  dataAttributes,
   onClick,
   sx,
 }: ActionProps): React.JSX.Element {
@@ -131,6 +133,7 @@ export function Action({
 
   return (
     <ButtonBase
+      {...dataAttributes}
       data-ui-action={variant}
       aria-label={ariaLabel}
       aria-busy={pending || undefined}

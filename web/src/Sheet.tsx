@@ -17,7 +17,7 @@ import {
   isImeBlockedEscape,
 } from "./desktop/DesktopModal";
 import { Kbd, useConfirmEnter } from "./Kbd";
-import { ObsidianSheet } from "./ObsidianSheet";
+import { ObsidianSheet, type SheetDismissal } from "./ObsidianSheet";
 import { ENTER_LABEL, MOD_LABEL } from "./platform";
 import { SurfaceContext, useSurfaceProfile } from "./surface/SurfaceProfile";
 
@@ -152,6 +152,8 @@ export function Sheet(
     portal?: boolean;
     /** Keep DetentSheet mounted even while cover is false (peek <-> cover). */
     detent?: boolean;
+    /** Compact decision cards may own a synchronous or blocked dismissal. */
+    dismissal?: SheetDismissal | undefined;
   },
 ): ReactNode {
   const theme = useTheme();
@@ -170,6 +172,7 @@ export function Sheet(
     desktopFullScreen = false,
     portal = false,
     detent = false,
+    dismissal,
     ...bottomSheetProps
   } = props;
   const handleDesktopClose = (event: object, reason: string): void => {
@@ -242,6 +245,7 @@ export function Sheet(
         ariaLabel={typeof props.title === "string" ? props.title : undefined}
         floatingDismiss={props.mobileDismiss === "footer"}
         fill={props.fill}
+        dismissal={dismissal}
       >
         {props.children}
       </ObsidianSheet>,
@@ -297,6 +301,7 @@ export function ConfirmSheet({
   confirm,
   wide = false,
   portal = true,
+  dismissal,
 }: {
   open: boolean;
   onClose: () => void;
@@ -310,6 +315,7 @@ export function ConfirmSheet({
   wide?: boolean;
   /** Folder sheets already live in the keyboard-resized App host. */
   portal?: boolean;
+  dismissal?: SheetDismissal | undefined;
 }): ReactNode {
   const forceSheet = useConfirmSheetSurface();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -376,6 +382,7 @@ export function ConfirmSheet({
       actions={actions}
       wide={wide}
       portal={portal}
+      dismissal={dismissal}
       desktopPaperRef={dialogRef}
       forceSheet={forceSheet}
       mobileDismiss={actions == null ? "footer" : "none"}
