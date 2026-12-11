@@ -85,7 +85,7 @@ export function DesktopComposerToolbar(props: DesktopComposerToolbarProps): Reac
   return (
     <DesktopComposerToolbarView
       {...props}
-      session={{ ...actions, dialogs: <PromptSessionConfirm data={confirmation} /> }}
+      session={{ ...actions, dialogs: <PromptSessionConfirm key={confirmation.sessionId} data={confirmation} /> }}
       cacheCue={<DesktopCacheGlanceButton sessionId={props.sessionId} />}
     />
   );

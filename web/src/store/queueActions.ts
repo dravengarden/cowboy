@@ -10,7 +10,7 @@ import { revealPendingArrival } from "../pendingPanelState";
 import { type Delivery } from "../protocol";
 import { setQueueEditHold } from "../queueEditingHold";
 import { type QueuedSendArgs, queuedSendTarget } from "../queueMutators.ts";
-import { SessionActionCancelled, sessionActionSnapshot } from "../sessionActionWait";
+import { SessionActionCancelled, type SessionActionOwner, sessionActionSnapshot } from "../sessionActionWait";
 import { ContextNavigationNotice, loadSessionContext, requireCurrentAgentContext, sendWithContext, stagedNextAgent } from "../sessionContext";
 import { bulkActivatableDrafts, postWrapUpQueued, wrapUpQueueAddOptions } from "../wrapUpDelivery";
 import { type QValue, type QueuedMessage, contentOf, newCmid, sameQueuedContent } from "./types";
@@ -370,12 +370,14 @@ export function clearQueue(sessionId: string): Promise<void> {
 // destructively remove its prior transcript. The daemon emits a fresh
 // Clear boundary after clearing memory + durable history. This is
 // the Clear composer action — NOT a slash command (no agent exposes `clear`).
-export function resetSession(sessionId: string): Promise<void> {
+export function resetSession(sessionId: string, owner?: SessionActionOwner): Promise<void> {
   const previousBoundary = latestClearBoundary(rt.state.timelines.get(sessionId));
   return rt.ops.sendWithAck(
     { type: "reset_session", session_id: sessionId },
     (snapshot) => latestClearBoundary(snapshot.timelines.get(sessionId)) > previousBoundary,
     "Clear conversation",
+    undefined,
+    owner,
   ).catch((error: unknown) => {
     if (!(error instanceof SessionActionCancelled)) notify(error instanceof Error ? error.message : "Could not clear the conversation.");
   });

@@ -20,7 +20,7 @@ import {
 import { useComposerSurfaces } from "../composerSurfaces";
 import { type ComposerSessionSlice, composerServerReading } from "../composerSessionSlice";
 import { haptic } from "../haptic";
-import { useConfirmEnter } from "../Kbd";
+import type { SessionActionOwner } from "../sessionActionWait";
 import type { AvailableCommand, Status } from "../protocol";
 import { type QueuedMessage, resetSession, submitPrompt } from "../store";
 import { useCompactionContext } from "../useCompactionContext";
@@ -101,11 +101,11 @@ export function useComposerContextActions({
     ...composerServerReading(sessionState),
     completionSeq: timelineState.completionSeq,
   });
-  function runSessionAction(a: SessionAction): Promise<void> {
+  function runSessionAction(a: SessionAction, owner?: SessionActionOwner): Promise<void> {
     haptic();
     if (a.kind === "reset") {
       // Clear: a cowboy session reset (fresh agent context), not a prompt.
-      return resetSession(sessionId).then(() => {
+      return resetSession(sessionId, owner).then(() => {
         notifyLineageChanged(sessionId);
       });
     } else if (a.command !== undefined) {
@@ -118,16 +118,13 @@ export function useComposerContextActions({
     }
     return Promise.resolve();
   }
-  async function confirmSessionAction(): Promise<void> {
+  async function confirmSessionAction(owner?: SessionActionOwner): Promise<void> {
     if (cmdConfirm === null) return;
     const action = cmdConfirm;
-    // A context reset is a hard end to the current input interaction. Close the
-    // Dialog before the request, then clear both the current focus owner and the
-    // focus MUI may restore while the closing transition commits. Without the
-    // post-close pass WebKit can resurrect a stale textarea first responder and
-    // combine it with a lagging visualViewport keyboard measurement, leaving a
-    // tall floating composer over a keyboard-free transcript.
-    surfaces.close("context");
+    // Clear ends the input interaction, but its confirmation stays mounted
+    // until this exact request settles. Preserve both focus release passes:
+    // WebKit can otherwise resurrect the old responder during modal close.
+    if (action.kind !== "reset") surfaces.close("context");
     if (touchInput && action.kind === "reset") {
       setMobileInputResetBlocked(true);
       surfaces.contextReset();
@@ -136,11 +133,15 @@ export function useComposerContextActions({
       releaseMobileComposerFocus();
       globalThis.requestAnimationFrame(() => releaseMobileComposerFocus());
     }
-    await runSessionAction(action);
+    try {
+      await runSessionAction(action, owner);
+    } finally {
+      if (action.kind === "reset") {
+        surfaces.close("context");
+        if (touchInput) globalThis.requestAnimationFrame(() => releaseMobileComposerFocus());
+      }
+    }
   }
-  useConfirmEnter(cmdConfirm !== null, () => {
-    void confirmSessionAction();
-  });
 
   return {
     provider,

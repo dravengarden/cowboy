@@ -125,29 +125,36 @@ function PendingDeleteDialog({
   setPendingDelete,
 }: {
   pendingDelete: SessionMeta;
-  setPendingDelete: (session: SessionMeta | null) => void;
+  setPendingDelete: React.Dispatch<React.SetStateAction<SessionMeta | null>>;
 }) {
   const descendantCount = useSessionTrashCount(pendingDelete.id);
   return (
     <DeleteSessionShell
       session={pendingDelete}
       descendantCount={descendantCount}
-      onClose={() => setPendingDelete(null)}
-      onStopAndTrash={() => {
+      onClose={() => setPendingDelete((current) => current === pendingDelete ? null : current)}
+      onStopAndTrash={async (owner) => {
         const target = pendingDelete;
-        movedToTrash(
+        await movedToTrash(
           target,
-          target.status === "busy" ? stopAndTrashSession(target.id) : trashItems({ sessions: [target.id] }),
+          target.status === "busy" ? stopAndTrashSession(target.id, owner) : trashItems({ sessions: [target.id] }, owner),
           {
             descendantCount,
-            onPinnedRefusal: () => setPendingDelete(sessionForPermanentDeleteFallback(target)),
+            onPinnedRefusal: () => setPendingDelete((current) => current === target ? sessionForPermanentDeleteFallback(target) : current),
           },
         );
-        setPendingDelete(null);
+        // A pinned refusal replaces the confirmation with a new decision.
+        // Do not close that successor, or an independently replaced target.
+        setPendingDelete((current) => current === target ? null : current);
       }}
-      onDeletePermanently={() => {
-        void deleteSession(pendingDelete.id);
-        setPendingDelete(null);
+      onDeletePermanently={async (owner) => {
+        try {
+          await deleteSession(pendingDelete.id, { owner });
+        } catch {
+          // deleteSession already reports failure (and ignores unsent cancellation).
+        } finally {
+          setPendingDelete((current) => current === pendingDelete ? null : current);
+        }
       }}
     />
   );
@@ -451,7 +458,7 @@ export function AppDialogsHost(props: AppDialogsHostProps): React.JSX.Element {
         }}
       />
       {pendingDelete && (
-        <PendingDeleteDialog pendingDelete={pendingDelete} setPendingDelete={setPendingDelete} />
+        <PendingDeleteDialog key={`${pendingDelete.id}:${pendingDelete.status}:${pendingDelete.worker_pinned ?? false}`} pendingDelete={pendingDelete} setPendingDelete={setPendingDelete} />
       )}
       {/* Folder sheets opened from inside the Sessions list mount here,
                 beside the session shells: outside the Mobile drawer layer and

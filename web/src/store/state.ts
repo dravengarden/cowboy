@@ -13,7 +13,7 @@ import { productSyncDatabase as syncDatabase } from "../productSyncDatabase";
 import { type Envelope, type SessionMeta } from "../protocol";
 import { createReconnectScheduler } from "../reconnectScheduler";
 import { createReplica } from "../replica";
-import { waitForSnapshot } from "../sessionActionWait";
+import { type SessionActionOwner, waitForSnapshot } from "../sessionActionWait";
 import { type AuthoritativeLinkMeta } from "../sessionDelta";
 import { EMPTY_SESSION_FOLDERS, type SessionFoldersValue } from "../sessionFolders";
 import { createSyncShutdown } from "../syncShutdown";
@@ -33,6 +33,7 @@ export interface StoreOps extends Record<string, any> {
     predicate: (snapshot: State) => boolean,
     label: string,
     prepare?: () => void,
+    owner?: SessionActionOwner,
   ) => Promise<void>;
 }
 

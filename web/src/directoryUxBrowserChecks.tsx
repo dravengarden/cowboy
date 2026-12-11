@@ -82,6 +82,25 @@ const click = async (element: HTMLElement | null | undefined) => {
   flushSync(() => element!.click());
   await tick();
 };
+// The decision now owns a portal for the entire acknowledged operation.
+// Check the actual mounted decision (not the last dialog or a fixed delay
+// after a click): a covered Directory workbench also has close controls.
+async function waitForSessionDecision(label: string): Promise<HTMLButtonElement> {
+  for (let n = 0; n < 80; n++) {
+    const control = document.querySelector<HTMLButtonElement>("[data-session-action-primary]");
+    if (control?.getClientRects().length && control.textContent?.trim().startsWith(label))
+      return control;
+    await tick();
+  }
+  throw new Error(`Session decision did not render: ${label}`);
+}
+async function waitForSessionDecisionClosed(): Promise<void> {
+  for (let n = 0; n < 80; n++) {
+    if (!document.querySelector("[data-session-action-primary]")) return;
+    await tick();
+  }
+  throw new Error("Session decision did not close after settlement");
+}
 const typeSearch = async (label: string, value: string) => {
   const input = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
   flushSync(() => {
@@ -259,14 +278,20 @@ export async function runDirectoryUxBrowserChecks(): Promise<void> {
         batch.calls.length === 0,
         "opening confirmation sends no destructive request",
       );
-      await click(button("Cancel"));
+      const initialDecision = await waitForSessionDecision("Move 2 to Trash");
+      const dialog = initialDecision.closest('[role="dialog"]');
+      const cancel = mobile
+        ? [...(dialog?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((item) => item.textContent?.trim() === "Cancel")
+        : dialog?.querySelector<HTMLElement>('[aria-label="Close dialog (Esc)"]');
+      await click(cancel);
+      await waitForSessionDecisionClosed();
       check(
         batch.calls.length === 0,
         "cancelling sends no destructive request",
       );
       await click(button("Move to Trash (2)"));
-      await click(button("Move 2 to Trash"));
-      await tick();
+      await click(await waitForSessionDecision("Move 2 to Trash"));
+      await waitForSessionDecisionClosed();
       check(
         batch.calls.length === 2 && batch.calls.includes("a") &&
           batch.calls.includes("b"),
@@ -282,7 +307,8 @@ export async function runDirectoryUxBrowserChecks(): Promise<void> {
       );
       batch.allowRetry();
       await click(button("Move to Trash (1)"));
-      await click(button("Move 1 to Trash"));
+      await click(await waitForSessionDecision("Move 1 to Trash"));
+      await waitForSessionDecisionClosed();
       check(
         batch.calls.join(",") === "b,a,b",
         "retry never resends a successful deletion",
@@ -295,10 +321,18 @@ export async function runDirectoryUxBrowserChecks(): Promise<void> {
     detached.pause();
     await click(button("Select all in directory (2)"));
     await click(button("Move to Trash (2)"));
-    await click(button("Move 2 to Trash"));
+    const primary = await waitForSessionDecision("Move 2 to Trash");
+    const confirmation = primary.closest('[role="dialog"]');
+    await click(primary);
+    const pending = await waitForSessionDecision("Moving to Trash…");
+    check(
+      pending.closest('[role="dialog"]') === confirmation && pending.disabled &&
+      pending.getAttribute("aria-busy") === "true",
+      "the batch keeps its original confirmation busy while it waits",
+    );
     detached.close();
     detached.resume();
-    await tick();
+    for (let n = 0; n < 80 && detached.backgroundFailures.length === 0; n++) await tick();
     check(
       detached.backgroundFailures.join(",") === "1",
       "closing a running batch still reports its failures globally",

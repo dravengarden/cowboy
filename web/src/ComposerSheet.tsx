@@ -8,7 +8,8 @@ import { Close, ExpandMore } from "@mui/icons-material";
 import { type SessionAction } from "./agentCommands";
 import { SessionReloadDialog } from "./SessionReloadDialog";
 import { ProviderUpdateDialog } from "./ProviderUpdateDialog";
-import { Kbd, useConfirmEnter } from "./Kbd";
+import { Kbd } from "./Kbd";
+import type { SessionActionOwner } from "./sessionActionWait";
 import { providerName } from "./providerPresentation";
 import { type TranscriptProjection } from "./explore/exploreStore";
 import { haptic } from "./haptic";
@@ -95,7 +96,7 @@ export function ComposerSheet({
   compacting: boolean;
   compactAction: SessionAction | null;
   clearAction: SessionAction | null;
-  onSessionAction: (action: SessionAction) => Promise<void>;
+  onSessionAction: (action: SessionAction, owner?: SessionActionOwner) => Promise<void>;
   projection?: TranscriptProjection | undefined;
   onProjectionChange?: ((projection: TranscriptProjection) => void) | undefined;
   onApplyPreset: (changes: readonly ConfigOptionChange[]) => Promise<void>;
@@ -176,15 +177,13 @@ export function ComposerSheet({
     setCmdConfirm(null);
     onClose();
   };
-  const confirmSessionAction = async (): Promise<void> => {
+  const confirmSessionAction = async (owner?: SessionActionOwner): Promise<void> => {
     if (cmdConfirm === null) return;
     const action = cmdConfirm;
-    setCmdConfirm(null);
-    await onSessionAction(action);
+    if (action.kind !== "reset") setCmdConfirm(null);
+    try { await onSessionAction(action, owner); }
+    finally { if (action.kind === "reset") setCmdConfirm((current) => current === action ? null : current); }
   };
-  useConfirmEnter(cmdConfirm !== null, () => {
-    void confirmSessionAction();
-  });
   return (
     <>
       <Sheet

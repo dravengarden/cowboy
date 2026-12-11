@@ -136,7 +136,7 @@ const StageReader = memo(function StageReader({
         lifecycle={lifecycle}
       />
       </DesktopDocRefHost>
-      {writable && !promptOwns && <PromptSessionConfirm data={confirmation} />}
+      {writable && !promptOwns && <PromptSessionConfirm key={confirmation.sessionId} data={confirmation} />}
       {writable && providerUpdateOpen && providerUpdate && (
         <ProviderUpdateDialog
           session={session}

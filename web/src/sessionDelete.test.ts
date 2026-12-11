@@ -17,7 +17,7 @@ test("session delete waits for the authoritative list and has a timeout", () => 
 });
 
 test("a deleting session row is busy, disabled, and shows delayed progress", () => {
-  assert(appSource.includes("void deleteSession(pendingDelete.id)"));
+  assert(appSource.includes("await deleteSession(pendingDelete.id, { owner })"));
   assertEquals(appSource.includes('type: "delete_session"'), false);
   assert(appSource.includes("data-session-deleting"));
   assert(appSource.includes("deletingSessionIds.has(s.id)"));

@@ -205,6 +205,16 @@ superseded request inherit a confirmation. One visible CloseAction carries
 Esc; do not duplicate the Cancel footer or a hint already on a button;
 a field-specific Esc remains a distinct claimed hint.
 
+A confirmed session action that waits for a fresh connection or service
+acknowledgement stays in its originating confirmation, with inline loading
+and the pending verb in the primary action. If no confirmation owns the
+wait, use the same compact decision surface, not a stock progress dialog.
+Name the unsent request and permit cancellation only before dispatch. After
+dispatch no close, backdrop gesture, or confirmation key may cancel or
+repeat it. Keep modal status, focus containment/restoration and live phase
+announcements; report the settled result through the established action
+feedback.
+
 Changes that break a warm Provider cache show the shared cache-impact
 confirmation, exact change/reason and observed cache/warm-age facts.
 Use signed option metadata and the current Service cache-impact policy;
@@ -223,6 +233,8 @@ Source: `web/src/desktop/cacheImpactPolicy.ts`,
 - Verified-by: `test:web/src/desktop/cacheImpactPolicy.test.ts::dynamic Service cache-impact policy supports provider, option, model glob, and breaking overrides`
 - Verified-by: `test:web/src/desktop/prompt/promptKeys.test.ts::ZQ discard confirmation needs an exact new two-stroke sequence`
 - Verified-by: `test:web/src/ui/workbench/Overlay.test.ts::Desktop Overlay always presents a modal status strip and deduplicates header Esc`
+- Verified-by: `test:web/src/sessionActionWait.test.ts::only the originating attached confirmation presents the wait; detach hands it to the fallback`
+- Verified-by: `test:web/src/sessionActionWait.test.ts::stale unsent cancellation cannot cancel a sent or subsequent request`
 
 ### req-e74smp: Work stage Agents grouping is presentation-only
 

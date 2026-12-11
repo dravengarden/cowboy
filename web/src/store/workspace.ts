@@ -1,3 +1,4 @@
+import type { SessionActionOwner } from "../sessionActionWait";
 import { productSessionSignal } from "../productSessionEnd";
 import { readUsage, startUsageRefresh } from "../usageApi";
 import { type MobileReviewState, mobileReviewMutators } from "../mobileReviewState";
@@ -124,6 +125,7 @@ function trashCommand(
   items: TrashSelection,
   settled: (snapshot: State) => boolean,
   label: string,
+  owner?: SessionActionOwner,
 ): Promise<void> {
   let errorBefore = rt.state.lastError?.seq ?? 0;
   const refused = (snapshot: State): boolean =>
@@ -137,6 +139,7 @@ function trashCommand(
     (snapshot) => settled(snapshot) || refused(snapshot),
     label,
     () => { errorBefore = rt.state.lastError?.seq ?? 0; },
+    owner,
   ).then(() => {
     if (!settled(rt.state) && refused(rt.state)) throw new Error(rt.state.lastError?.message ?? `${label} failed`);
   });
@@ -154,6 +157,7 @@ export async function trashFolderKeeping(
   keep: readonly string[],
   destination: string | null,
   keepFolders: readonly string[] = [],
+  owner?: SessionActionOwner,
 ): Promise<void> {
   for (const child of keepFolders) moveSessionFolder(child, destination);
   if (keep.length > 0) placeSessions(keep, destination);
@@ -165,22 +169,22 @@ export async function trashFolderKeeping(
       throw new Error("Could not move the items to keep. Nothing was moved to Trash.");
     }
   }
-  await trashItems({ folders: [folder] });
+  await trashItems({ folders: [folder] }, owner);
 }
 
 /** Stop a working session's turn, then move it to Trash once it is idle. */
-export async function stopAndTrashSession(sessionId: string): Promise<void> {
+export async function stopAndTrashSession(sessionId: string, owner?: SessionActionOwner): Promise<void> {
   if (!rt.ops.cancelTurn(sessionId)) throw new Error("Needs a connection to stop this session.");
   await waitForState((snapshot) => {
     const session = snapshot.sessions.find((candidate) => candidate.id === sessionId);
     return session === undefined || session.status !== "busy";
   }, "Stop session");
-  await trashItems({ sessions: [sessionId] });
+  await trashItems({ sessions: [sessionId] }, owner);
 }
 
 /** Move sessions and folders to Trash. Rejects with the Controller's reason
  *  (for example a working session) and leaves everything in place. */
-export function trashItems(items: TrashSelection): Promise<void> {
+export function trashItems(items: TrashSelection, owner?: SessionActionOwner): Promise<void> {
   return trashCommand(
     "trash_items",
     items,
@@ -188,6 +192,7 @@ export function trashItems(items: TrashSelection): Promise<void> {
       (items.sessions ?? []).every((id) => snapshot.trashedSessions.some((session) => session.id === id)) &&
       (items.folders ?? []).every((id) => folderTrashed(snapshot, id) === true),
     "Move to Trash",
+    owner,
   );
 }
 
