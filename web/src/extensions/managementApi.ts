@@ -1,4 +1,4 @@
-import { apiFetch, apiFetchJson } from "../api/httpClient";
+import { apiFetch, apiFetchJson, apiReadBody } from "../api/httpClient";
 async function request(path: string, init?: RequestInit): Promise<Response> {
   const response = await apiFetch(path, {
     cache: "no-store",
@@ -6,7 +6,7 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
     ...init,
   });
   if (!response.ok) {
-    await response.body?.cancel();
+    await apiReadBody(response, async () => { await response.body?.cancel(); }, false, "http");
     throw new Error(
       "The operation could not be completed. Refresh installation status before trying again.",
     );
@@ -27,5 +27,5 @@ export async function changeExtensionInstallation(
   init: RequestInit,
 ): Promise<void> {
   const response = await request(path, init);
-  await response.body?.cancel();
+  await apiReadBody(response, async () => { await response.body?.cancel(); }, true, "http");
 }

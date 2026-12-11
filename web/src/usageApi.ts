@@ -1,4 +1,4 @@
-import { apiFetch, apiFetchJson } from "./api/httpClient";
+import { apiFetch, apiFetchJson, apiFetchStatus, apiReadBody, apiAcceptStatus } from "./api/httpClient";
 import { expectHttpOk } from "./httpResponse.ts";
 import { controllerReadSignal, expectRecoveryHttpOk, readControllerJson } from "./networkRecovery";
 import { productSessionSignal } from "./productSessionEnd";
@@ -179,10 +179,8 @@ export function sleepUnlessAborted(ms: number, signal?: AbortSignal): Promise<vo
 /** The wait a readable paced refusal names, if this response is one. */
 async function pacedWait(response: Response): Promise<number | undefined> {
   if (response.status !== 429) return undefined;
-  const error = await response
-    .clone()
-    .json()
-    .then((body: { error?: { code?: unknown; retry_after_ms?: unknown } }) => body.error)
+  const error = await apiFetchJson<{ error?: { code?: unknown; retry_after_ms?: unknown } }>(response.clone())
+    .then((body) => body.error)
     .catch(() => undefined);
   const after = error?.retry_after_ms;
   if (error?.code !== "usage_reset_paced" || typeof after !== "number" || !Number.isFinite(after)) {
@@ -222,16 +220,15 @@ async function settleNearestReset(
     throw new ResetOutcomeUnknown(UNKNOWN_OUTCOME);
   }
   if (response.status === 409) {
-    const code = await response
-      .clone()
-      .json()
-      .then((body: { error?: { code?: unknown } }) => body.error?.code)
+    const code = await apiFetchJson<{ error?: { code?: unknown } }>(response.clone())
+      .then((body) => body.error?.code)
       .catch(() => undefined);
     // Only a readable `reset_failed` says nothing was sent.
     if (code !== "reset_failed") throw new ResetOutcomeUnknown(UNKNOWN_OUTCOME);
   }
   await expectHttpOk(response, "Could not use the nearest reset");
   if (target.kind === "account") await expectNamedResetSpent(response, expectedCreditId);
+  else apiAcceptStatus(response);
 }
 
 /** A named reset succeeded only if its body, read within a bound of time and
@@ -265,37 +262,37 @@ export async function readBoundedJson(
   limit: number,
   timeoutMs: number,
 ): Promise<unknown> {
-  const reader = response.body?.getReader();
-  if (!reader) return undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const expired = new Promise<"expired">((resolve) => {
-    timer = setTimeout(() => resolve("expired"), timeoutMs);
-  });
-  const chunks: Uint8Array[] = [];
-  let size = 0;
   try {
-    for (;;) {
-      const next = await Promise.race([reader.read(), expired]);
-      if (next === "expired") return undefined;
-      if (next.done) break;
-      size += next.value.byteLength;
-      if (size > limit) return undefined;
-      chunks.push(next.value);
-    }
-  } catch {
-    return undefined;
-  } finally {
-    clearTimeout(timer);
-    reader.cancel().catch(() => undefined);
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  try {
-    return JSON.parse(new TextDecoder().decode(bytes));
+    return await apiReadBody(response, async () => {
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error("Missing response body");
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const expired = new Promise<"expired">((resolve) => {
+        timer = setTimeout(() => resolve("expired"), timeoutMs);
+      });
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      try {
+        for (;;) {
+          const next = await Promise.race([reader.read(), expired]);
+          if (next === "expired") throw new DOMException("Request timed out", "TimeoutError");
+          if (next.done) break;
+          size += next.value.byteLength;
+          if (size > limit) throw new Error("Response body exceeds bound");
+          chunks.push(next.value);
+        }
+      } finally {
+        clearTimeout(timer);
+        reader.cancel().catch(() => undefined);
+      }
+      const bytes = new Uint8Array(size);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return JSON.parse(new TextDecoder().decode(bytes));
+    });
   } catch {
     return undefined;
   }
@@ -306,7 +303,7 @@ export async function scheduleNearestReset(
   fireAtMs: number,
   confirm: string,
 ): Promise<void> {
-  const response = await apiFetch(`${resetEndpoint(target)}/schedule`, {
+  const response = await apiFetchStatus(`${resetEndpoint(target)}/schedule`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ fire_at_ms: fireAtMs, confirm }),
@@ -317,7 +314,7 @@ export async function scheduleNearestReset(
 export async function cancelNearestResetSchedule(
   target: UsageResetTarget,
 ): Promise<void> {
-  const response = await apiFetch(`${resetEndpoint(target)}/schedule`, {
+  const response = await apiFetchStatus(`${resetEndpoint(target)}/schedule`, {
     method: "DELETE",
   });
   await expectHttpOk(response, "Could not cancel the scheduled reset");

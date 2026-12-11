@@ -1,4 +1,4 @@
-import { apiFetch, apiFetchJson } from "./api/httpClient";
+import { apiFetch, apiFetchJson, apiFetchStatus } from "./api/httpClient";
 import { expectHttpOk } from "./httpResponse";
 
 export type ExperimentLayer =
@@ -341,7 +341,7 @@ export async function approveExperimentProposal(
   proposalId: string,
   reason = "Approved via Matrix Control Center",
 ): Promise<void> {
-  const response = await apiFetch(
+  const response = await apiFetchStatus(
     `/api/experiments/proposals/${encodeURIComponent(proposalId)}/approve`,
     {
       method: "POST",
@@ -359,7 +359,7 @@ export async function rejectExperimentProposal(
   proposalId: string,
   reason = "Rejected via Matrix Control Center",
 ): Promise<void> {
-  const response = await apiFetch(
+  const response = await apiFetchStatus(
     `/api/experiments/proposals/${encodeURIComponent(proposalId)}/reject`,
     {
       method: "POST",
@@ -374,7 +374,7 @@ export async function pauseExperiment(
   experimentId: string,
   reason = "Paused via Matrix Control Center",
 ): Promise<void> {
-  const response = await apiFetch(
+  const response = await apiFetchStatus(
     `/api/experiments/${encodeURIComponent(experimentId)}/pause`,
     {
       method: "POST",
@@ -389,7 +389,7 @@ export async function fenceExperiment(
   experimentId: string,
   reason = "Emergency safety fence activated via Matrix Control Center",
 ): Promise<void> {
-  const response = await apiFetch(
+  const response = await apiFetchStatus(
     `/api/experiments/${encodeURIComponent(experimentId)}/fence`,
     {
       method: "POST",

@@ -1,4 +1,4 @@
-import { apiFetchJson, type ApiFetchOptions } from "./api/httpClient";
+import { apiFetchJson, type ApiFetchOptions, apiFetchText, apiAcceptStatus } from "./api/httpClient";
 import type { ProviderCatalogEntry } from "@cowboy/provider-ui";
 import {
   providerAuthenticationCompleted,
@@ -303,7 +303,7 @@ export function createProviderAuthenticationOwner(
           });
           if (!live()) return;
           if (response.status === 404 || response.status === 410) {
-            const detail = (await response.text()).trim();
+            const detail = (await apiFetchText(response)).trim();
             if (!live()) return; // response bodies are another async boundary
             stop();
             ports.closeBrowser();
@@ -429,6 +429,7 @@ export function createProviderAuthenticationOwner(
               response,
               "Could not cancel Provider sign-in",
             );
+            apiAcceptStatus(response);
           }
           if (!lease.active) return;
           ports.closeBrowser();
@@ -575,6 +576,7 @@ export function createProviderAuthenticationOwner(
             body: JSON.stringify({ code: input.trim() }),
           });
           await expectProviderResponse(response, fallback);
+          apiAcceptStatus(response);
           if (lease.value().flow.requestId === flow.requestId) {
             lease.update((value) => ({
               ...value,

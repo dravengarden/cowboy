@@ -2,6 +2,8 @@ import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { apiFetchJson, apiParseJson, createHttpClient } from "./httpClient";
 import type { UiTelemetryFields } from "../uiTelemetry";
+import { latestBundleRecoveryUrl } from "../moduleRecovery";
+import { hibernateSession } from "../sessionHibernate";
 
 test("records_typed_http_failures_by_kind", async () => {
   let response: Response | Error = new Response("bad", { status: 503 });
@@ -98,4 +100,29 @@ test("json_body_cancellation_does_not_report_completion_or_parse_warning", async
   assert.deepEqual(await apiFetchJson(successful), { ok: true });
   assert.equal(records.length, 1);
   assert.equal(records[0]?.completed, true);
+});
+
+test("product_body_and_status_only_consumers_record_one_terminal_outcome", async () => {
+  const records: { fields: UiTelemetryFields; completed: boolean }[] = [];
+  const replies = [
+    new Response('<script type="module" src="/assets/main-fixture.js"></script>'),
+    new Response("fixture", { headers: { "content-type": "text/javascript" } }),
+    new Response("accepted"),
+    new Response(new ReadableStream({
+      start(controller) { controller.error(new TypeError("body unavailable")); },
+    })),
+  ];
+  const request = createHttpClient({
+    request: async () => replies.shift()!,
+    online: () => true,
+    report: (fields, _expected, completed) => records.push({ fields, completed }),
+  });
+  const origin = "https://fixture.invalid";
+  assert.ok(await latestBundleRecoveryUrl(origin, origin, request));
+  await hibernateSession("fixture", request);
+  assert.deepEqual(records.map((record) => record.completed), [true, true, true]);
+  assert.equal(await latestBundleRecoveryUrl(origin, origin, request), undefined);
+  assert.equal(records.length, 4);
+  assert.equal(records[3]?.completed, false);
+  assert.equal(records[3]?.fields.kind, "http");
 });

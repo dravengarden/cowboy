@@ -1,4 +1,4 @@
-import { apiFetch, apiFetchJson } from "./api/httpClient";
+import { apiFetch, apiFetchJson, apiFetchText } from "./api/httpClient";
 import {
   compareProviderVersions,
   type MachineProviderInventory,
@@ -45,7 +45,7 @@ export async function loadProviderCatalog(
     .then(async (response) => {
       if (!response.ok) {
         throw new Error(
-          (await response.text()).trim() || "Could not load Providers",
+          (await apiFetchText(response)).trim() || "Could not load Providers",
         );
       }
       const payload = await apiFetchJson(response) as {

@@ -1,4 +1,4 @@
-import { apiFetch, apiFetchJson } from "../api/httpClient";
+import { apiFetch, apiFetchJson, apiFetchText } from "../api/httpClient";
 export type WorkspaceWorkItem = {
   id: string;
   title: string;
@@ -60,7 +60,7 @@ export async function postCreateSession({
     }),
   });
   if (!response.ok) {
-    const detail = (await response.text()).trim();
+    const detail = (await apiFetchText(response)).trim();
     throw new Error(detail || `Session creation failed (${response.status})`);
   }
   const data = (await apiFetchJson(response)) as Partial<CreateSessionResponse>;

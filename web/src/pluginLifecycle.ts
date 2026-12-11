@@ -1,4 +1,4 @@
-import { apiFetch } from "./api/httpClient";
+import { apiFetch, apiReadBody } from "./api/httpClient";
 /** Core durable diagnostics, not current installation truth or effect authority. */
 import {
   decodeInstallEvidence,
@@ -295,35 +295,37 @@ export async function loadLifecycleHistory(
         : AbortSignal.timeout(8000),
     },
   );
-  const reader = response.body?.getReader();
-  if (!reader) invalid();
-  try {
-    if (
-      !response.ok ||
-      !response.headers.get("content-type")?.includes("application/json")
-    ) invalid();
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > 128 * 1024) invalid();
-      chunks.push(value);
+  return apiReadBody(response, async () => {
+    const reader = response.body?.getReader();
+    if (!reader) invalid();
+    try {
+      if (
+        !response.ok ||
+        !response.headers.get("content-type")?.includes("application/json")
+      ) invalid();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > 128 * 1024) invalid();
+        chunks.push(value);
+      }
+      const bytes = new Uint8Array(size);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return decodeLifecycleHistory(
+        JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
+        machine,
+        plugin,
+      );
+    } finally {
+      await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
     }
-    const bytes = new Uint8Array(size);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return decodeLifecycleHistory(
-      JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
-      machine,
-      plugin,
-    );
-  } finally {
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
-  }
+  });
 }

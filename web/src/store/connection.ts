@@ -1,5 +1,5 @@
 import { recordActionFailure, recordActionCompleted, clientCause, type ClientAction } from "../clientFailure";
-import { apiFetch } from "../api/httpClient";
+import { apiFetch, apiReadBody } from "../api/httpClient";
 import { sealUiTelemetry } from "../uiTelemetry";
 import { noteStallMessage } from "../stallContext";
 import { resetCallApprovals } from "../callApproval";
@@ -279,7 +279,7 @@ async function probeProductAuth(): Promise<MeHandshake> {
       signal: AbortSignal.timeout(4_000), cache: "no-store", credentials: "same-origin", headers: { accept: "application/json" },
     });
     if (response.status === 200) globalThis.dispatchEvent(new Event(PRODUCT_AUTH_LOST_EVENT));
-    await response.body?.cancel();
+    await apiReadBody(response, async () => { await response.body?.cancel(); }, true, "http");
     return classifyMeHandshake(response.status);
   } catch { return classifyMeHandshake("network"); }
 }

@@ -154,10 +154,14 @@ impl Ledger {
         };
         ledger.recover_pending()?;
         let (_, previous) = ledger.clock()?;
-        ensure!(now >= previous, "UI writer clock moved backwards");
         // No claim of continuous observation across an unobserved lifetime.
         if previous < now {
             ledger.loss(previous, now - 1, "ui_writer_gap", 1)?;
+        } else if now < previous {
+            // Preserve the durable arrival fence. A clock step at startup
+            // must not permanently disable the writer or prove a window
+            // whose arrival times cannot yet be ordered.
+            ledger.loss(now, previous, "ui_writer_clock_backwards", 1)?;
         }
         ledger.advance(now)?;
         ledger.prune(now)?;
@@ -170,6 +174,10 @@ impl Ledger {
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?)
+    }
+
+    pub(super) fn watermark(&self) -> Result<i64> {
+        self.clock().map(|(_, watermark)| watermark)
     }
 
     pub(super) fn prune(&mut self, now: i64) -> Result<()> {
@@ -482,6 +490,43 @@ mod tests {
         assert!(
             ledger
                 .issues(start + DAY_MS, start + 2 * DAY_MS)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn ui_writer_backward_restart_keeps_watermark_and_date_scoped_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = 100 * DAY_MS;
+        let ledger = Ledger::open(dir.path(), start).unwrap();
+        ledger.advance(start + DAY_MS + 100).unwrap();
+        drop(ledger);
+        let ledger = Ledger::open(dir.path(), start + DAY_MS - 100).unwrap();
+        assert_eq!(ledger.clock().unwrap(), (start, start + DAY_MS + 100));
+        for day in [start, start + DAY_MS] {
+            assert!(
+                ledger
+                    .issues(day, day + DAY_MS)
+                    .unwrap()
+                    .contains(&"ui_writer_clock_backwards".into())
+            );
+        }
+        // After time catches up, subsequent days can settle normally;
+        // the affected dates remain incomplete across another restart.
+        ledger.advance(start + 2 * DAY_MS).unwrap();
+        drop(ledger);
+        let ledger = Ledger::open(dir.path(), start + 2 * DAY_MS).unwrap();
+        assert!(
+            ledger
+                .issues(start, start + DAY_MS)
+                .unwrap()
+                .contains(&"ui_writer_clock_backwards".into())
+        );
+        ledger.advance(start + 3 * DAY_MS).unwrap();
+        assert!(
+            ledger
+                .issues(start + 2 * DAY_MS, start + 3 * DAY_MS)
                 .unwrap()
                 .is_empty()
         );

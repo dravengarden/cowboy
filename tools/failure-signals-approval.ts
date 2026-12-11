@@ -1,7 +1,7 @@
 // The approval trailer is a pointer to committed Vasco evidence, not an
 // assertion that any syntactically valid change id is sufficient. Validate
 // the package checkpoint in the rule edit's ancestry; closed changes require
-// a Living Spec sync for a subsequent approved repair.
+// a Living Spec sync for a subsequent repair in the same integration.
 import { createHash } from "node:crypto";
 type Git = (args: string[]) => Promise<string>;
 type ReadAt = (revision: string, path: string) => Promise<string>;
@@ -94,6 +94,7 @@ async function approvedPackage(
 async function approvedRuleEdit(
   git: Git,
   readAt: ReadAt,
+  base: string,
   commit: string,
   parent: string,
 ): Promise<boolean> {
@@ -102,15 +103,15 @@ async function approvedRuleEdit(
     if (!match) continue;
     const [, id, digest] = match;
     if (await approvedPackage(git, readAt, parent, id!, digest)) return true;
-    // A closed approved change is recoverable only through a structured
-    // closure trailer on an ancestor. Follow-up repairs cite the integrated
-    // requirement; unrelated historical approvals do not authorize a rule edit.
+    // A closed approval can cover repairs within the same integration. It
+    // cannot authorize another change once its closure is part of the base.
+    // Require a structured closure introduced in this exact comparison.
     if (
       !(await trailers(git, commit, "Vasco-Sync")).some((value) => relevantRequirements.test(value))
     )
       continue;
     const closures = lines(
-      await git(["log", "--format=%H", `--grep=^Vasco-Closed: ${id}$`, parent]),
+      await git(["log", "--format=%H", `--grep=^Vasco-Closed: ${id}$`, `${base}..${parent}`]),
     );
     for (const closing of closures) {
       if (!(await trailers(git, closing, "Vasco-Closed")).includes(id!)) continue;
@@ -169,7 +170,7 @@ export async function missingRuleApprovals(
     }
     // A normal merge carries a rule from a parent; only a new merge result
     // that differs from every parent introduces an additional rule edit.
-    if (introduced && !(await approvedRuleEdit(git, readAt, commit, parents[0]!)))
+    if (introduced && !(await approvedRuleEdit(git, readAt, base, commit, parents[0]!)))
       missing.push(commit);
   }
   for (const path of paths) {

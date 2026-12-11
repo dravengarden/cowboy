@@ -1,3 +1,4 @@
+import { apiReadBody } from "./api/httpClient";
 import type { ImageLightboxProps } from "@cowboy/app-shell";
 import { useEffect, useState } from "react";
 import { fetchProtectedImageRaw } from "./api/sessionApi";
@@ -27,7 +28,7 @@ export function useProtectedImageLightbox(
     void fetchProtectedImageRaw(source, abort.signal)
       .then(async (response) => {
         if (!response.ok) throw new Error("Image access failed");
-        const blob = await response.blob();
+        const blob = await apiReadBody(response, () => response.blob(), true, "http");
         if (abort.signal.aborted) return;
         const prepared = await imageDisplayUrl(blob);
         if (abort.signal.aborted) {

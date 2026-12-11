@@ -112,6 +112,9 @@ impl UiLogWriter {
         let now = chrono::Utc::now().timestamp_millis();
         let ledger =
             dedup::Ledger::open(&dir, now).inspect_err(|error| report_write("ui_start", error))?;
+        let arrival = ledger
+            .watermark()
+            .inspect_err(|error| report_write("ui_start", error))?;
         let (tx, rx) = mpsc::channel(MAX_PENDING_BATCHES);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let health = Arc::new(UiLogHealth {
@@ -134,7 +137,7 @@ impl UiLogWriter {
             shutdown: Arc::new(shutdown_tx),
             done: Arc::new(tokio::sync::Mutex::new(Some(handle))),
             seq: Arc::new(AtomicU64::new(1)),
-            arrival: Arc::new(parking_lot::Mutex::new(now)),
+            arrival: Arc::new(parking_lot::Mutex::new(arrival)),
         })
     }
 
@@ -164,7 +167,9 @@ impl UiLogWriter {
             return Err("UI batch principal changed");
         }
         let identity = dedup::identity(principal, &batch)?;
-        let receiver = match self.enqueue(principal, batch, identity)? {
+        let receiver = match self.enqueue(principal, batch, identity, || {
+            chrono::Utc::now().timestamp_millis()
+        })? {
             Some(receiver) => receiver,
             None => {
                 // Retryable admission refusal, not evidence of server-side loss.
@@ -180,12 +185,13 @@ impl UiLogWriter {
         principal: &str,
         batch: UiLogBatch,
         identity: Option<dedup::Identity>,
+        clock: impl FnOnce() -> i64,
     ) -> std::result::Result<Option<oneshot::Receiver<Receipt>>, &'static str> {
         let Some(tx) = self.tx.as_ref() else {
             return Ok(None);
         };
         let mut arrival = self.arrival.lock();
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = clock();
         if now < *arrival {
             return Ok(None);
         }
@@ -560,6 +566,44 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn ui_writer_backward_restart_defers_admission_and_settlement() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let previous = now + 60_000;
+        let ledger = dedup::Ledger::open(dir.path(), now - 1000).unwrap();
+        ledger.advance(previous).unwrap();
+        drop(ledger);
+
+        let writer = UiLogWriter::start(dir.path().into(), UiLogPolicy::default()).unwrap();
+        assert_eq!(*writer.arrival.lock(), previous);
+        let raw = serde_json::json!({
+            "batch_id":"backward-clock-fixture",
+            "events":[{"code":"network.http_failed"}]
+        });
+        let batch = serde_json::from_value::<UiLogBatch>(raw.clone()).unwrap();
+        assert_eq!(
+            writer.submit("owner", batch).await.unwrap(),
+            UiLogAdmission::Dropped
+        );
+        assert!(
+            writer
+                .read_settled_day(now - 1000, now)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        // Deterministically exercise the same queue admission after catch-up.
+        let batch = serde_json::from_value::<UiLogBatch>(raw).unwrap();
+        let identity = dedup::identity("owner", &batch).unwrap();
+        let receipt = writer
+            .enqueue("owner", batch, identity, || previous + 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.await.unwrap().unwrap(), UiLogAdmission::Accepted(1));
+        writer.drain().await;
+    }
+
+    #[tokio::test]
     async fn ui_settlement_barrier_follows_queued_batches_and_refusal_is_not_loss() {
         let dir = tempfile::tempdir().unwrap();
         let writer = UiLogWriter::start(dir.path().into(), UiLogPolicy::default()).unwrap();
@@ -577,7 +621,12 @@ mod tests {
         let from = chrono::Utc::now().timestamp_millis() - 1000;
         let batch = batch();
         let identity = dedup::identity("owner", &batch).unwrap();
-        let receipt = writer.enqueue("owner", batch, identity).unwrap().unwrap();
+        let receipt = writer
+            .enqueue("owner", batch, identity, || {
+                chrono::Utc::now().timestamp_millis()
+            })
+            .unwrap()
+            .unwrap();
         // Ensure the exclusive upper bound follows admission, then queue
         // the read before consuming the request's durable receipt.
         std::thread::sleep(Duration::from_millis(2));

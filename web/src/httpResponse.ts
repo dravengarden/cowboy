@@ -1,3 +1,4 @@
+import { apiFetchText } from "./api/httpClient";
 function responseDetail(body: string): string | undefined {
   const text = body.trim();
   // A proxy's HTML error page is not a useful notification message.
@@ -32,7 +33,7 @@ export async function expectHttpOk(
   if (response.ok) return;
   let detail: string | undefined;
   try {
-    detail = responseDetail(await response.text());
+    detail = responseDetail(await apiFetchText(response));
   } catch (cause) {
     if (cause instanceof Error && cause.name === "AbortError") throw cause;
     // Keep the HTTP failure when the error body itself could not be read.

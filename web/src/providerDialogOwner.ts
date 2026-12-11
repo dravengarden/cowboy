@@ -1,3 +1,4 @@
+import { apiFetchText } from "./api/httpClient";
 import { createOwnedResourceScope } from "@cowboy/state-store/scope";
 
 export interface ProviderDialogSnapshot<T, A extends string> {
@@ -134,7 +135,7 @@ export async function expectProviderResponse(
   fallback: string,
 ): Promise<void> {
   if (response.ok) return;
-  const body = (await response.text()).trim();
+  const body = (await apiFetchText(response)).trim();
   let parsed: { detail?: unknown; error?: unknown } | undefined;
   try {
     parsed = JSON.parse(body) as typeof parsed;
