@@ -73,7 +73,8 @@ test("scrollback skeleton fades without animating layout height", () => {
 
 test("recycled spacer intersection defers expansion under native scroll ownership", () => {
   const text = source("./transcript/useTranscriptPresentation.ts");
-  assert.match(text, /if \(!entry\?\.isIntersecting \|\| nativeScrollActiveRef\.current\) return;\s*if \(expanding\) \{\s*setExpandingRows\(null\)/);
+  assert.match(text, /if \(!entry\?\.isIntersecting \|\| nativeScrollActiveRef\.current\) return;\s*if \(expanding\) \{\s*startTransition\(\(\) => setExpandingRows\(null, true\)\)/);
+  assert.match(text, /const next = expandingRows \+ DETACH_ROWS_PER_FRAME;[\s\S]*?startTransition\(\(\) => setExpandingRows\(next >= items\.length \? null : next, true\)\)/);
   assert.match(text, /\[windowLive, expanding, mountedRows, drawerCatchupStep\]/);
 });
 

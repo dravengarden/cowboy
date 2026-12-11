@@ -45,6 +45,8 @@ Source: `web/src/transcriptLiveWindow.ts`.
 - Verified-by: `test:web/src/transcriptLiveWindow.test.ts::live window grows with a tall viewport of compact rows`
 - Verified-by: `test:web/src/transcriptLiveWindow.test.ts::unmounted or insufficiently measured rows cannot justify recycling`
 - Verified-by: `test:web/src/transcriptLiveWindow.test.ts::typical recycled height is the median of measured rows`
+- Verified-by: `manual:Run just cdp-browser-conformance <loopback endpoint> transcript-expansion-handoff; a queued automatic row batch cannot commit after native scroll ownership, while fresh idle and explicit expansion remain available.`
+- Verified-by: `test:web/src/transcript/transcriptDetachedExpansion.test.ts::native scroll ownership publishes only actual transitions`
 
 ### req-wb8c05: Restoration must not mask useful content or local sends
 
