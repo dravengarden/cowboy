@@ -331,3 +331,9 @@ schema = 1
 # upstream translation calls while still serving cached blocks.
 # integer from 0 to 50000000; applies live.
 # daily_token_budget = 500000
+# Machines tried first, in order, for automatic Codex document translation on
+# the owner's named account; other qualifying Machines follow by Machine ID. A
+# batch moves to the next Machine at most once (offline, busy or replica
+# pending). An owner's pinned Machine ignores this list.
+# array of at most 16 distinct lowercase slug identifiers; applies live.
+# machine_order = ["ovh"]
