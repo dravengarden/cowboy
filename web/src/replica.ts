@@ -5,6 +5,7 @@
 // and nothing in it is ever sent.
 import { lastContextClearSeq } from "./canonicalTimeline.ts";
 import { projectConfigOptions } from "./configOptionProjection";
+import type { NativeDeliveryReceipt } from "./nativeDeliveryState";
 import type {
   ConfigOption,
   Envelope,
@@ -38,6 +39,7 @@ export interface ReplicaTail {
 export interface ReplicaDelivery {
   /** Mutation ids the user left unsent after a timeout. Never auto-resent. */
   readonly held: readonly string[];
+  readonly nativeReceipts?: Readonly<Record<string, NativeDeliveryReceipt>>;
 }
 
 export interface ReplicaDatabase {
@@ -128,7 +130,16 @@ export function decodeReplicaDelivery(value: unknown): ReplicaDelivery | null {
   if (!value.held.every((id) => typeof id === "string" && id.length > 0 && id.length <= 256)) {
     return null;
   }
-  return { held: value.held as string[] };
+  const held = value.held as string[];
+  // Legacy records lack receipt facts. A malformed optional fact must
+  // neither lose the held message nor authorize another native request.
+  const receipts = isRecord(value.nativeReceipts)
+    ? Object.fromEntries(held.flatMap((id) => {
+      const outcome = (value.nativeReceipts as Record<string, unknown>)[id];
+      return outcome === "not_delivered" || outcome === "unknown" ? [[id, outcome]] : [];
+    })) as Record<string, NativeDeliveryReceipt>
+    : {};
+  return { held, ...(Object.keys(receipts).length ? { nativeReceipts: receipts } : {}) };
 }
 
 interface ReplicaWriter<T> {

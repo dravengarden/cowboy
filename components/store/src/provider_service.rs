@@ -46,6 +46,7 @@ static ATOMIC_WRITE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 mod antigravity_refresh;
 mod deliveries;
+mod vault_encoding;
 pub use deliveries::{Delivery, ObservedDelivery, Recipient};
 pub mod grants;
 mod legacy_moves;
@@ -1173,10 +1174,11 @@ impl ProviderAuthService {
             stored.recipient_key == self.recipient_key,
             "Provider vault recipient mismatch"
         );
-        let nonce = decode_fixed::<24>(&stored.nonce, "vault nonce")?;
-        let ciphertext = base64::engine::general_purpose::STANDARD
-            .decode(&stored.ciphertext)
-            .context("decoding Provider auth vault ciphertext")?;
+        let nonce = vault_encoding::nonce(&stored.nonce)?;
+        let ciphertext = vault_encoding::ciphertext(
+            &stored.ciphertext,
+            "decoding Provider auth vault ciphertext",
+        )?;
         ensure!(
             ciphertext.len() <= MAX_BUNDLE_BYTES + 64,
             "vault entry is too large"
@@ -1291,10 +1293,8 @@ fn validate_stored(stored: &StoredProviderAuthentication) -> Result<()> {
         );
     }
     ensure!(stored.updated_at_ms > 0, "invalid Provider auth timestamp");
-    decode_fixed::<24>(&stored.nonce, "vault nonce")?;
-    let ciphertext = base64::engine::general_purpose::STANDARD
-        .decode(&stored.ciphertext)
-        .context("decoding vault ciphertext")?;
+    vault_encoding::nonce(&stored.nonce)?;
+    let ciphertext = vault_encoding::ciphertext(&stored.ciphertext, "decoding vault ciphertext")?;
     ensure!(
         (16..=MAX_BUNDLE_BYTES + 64).contains(&ciphertext.len()),
         "vault entry has invalid size"
@@ -1526,6 +1526,7 @@ fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     mod grant_commits;
+    mod signal_decode;
     use super::*;
 
     #[test]

@@ -2,6 +2,7 @@ import type { SyncHandle } from "./types";
 import type { Inbound } from "../protocol";
 import { ForegroundProbe } from "../connectionRecovery.ts";
 import { createCurrentTurnRegistry } from "../currentTurnDelivery";
+import type { NativeDeliveryReceipt } from "../nativeDeliveryState";
 import type { HydrationStamp } from "../hydrationScheduler";
 import { createLivenessWatch } from "../livenessWatch";
 import { type DeliveryStatus } from "../localFirstDelivery.ts";
@@ -525,7 +526,7 @@ export const recoveringFailedSends = new Set<string>();
 
 // Transcript sends parked in drafts after their deadline, by original cmid, so
 // a late echo can retire the duplicate draft. Tab-local: a reload forgets it.
-export const parkedSends = new Map<string, { draftCmid: string; text: string; attachments: number }>();
+export const parkedSends = new Map<string, { sessionId: string; draftCmid: string; text: string; attachments: number; blocks: readonly unknown[] }>();
 
 /** A parked send that the agent echoes after all did arrive; drop its draft
  * unless the user already changed it. Tab-local parking state is preferred;
@@ -594,7 +595,9 @@ export function clearOptTimers(cmid: string): void {
 // one attachment is valid even with empty text; otherwise empty text is ignored.
 export const currentTurns = createCurrentTurnRegistry();
 
-export const currentTurnRequests = new Set<string>();
+export const currentTurnRequests = new Map<string, Promise<void>>();
+
+export const qNativeReceipts = new Map<string, NativeDeliveryReceipt>();
 
 export const currentTurnChains = new Map<string, Promise<void>>();
 

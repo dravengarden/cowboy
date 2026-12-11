@@ -2366,6 +2366,11 @@ the same fields at `POST /api/sessions/{id}/prompt`; current-turn delivery
 requires an operation ID. Its receipt is available at
 `GET /api/sessions/{id}/delivery/{operation}` or MCP `queue.delivery_receipt`.
 Reusing a current-turn operation with different content is rejected.
+If the turn ends between target capture and handoff, a correlated rejection
+of the first attempt is `not_delivered`. A later refusal after reconnect or
+retransmission cannot settle an earlier uncertain handoff. Capability flags
+in delivery options describe the worker even while idle; only a live turn
+offers a target.
 
 Web's busy Send opens a scoped delivery picker; idle, unpaused, empty Queue
 sends directly. Queue and Session Settings share `queue.policy_set` with a
@@ -2402,6 +2407,12 @@ reconnect and Check receipt only observe the original identity, never POST into
 a later turn. Current-turn sends serialize per session; Next turn retains the
 server queue's ordering. Interrupt confirmation uses fresh Mod+Enter or an
 explicit pointer action, excluding bare/repeated Enter and IME composition.
+An addressed refusal keeps the composer message available for the explicit
+Return to drafts choice, from which the owner can choose Next turn. An unknown
+receipt never authorizes a new send: the owner may inspect history or explicitly
+preserve the unsent content in Drafts. For a steer of an existing Queue/Draft
+row, the Controller owns source reservation and consumption; the browser's
+receipt copy cannot create a second sendable source.
 
 This extension owns cross-session authorization, queue intent, worker/turn
 fencing and durable receipts. Native runtimes continue to own turn execution.

@@ -3,7 +3,7 @@ import type { BoundSpool } from "./uiSignalSpool";
 import { SIGNAL_SPOOL_EPOCH_KEY, type SignalPageFence } from "./uiSignalFence";
 import { productSyncPrincipal } from "./productSyncIdentity";
 import { productSessionSignal, ProductSessionEndEvent } from "./productSessionEnd";
-import { PRODUCT_AUTH_SESSION_EVENT, PRODUCT_AUTH_VERIFIED_EVENT } from "./productAuthEvents";
+import { PRODUCT_AUTH_VERIFIED_EVENT } from "./productAuthEvents";
 import { discardSignal } from "./discardSignal";
 
 interface SignalDatasetPort {
@@ -119,26 +119,29 @@ export function installSignalLifecycle(client: UiTelemetryClient, fence: SignalP
     else cleanup.catch((error) => discardSignal("shutdown", error));
   });
   globalThis.addEventListener("online", () => client.reconnect());
-  // A cookie-change notification is not an authenticated identity. Only a
-  // fresh server-backed session/status observation can release a paused batch.
+  // Neither a cookie-change hint nor an ordinary authenticated status/WS
+  // heartbeat proves renewal. Only successful explicit verification releases
+  // a paused batch, and it must name the same principal.
   const authenticated = (event: Event) => {
     client.restorePagehideLoss();
     client.resumeAuthenticated(verifiedPrincipal(event));
   };
-  globalThis.addEventListener(PRODUCT_AUTH_SESSION_EVENT, authenticated);
   globalThis.addEventListener(PRODUCT_AUTH_VERIFIED_EVENT, authenticated);
   globalThis.addEventListener("pagehide", (event) => {
     const leaving = !(event as PageTransitionEvent).persisted;
-    if (leaving && globalThis.navigator?.onLine === false) client.accountPagehide();
+    if (leaving) client.accountPagehide();
     client
       .flush(true)
       .then(() => {
-        if (leaving && globalThis.navigator?.onLine === false) client.accountPagehide();
+        if (leaving) client.accountPagehide();
       })
-      .catch(() => client.accountPagehide());
+      .catch((error) => {
+        if (leaving) client.accountPagehide();
+        discardSignal("already_reported", error);
+      });
   });
   globalThis.document?.addEventListener("visibilitychange", () => {
     if (globalThis.document.visibilityState === "hidden")
-      client.flush(true).catch(() => client.accountPagehide());
+      client.flush(true).catch((error) => discardSignal("already_reported", error));
   });
 }

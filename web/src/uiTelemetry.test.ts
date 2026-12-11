@@ -104,6 +104,9 @@ test("UiTelemetryClient attaches breadcrumbs to anomalies and drops sensitive ke
   assertEquals(events.length, 2);
   assertEquals(events[0]!.code, "richtext.mdlive.rebuild");
   assertEquals(events[0]!.fields.breadcrumb, true);
+  // Context-only copies are not independent failure observations, even when
+  // the copied code's field schema has no legacy breadcrumb field.
+  assertEquals("context_only" in events[0]!, true);
   assertEquals(events[0]!.fields.duration_ms, 1.2);
   assertEquals(events[0]!.fields.prompt, undefined);
   assertEquals(events[0]!.fields.document_text, undefined);
@@ -464,4 +467,74 @@ test("ordinary traffic cannot consume the reserved failure ring", async () => {
       .flatMap((batch) => batch.events)
       .some((event) => event.code === SignalCodes.NetworkHttpFailed),
   );
+});
+
+test("low_priority_retry_is_evicted_whole_before_new_failures", async () => {
+  const disk = fakeSpool();
+  const bodies: UiTelemetryBatchPayload[] = [];
+  let now = 10_000;
+  let status = 503;
+  const client = new UiTelemetryClient({
+    now: () => now,
+    rateBudgetPerDomain: 100,
+    spoolLimits: { count: 3 },
+    openSpool: async () => disk.bound,
+    send: (_url, body) => {
+      bodies.push(JSON.parse(body));
+      return status;
+    },
+  });
+  for (let i = 0; i < 3; i++)
+    client.record("network", "info", SignalCodes.NetworkHttpCompleted, "traffic");
+  await client.flush();
+  const retry = disk.state()!.batch!;
+  assertEquals(retry.count, 3);
+  now += 100;
+  client.record("network", "warn", SignalCodes.NetworkHttpFailed, "new failure");
+  client.record("network", "warn", SignalCodes.NetworkAnomalyWsError, "new failure");
+  status = 204;
+  await client.flush();
+  assertEquals(disk.state()?.batch, null);
+  assertEquals(bodies.length, 2);
+  assert(bodies[1]!.batch_id !== retry.id);
+  assertEquals(bodies[1]!.events.filter((event) => event.level === "warning").length, 3);
+  assertEquals(
+    bodies[1]!.events.find((event) => event.code === SignalCodes.SignalsClientDropped)?.fields
+      .count,
+    3,
+  );
+});
+
+test("pagehide_retracts_provisional_memory_loss_after_successful_persistence", async () => {
+  const disk = fakeSpool();
+  const original = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  const markers = new Map<string, string>();
+  Object.defineProperty(globalThis, "sessionStorage", {
+    configurable: true,
+    value: {
+      setItem: (key: string, value: string) => markers.set(key, value),
+      getItem: (key: string) => markers.get(key) ?? null,
+      removeItem: (key: string) => markers.delete(key),
+    },
+  });
+  try {
+    const client = new UiTelemetryClient({
+      principal: () => "pagehide-owner",
+      online: () => false,
+      openSpool: async () => disk.bound,
+    });
+    client.record("network", "warn", SignalCodes.NetworkHttpFailed, "failure");
+    client.accountPagehide();
+    assertEquals(markers.has("cowboy:signal-loss:pagehide-owner"), true);
+    await client.flush(true);
+    client.accountPagehide();
+    assertEquals(markers.has("cowboy:signal-loss:pagehide-owner"), false);
+    assertEquals(
+      disk.state()?.items.map((item) => item.event.code),
+      [SignalCodes.NetworkHttpFailed],
+    );
+  } finally {
+    if (original) Object.defineProperty(globalThis, "sessionStorage", original);
+    else Reflect.deleteProperty(globalThis, "sessionStorage");
+  }
 });

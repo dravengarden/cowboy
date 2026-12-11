@@ -102,6 +102,18 @@ impl Day {
                 .all(|source| self.source_complete(source))
             && self.coverage.iter().all(|coverage| coverage.complete)
     }
+    pub fn comparable_to(&self, other: &Self) -> bool {
+        self.complete()
+            && other.complete()
+            && self
+                .expected_sources
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                == other
+                    .expected_sources
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -162,6 +174,24 @@ pub(super) struct Triage {
     pub reopened: bool,
     pub last_count: u64,
     pub last_seen_day: i64,
+    #[serde(default)]
+    pub acknowledgement: Option<AcknowledgementEvidence>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct AcknowledgementEvidence {
+    pub sources: Vec<String>,
+    pub count: u64,
+}
+impl AcknowledgementEvidence {
+    pub fn from_day(day: &Day, count: u64) -> Option<Self> {
+        if !day.complete() {
+            return None;
+        }
+        let mut sources = day.expected_sources.clone();
+        sources.sort();
+        sources.dedup();
+        Some(Self { sources, count })
+    }
 }
 impl Triage {
     pub fn new(row: &Row, day: i64) -> Self {
@@ -175,6 +205,7 @@ impl Triage {
             reopened: false,
             last_count: 0,
             last_seen_day: day,
+            acknowledgement: None,
         }
     }
     pub fn visible(&self, owner: Option<&str>) -> bool {

@@ -12,13 +12,10 @@ import {
   currentTurnPrompt,
   notify,
   type QueuedMessage,
-  removeQueued,
   requestSendQueued,
-  setQueueEditing,
   usePendingDeliveryActionState,
   wrapUpQueued,
 } from "./useDeliveryAndQueueStore";
-import { getQueueEditHoldId } from "./queueEditingHold";
 import { isOwnerAuthoredRow } from "./wrapUpDelivery";
 import { useMachineWait } from "./useOutgoingQueue";
 
@@ -58,18 +55,12 @@ export function QueuedDeliveryAction({
   };
   const steerQueued = (target: DeliveryTarget | undefined, nextCheckpoint = false): void => {
     setDeliveryAnchor(null);
-    const prevHold = getQueueEditHoldId(sessionId);
-    // Hold auto-drain while steering so the queued original cannot race and double-send.
-    if (prevHold === null) setQueueEditing(sessionId, message.id);
-    // Current-turn delivery persists the message before removing the queued original.
-    void currentTurnPrompt(sessionId, message.text, message.attachments, target, nextCheckpoint)
-      .then(() => removeQueued(sessionId, message.id))
-      .catch((error: Error) => notify(error.message))
-      .finally(() => {
-        if (prevHold === null && getQueueEditHoldId(sessionId) === message.id) {
-          setQueueEditing(sessionId, null);
-        }
-      });
+    // Only the Controller can reserve and consume an existing queue row.
+    // A refusal leaves it queued; an unknown result keeps its reservation.
+    void currentTurnPrompt(sessionId, message.text, message.attachments, target, nextCheckpoint, {
+      kind: "queued",
+      id: message.id,
+    }).catch((error: Error) => notify(error.message));
   };
 
   const primary = dispatchable ? (
@@ -88,9 +79,11 @@ export function QueuedDeliveryAction({
     </Tooltip>
   ) : (
     <Tooltip
-      title={queueWrapUpCapable && !queueSteerCapable
-        ? "Send: Ask agent to wrap up, or run it first"
-        : "Send: Steer into the current turn, or run it first"}
+      title={
+        queueWrapUpCapable && !queueSteerCapable
+          ? "Send: Ask agent to wrap up, or run it first"
+          : "Send: Steer into the current turn, or run it first"
+      }
     >
       <IconButton
         data-desktop-item-action="default"
@@ -115,7 +108,14 @@ export function QueuedDeliveryAction({
           anchor={deliveryAnchor}
           busy={status === "busy"}
           steerReady={queueConnected && status === "busy" && queueSteerCapable}
-          wrapUpReady={queueConnected && status === "busy" && !queueSteerCapable && queueWrapUpCapable && !queuePaused && currentContextReady}
+          wrapUpReady={
+            queueConnected &&
+            status === "busy" &&
+            !queueSteerCapable &&
+            queueWrapUpCapable &&
+            !queuePaused &&
+            currentContextReady
+          }
           contextReady={currentContextReady}
           ownerAuthored={ownerAuthored}
           disallowSteer={disallowSteer}

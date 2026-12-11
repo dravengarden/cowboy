@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { stripImageTokens } from "../../attachments";
+import { canCheckDelivery } from "../../nativeDeliveryState";
 import {
   cancelPriorSendDecisions,
   currentPriorSendDecision,
@@ -9,6 +10,7 @@ import {
 } from "../../priorSendDecision";
 import {
   hasPendingPriorSends,
+  discardQueued,
   heldDeliveryDetails,
   retryQueued,
   saveHeldDeliveryAsDraft,
@@ -42,7 +44,12 @@ export function useDesktopPriorSendDecision(request: PriorSendDecision): PriorSe
     setSaving(true);
     setError("");
     try {
-      for (const row of rows) await saveHeldDeliveryAsDraft(request.sessionId, row.id);
+      for (const row of rows) {
+        // A consumed-source attempt is a receipt copy of a saved message,
+        // not another draft. Ignore retires only that local copy.
+        if (row.nativeConsumeSource) await discardQueued(request.sessionId, row.id);
+        else await saveHeldDeliveryAsDraft(request.sessionId, row.id);
+      }
       finishPriorSendDecision(request, true);
     } catch {
       setError("Could not keep the old message. Nothing new was sent; please try again.");
@@ -56,6 +63,9 @@ export function useDesktopPriorSendDecision(request: PriorSendDecision): PriorSe
       id: row.id,
       text: stripImageTokens(row.text).trim() || "Message with attachments",
       attachments: row.attachments,
+      ...(row.currentTurn ? { currentTurn: true } : {}),
+      ...(row.nativeReceipt ? { nativeReceipt: row.nativeReceipt } : {}),
+      ...(row.nativeConsumeSource ? { nativeConsumeSource: row.nativeConsumeSource } : {}),
     })),
     saving,
     error,
@@ -64,7 +74,7 @@ export function useDesktopPriorSendDecision(request: PriorSendDecision): PriorSe
     },
     retry: () => {
       if (inFlight.current) return;
-      rows.forEach((row) => retryQueued(request.sessionId, row.id));
+      rows.filter(canCheckDelivery).forEach((row) => retryQueued(request.sessionId, row.id));
       finishPriorSendDecision(request, false);
     },
     ignore: () => {

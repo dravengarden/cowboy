@@ -1,4 +1,4 @@
-import { apiFetch, apiParseJson } from "../api/httpClient";
+import { apiFetch, apiFetchText, apiParseJson } from "../api/httpClient";
 import type { MachinePluginInventory, PluginCompatibilityRequirements, PluginContractInventory } from "@cowboy/provider-ui";
 import { createPluginInstallRequest } from "../pluginInstallation.ts";
 
@@ -141,9 +141,9 @@ async function readJson<T>(path: string, init?: RequestInit): Promise<T> {
     headers: { accept: "application/json", ...init?.headers },
     ...init,
   });
-  const text = await response.text();
+  const text = await apiFetchText(response, true);
   if (!response.ok) throw new Error(text || response.statusText);
-  return (text ? apiParseJson<T>(response, text) : {}) as T;
+  return apiParseJson<T>(response, text || "{}");
 }
 
 export const adminApi = {

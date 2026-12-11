@@ -87,3 +87,11 @@ test("disabled exclusive decisions consume their key rather than falling through
   assert.deepEqual(resolveShellAction({}, "⌘R"), { owned: false, action: undefined });
   assert.deepEqual(resolveShellAction({ fenced: true }, "␣."), { owned: true, action: undefined });
 });
+
+test("a terminal native receipt has no retry key action", () => {
+  const message = { id: "m", text: "Held", currentTurn: true, nativeReceipt: "not_delivered" as const };
+  assert.equal(shellActionBinding({ hold: { message, reason: "refused", retry, draft: dismiss, discard: dismiss } }, "␣."), undefined);
+  const priorSend = { rows: [message], saving: false, retry, dismiss, ignore };
+  assert.deepEqual(resolveShellAction({ priorSend }, "R"), { owned: true, action: undefined });
+  assert.equal(shellActionBinding({ priorSend }, "⌘↵"), ignore);
+});

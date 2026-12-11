@@ -44,6 +44,9 @@ Source: `src/acp.rs`, `src/acp_direct_native.rs`.
 
 - Verified-by: `test:src/acp_session_conformance_tests.rs::current_turn_injects_without_cancel_or_new_prompt_and_refuses_idle`
 - Verified-by: `test:src/acp_session_conformance_tests.rs::a_self_started_cycle_is_steerable_only_by_its_exact_name`
+- Verified-by: `test:src/remote_runtime/notice_recovery.rs::steer_rejection_distinguishes_first_handoff_from_reconnect_uncertainty`
+- Verified-by: `test:src/remote_runtime/notice_recovery.rs::native_steering_refusal_disarms_echo_but_accepted_ack_does_not`
+- Verified-by: `test:components/server-runtime/src/server/send_delivery.rs::steer_refused_at_turn_boundary_has_a_durable_not_delivered_receipt`
 
 ### req-e10009: Turn completion is not background activity
 
@@ -189,6 +192,10 @@ Source: `src/core/hub_queue.rs`, `src/core/hub_queue/submit.rs`,
 - Verified-by: `test:src/core/core_tests.rs::paused_empty_queue_holds_submit_but_explicit_send_once_does_not_resume`
 - Verified-by: `test:src/core/hub_queue/drain_policy_tests.rs::pause_holds_the_auto_drain_but_not_a_manual_send`
 - Verified-by: `test:components/server-runtime/src/server/send_delivery.rs::rollout_drain_current_turn_delivery_options_gate_retained_workers`
+- Verified-by: `test:components/server-runtime/src/server/send_delivery.rs::current_turn_options_keep_idle_capabilities_without_a_live_target`
+- Verified-by: `test:src/core/core_tests.rs::client_recovery_drafts_require_explicit_individual_delivery`
+- Verified-by: `test:web/src/store/queueDelivery.test.ts::native receipt operations coalesce before dispatch and own their deadlines across socket reconnect`
+- Verified-by: `test:web/src/desktop/shell/ResilienceSurfaces.test.ts::held native delivery distinguishes receipt observation, refusal and saved-source ownership`
 
 ### req-p4ebaq: Pause-before-send and exact draft settlement
 

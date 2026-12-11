@@ -1,33 +1,41 @@
 use super::*;
 
-pub(super) fn project_anomaly(row: &Value, at: i64, line_hash: u64) -> Option<UiAnomaly> {
+pub(super) fn context_only(row: &Value) -> bool {
+    row["fields"]["context_only"] == true || row["fields"]["breadcrumb"] == true
+}
+
+fn projected_ui_code(code: SignalCode) -> (&'static str, bool) {
+    (code.as_str(), true)
+}
+
+/// One projection for historical UI anomaly records and daily signal counts.
+pub(super) fn projected_signal_code(row: &Value) -> Option<(&str, bool)> {
     let fields = &row["fields"];
-    let mut code = row["code"].as_str()?;
-    let domain = UiDomain::from_code(code)?;
+    let code = row["code"].as_str()?;
     // The currently shipped client also reports offset fallback as a field
     // on the ordinary viewport restore event.
-    if code == "transcript.scroll.viewport_restore" {
+    if code == SignalCode::TranscriptScrollViewportRestore.as_str() {
         if fields["timed_out"] == true {
-            code = "transcript.viewport_restore.timeout";
+            return Some(projected_ui_code(
+                SignalCode::TranscriptViewportRestoreTimeout,
+            ));
         } else if fields["offset_fallback"] == true {
-            code = "transcript.viewport_restore.offset_fallback";
+            return Some(projected_ui_code(
+                SignalCode::TranscriptViewportRestoreOffsetFallback,
+            ));
         }
     }
-    let level = match row["level"].as_str() {
-        Some("critical") => UiAnomalyLevel::Critical,
-        Some("error") => UiAnomalyLevel::Error,
-        Some("warning") => UiAnomalyLevel::Warning,
-        _ if code.contains(".anomaly.")
-            || matches!(
-                code,
-                "transcript.viewport_restore.timeout"
-                    | "transcript.viewport_restore.offset_fallback"
-            ) =>
-        {
-            UiAnomalyLevel::Warning
-        }
-        _ => return None,
-    };
+    Some((code, false))
+}
+
+pub(super) fn project_anomaly(row: &Value, at: i64, line_hash: u64) -> Option<UiAnomaly> {
+    if context_only(row) {
+        return None;
+    }
+    let fields = &row["fields"];
+    let (code, projected) = projected_signal_code(row)?;
+    let domain = UiDomain::from_code(code)?;
+    let level = projected_level(row, code, projected)?;
     let build = fields["build"]
         .as_str()
         .filter(|label| valid_token(label, 64))
@@ -60,5 +68,24 @@ pub(super) fn project_anomaly(row: &Value, at: i64, line_hash: u64) -> Option<Ui
         } else {
             truncate_utf8(&redact_message(row["msg"].as_str().unwrap_or(code)), 128).into()
         },
+    })
+}
+
+pub(super) fn projected_level(row: &Value, code: &str, projected: bool) -> Option<UiAnomalyLevel> {
+    Some(match row["level"].as_str() {
+        Some("critical") => UiAnomalyLevel::Critical,
+        Some("error") => UiAnomalyLevel::Error,
+        Some("warning") => UiAnomalyLevel::Warning,
+        _ if projected
+            || code.contains(".anomaly.")
+            || matches!(
+                code,
+                "transcript.viewport_restore.timeout"
+                    | "transcript.viewport_restore.offset_fallback"
+            ) =>
+        {
+            UiAnomalyLevel::Warning
+        }
+        _ => return None,
     })
 }

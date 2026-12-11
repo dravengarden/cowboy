@@ -1,4 +1,4 @@
-import { apiFetch, apiParseJson } from "./httpClient";
+import { apiFetch, apiFetchText, apiParseJson } from "./httpClient";
 
 export type WorkflowState =
   | "starting"
@@ -71,8 +71,9 @@ interface WorkflowListResponse {
 }
 
 async function parseJsonOrThrow<T>(res: Response): Promise<T> {
-  const text = await res.text();
+  const text = await apiFetchText(res, true);
   let parsed: unknown = null;
+  if (text.length === 0 && res.ok) apiParseJson(res, "null");
   if (text.length > 0) {
     try {
       parsed = apiParseJson(res, text);

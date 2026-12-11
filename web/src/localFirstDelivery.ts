@@ -204,13 +204,13 @@ type RecoveryDraft = RecoveryPrompt & {
   readonly rawContent?: readonly unknown[];
 };
 
-function recoveryPromptBlocks(prompt: RecoveryPrompt): readonly unknown[] {
+export function recoveryPromptBlocks(prompt: RecoveryPrompt): readonly unknown[] {
   return buildContentBlocks(prompt.text, prompt.attachments) ?? [{ type: "text", text: prompt.text }];
 }
 
 /** Compare ACP JSON content without depending on property order (Rust and
  * JavaScript serialize block keys differently) or attachment preview/id. */
-function sameRecoveryContent(left: unknown, right: unknown): boolean {
+export function sameRecoveryContent(left: unknown, right: unknown): boolean {
   if (left === right) return true;
   if (Array.isArray(left) || Array.isArray(right)) {
     return Array.isArray(left) && Array.isArray(right) &&

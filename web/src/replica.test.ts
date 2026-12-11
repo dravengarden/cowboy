@@ -83,6 +83,10 @@ test("decoders reject malformed cache records instead of painting them", () => {
   assertEquals(tail?.configOptions, undefined);
   assertEquals(decodeReplicaDelivery({ held: ["a", 1] }), null);
   assertEquals(decodeReplicaDelivery({ held: ["a"] }), { held: ["a"] });
+  assertEquals(decodeReplicaDelivery({ held: ["a", "b"], nativeReceipts: { a: "not_delivered", b: "unknown", c: "injected" } }), {
+    held: ["a", "b"], nativeReceipts: { a: "not_delivered", b: "unknown" },
+  });
+  assertEquals(decodeReplicaDelivery({ held: ["a"], nativeReceipts: { a: "injected" } }), { held: ["a"] });
 });
 
 test("machine replica retains the picker visibility projection and accepts older snapshots", async () => {

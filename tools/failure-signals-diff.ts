@@ -7,6 +7,9 @@ import { Command } from "./lib/command.ts";
 import {
   production,
   producerInventory,
+  producerAliases,
+  WAIT_CACHE_ALIASES_PATH,
+  type ProducerAliases,
   signalInventory,
   type Baseline,
 } from "./failure-signals-scan.ts";
@@ -139,10 +142,12 @@ export function sourceReductions(
   after: string,
   oldRegistry: Registry,
   newRegistry: Registry,
+  oldAliases: ProducerAliases = new Map(),
+  newAliases: ProducerAliases = new Map(),
 ): Reduction[] {
   const out: Reduction[] = [];
-  const old = producerInventory(path, before, oldRegistry);
-  const next = producerInventory(path, after, newRegistry);
+  const old = producerInventory(path, before, oldRegistry, oldAliases);
+  const next = producerInventory(path, after, newRegistry, newAliases);
   for (const [code, counts] of Object.entries(old)) {
     const current = next[code] ?? {};
     const total = (entries: Record<string, number>) =>
@@ -205,6 +210,7 @@ function isRule(path: string): boolean {
   return (
     protectedRules.has(path) ||
     path === "flake.nix" ||
+    path === "justfile" ||
     path.includes("signal_digest") ||
     path.includes("signal_triage")
   );
@@ -215,6 +221,23 @@ function evaluatorWiring(source: string): string {
   const end = source.indexOf("cowboy-controller-deps =", start);
   return source.slice(start, end < 0 ? undefined : end).trim();
 }
+function gateWiring(source: string): string {
+  const lines = source.split("\n"),
+    selected: string[] = [];
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index]!;
+    if (/^failure-signals-(?:check|diff|approval-check)(?: |:)/.test(line)) {
+      selected.push(line);
+      while (index + 1 < lines.length && /^\s+\S/.test(lines[index + 1]!))
+        selected.push(lines[++index]!);
+    } else if (
+      /failure-signals-(?:check|diff|approval-check)|check-failure-signals\.ts/.test(line) &&
+      !line.trimStart().startsWith("#")
+    )
+      selected.push(line);
+  }
+  return selected.join("\n");
+}
 export function ruleChanged(path: string, before: string, after: string): boolean {
   if (path === registryPath)
     return registryRulesChanged(
@@ -222,6 +245,7 @@ export function ruleChanged(path: string, before: string, after: string): boolea
       after ? parseRegistry(after) : null,
     );
   if (path === "flake.nix") return evaluatorWiring(before) !== evaluatorWiring(after);
+  if (path === "justfile") return gateWiring(before) !== gateWiring(after);
   return before !== after;
 }
 function isRelevant(path: string): boolean {
@@ -266,7 +290,9 @@ async function compareWithTree(
       base,
       reductions: [{ kind: "registry_removed", path: registryPath, detail: "registry removed" }],
       approval_required: [registryPath],
-      approval_missing: [],
+      approval_missing: routing
+        ? []
+        : await missingRuleApprovals(base, [registryPath], git, atRevision, ruleChanged, working),
     };
   const files =
     routedFiles ??
@@ -294,6 +320,11 @@ async function compareWithTree(
   const previous = previousText ? parseRegistry(previousText) : current;
   const reductions: Reduction[] = previousText ? registryReductions(previous, current) : [];
   const approval_required: string[] = [];
+  const oldAliases = producerAliases(
+    await atRevision(base, WAIT_CACHE_ALIASES_PATH, routing),
+    previous,
+  );
+  const newAliases = producerAliases(await working(WAIT_CACHE_ALIASES_PATH, routing), current);
   if (registryRulesChanged(previousText ? previous : null, current)) {
     reductions.push({
       kind: "schema_changed",
@@ -318,6 +349,8 @@ async function compareWithTree(
           await working(path, routing),
           previous,
           current,
+          oldAliases,
+          newAliases,
         ),
       );
     }
