@@ -45,8 +45,11 @@ Source: `components/store/src/store/preferences.rs`.
 
 ### req-a8k4mc: Person-only scopes and session-keyed agent writes
 
-- `delegation` and `skills` are person-only: the Agent API refuses them with
-  `owner_only_preference`; HTTP refuses non-person callers with 403.
+- `delegation`, `skills` and `doc_translation` are person-only: the Agent API
+  refuses them with `owner_only_preference`; HTTP refuses non-person callers
+  with 403. A `doc_translation` write validates only its patched account and
+  Machine references, for a new operation
+  ([req-9d4t6f](../doc-translation.md#req-9d4t6f-translation-account-and-machine-selection)).
 - Agent operation IDs become `agent-sha256(parent_session, operation)`, and
   the owner is re-checked from the live parent session.
 - HTTP writes must carry a `dataset` (body or `x-cowboy-dataset`) matching the
@@ -59,6 +62,7 @@ Source: `components/server-agent-api/src/server/agent_api/actions.rs`,
 - Verified-by: `test:components/server-agent-api/src/server/agent_api/actions.rs::skills_scope_refuses_agents_at_both_write_layers`
 - Verified-by: `test:components/server-agent-api/src/server/agent_api/actions.rs::document_operation_identity_is_parent_scoped_and_stable`
 - Verified-by: `test:components/server-runtime/src/server/preferences.rs::skills_http_is_dataset_bound_person_only_and_migrates_by_group`
+- Verified-by: `test:components/server/src/doc_translation_preference_tests.rs::doc_translation_preferences_are_person_only_and_validated`
 
 ### req-a8k4md: Retired preference scopes
 

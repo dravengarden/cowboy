@@ -73,9 +73,11 @@ not share entries.
 - Concurrent requests for the same cache key share one upstream flight.
 - Verified cache hits remain usable even when the budget disallows uncached
   work; unverified blocks must be translated again rather than reused as hits.
-- The current quota bucket is provider kind plus endpoint, not a credential
-  identity or model. The UTC-day counter is in memory and records completed
-  upstream usage; it is an admission budget, not a hard token reservation.
+- The quota bucket of the Codex route is the resolved named account
+  (`codex:account:<account_id>`); an API-key route's is provider kind plus
+  endpoint. Neither is a model. The UTC-day counter is in memory and records
+  completed upstream usage; it is an admission budget, not a hard token
+  reservation.
 - Cache writes preserve the first entry for a key. Hit timestamps are
   debounced for 24 hours; write-triggered LRU trim targets 256 MiB and
   50,000 rows. Clear supports one route or all entries.
@@ -89,10 +91,117 @@ not share entries.
 ### req-9d4t6e: Translation is opt-in and refresh-free
 
 Translation is disabled by default. The default Codex route is
-`codex/gpt-6-luna:low`; its subscription transport normalizes requested
-`none` effort to `low`. An expired Codex access token fails closed without
-mutating the auth file rather than refreshing credentials for document reading.
+`codex/gpt-6-luna:low` (a requested `none` effort is normalized to `low`) on
+the owner's default named Codex account, executed on a Machine in that
+account's vault replica scope at the vault's current generation, on a private
+copy of the sealed credential that the Machine removes on every exit.
+
+- The Controller reads, copies or spawns with no Provider credential file;
+  there is no Controller-side Codex fallback.
+- Translation never redeems a refresh token: the Machine runs only a release
+  whose signed declaration offers refresh-free usage and
+  `"translation": "ephemeral_turn"`, sends `"token_refresh": false`, and the
+  collector's app-server can reach no refresh endpoint whatever the request
+  says. An expired or rejected credential degrades with `sign_in_required`,
+  naming the account, and is never retried with a refresh.
+- The generic Plugin host route never starts a translation; only the
+  account-admitted `TranslatePortableBlocks` (Machine protocol 75) does. A
+  credential wipe, account fence or removal kills a running translation and
+  drains it before its own receipt, or fails closed: its slot is released
+  only once the collector's process group is gone and its private copy is
+  removed. The group is settled before its leader is reaped, so no signal
+  can reach a recycled group ID, and a cancel never waits for an unrelated
+  Plugin lifecycle holder. Serialized (contained) accounts do not translate.
+- A Machine-produced translation is untrusted input to the deterministic
+  validator ([req-9d4t6c](#req-9d4t6c-deterministic-verification)).
+- An OpenAI-compatible endpoint's HTTP 401 degrades with `invalid_api_key`.
 
 - Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::disabled_preference_is_default_and_route_label_remains_stable`
 - Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::route_hash_isolates_same_model_across_endpoints`
-- Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::codex_auth_precheck_fails_closed_on_expired_jwt_without_mutation`
+- Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::no_translation_code_path_reads_a_credential_file`
+- Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::the_codex_route_never_runs_without_a_machine_dispatch`
+- Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::a_machine_translation_still_passes_the_validator_and_records_its_machine`
+- Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::machine_refusals_map_to_closed_degraded_reasons`
+- Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::an_openai_compatible_401_is_an_invalid_api_key`
+- Verified-by: `test:components/wire/src/machine_protocol/portable_usage.rs::a_portable_translation_needs_protocol_75_and_never_the_generic_route`
+- Verified-by: `test:components/wire/src/machine_protocol/portable_usage.rs::a_portable_translation_request_round_trips_and_is_closed`
+- Verified-by: `test:components/wire/src/machine_protocol/portable_usage.rs::translation_needs_refresh_free_usage_and_a_known_mode`
+- Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::translation_runs_on_a_private_copy_without_refresh_and_removes_it`
+- Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::translation_refuses_before_starting_what_it_cannot_admit`
+- Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::a_release_without_the_translation_declaration_never_translates`
+- Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::a_wipe_during_a_turn_kills_the_collector_and_drains_the_slot_first`
+- Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::a_fence_or_removal_drain_kills_the_collector_and_holds_the_slot`
+- Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::a_drain_returns_only_after_a_sigterm_ignoring_descendant_is_gone`
+- Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::a_private_copy_that_cannot_be_removed_fails_the_drain_closed`
+- Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::a_cancel_does_not_wait_for_an_unrelated_lifecycle_holder`
+- Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::a_serialized_account_is_refused_before_starting`
+- Verified-by: `test:src/plugin_process/settled.rs::a_run_returns_only_after_its_whole_group_is_gone`
+- Verified-by: `test:src/plugin_process/settled.rs::a_cancelled_run_settles_its_group_before_returning`
+- Verified-by: `test:src/plugin_process/settled.rs::a_settled_pin_never_signals_again`
+- Verified-by: `test:src/plugin_process/settled.rs::a_lost_leader_is_never_signalled`
+- Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::a_lost_group_is_never_retried_and_the_copy_is_still_removed`
+- Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::the_observation_fence_stops_waiting_when_a_translation_is_cancelled`
+- Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::a_fenced_account_controlled_account_never_translates`
+- Verified-by: `test:components/wire/src/machine_protocol/portable_usage.rs::translation_codes_survive_the_closed_classification`
+- Verified-by: `test:components/machine/src/machine_cli/command_sessions.rs::renewal_and_translation_are_refused_on_the_generic_host_route`
+- Verified-by: `test:plugins/collector-sidecars.test.js::Codex translate runs one ephemeral read-only turn that can reach no refresh endpoint`
+- Verified-by: `test:plugins/collector-sidecars.test.js::Codex translate maps a rejected or unrefreshable token to authentication required without retry`
+
+### req-9d4t6f: Translation account and Machine selection
+
+The owner chooses the Codex account and, optionally, the Machine.
+
+- An unset account follows the owner's Codex default account
+  (`registry.defaults.codex`) at request time. An explicit account must be a
+  Codex account the owner owns when written; a disabled, revoking, blocked,
+  removed or not-`ready` account degrades (`account_unavailable`,
+  `sign_in_required`) and never falls back to another account.
+- The Machine command is enqueued under the owner's account lock after
+  ownership, the kill switch, revocation, admission revision, identity and
+  the current vault generation are rechecked.
+- Candidates are connected Machines speaking protocol 75 with an exact
+  active Codex release whose declaration offers translation, passing the
+  serialized account admission and host runtime policy. A pinned Machine is
+  the only candidate and never fails over (`machine_unavailable`,
+  `machine_update_required`, `machine_not_allowed`). Automatic placement
+  orders by the Service list `doc_translation.machine_order` (default
+  `["ovh"]`), then Machine ID, and moves a batch to the next Machine at most
+  once, only on an offline, busy or replica-pending refusal; authentication
+  failures never fail over.
+- On a Machine one translation runs per account at a time (a second is
+  refused `account_busy`); the account's credential guard is held only while
+  staging the private copy and rechecking the generation, at most 2 s each.
+- Account resolution and budget admission precede the single-flight lookup,
+  whose key binds owner, resolved account, Machine choice and cache key: one
+  owner's or account's flight or failure never reaches another.
+- Only the owner edits the `doc_translation` preferences; agents receive
+  `owner_only_preference`.
+
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/translation.rs::the_default_account_follows_the_codex_default_at_request_time`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/translation.rs::automatic_placement_follows_the_service_order_then_the_machine_id`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/translation.rs::host_policy_and_updates_filter_automatic_candidates`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/translation.rs::a_pinned_machine_never_fails_over_and_names_its_refusal`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/translation.rs::only_local_retryable_refusals_fail_over_and_authentication_degrades`
+- Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::a_pinned_machine_never_fails_over_and_automatic_moves_once`
+- Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::in_flight_sharing_never_crosses_owner_or_account`
+- Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::an_unresolved_account_fails_uncached_blocks_and_still_serves_the_cache`
+- Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::one_translation_per_account_and_the_guard_is_free_during_the_turn`
+- Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::a_held_credential_guard_refuses_account_busy_within_two_seconds`
+- Verified-by: `test:components/server/src/doc_translation_preference_tests.rs::doc_translation_preferences_are_person_only_and_validated`
+- Verified-by: `test:components/server/src/doc_translation_preference_tests.rs::translation_account_resolution_never_falls_back`
+- Verified-by: `test:web/src/desktop/docReview/apiContracts.test.ts::translation settings round-trip the Codex account and Machine choices`
+
+### req-9d4t6g: Failure reasons are visible
+
+Every failure names its reason in the reader.
+
+- A failed block shows `Translation failed · <reason>` with its explicit
+  retry; an HTTP-level failure shows its status.
+- A degraded route shows a notice with its closed reason (naming the account
+  where it applies) and an explicit retry on every reader surface that
+  renders translated rows: the standalone Doc reader, the in-session review
+  tab and the Mobile sheet.
+
+- Verified-by: `test:web/src/desktop/docReview/translationModel.test.ts::every failed block names its reason and the degraded notice names the account`
+- Verified-by: `test:web/src/desktop/docReview/translationModel.test.ts::every closed degraded code has reader text and the retired Codex refresh advice is gone`
+- Verified-by: `manual:Run the spec-review browser conformance suite (web/src/desktop/docReview/specReviewBrowserConformance.isolated.ts) in pinned Firefox and Chromium: its in-session review tab case requires the degraded notice naming the account.`

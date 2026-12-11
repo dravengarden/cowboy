@@ -1251,6 +1251,7 @@ export function agyEnvironment(
   archive,
   {
     managed = false,
+    executor = false,
     pathPrefix,
     direct = false,
     native = false,
@@ -1273,6 +1274,7 @@ export function agyEnvironment(
     nativeDevelopmentEnvironment(closed, environment, realHome);
   }
   Object.assign(closed, hookEnvironment(managed));
+  if (executor && !managed) closed.COWBOY_HOOK_EXECUTOR = "executor-v1";
   if (!direct && !managed) {
     closed[URL_FETCH_CONFINED_ENV] = "1";
   }
@@ -1416,6 +1418,7 @@ export async function runProxy({
     if (mode === DIRECT_NATIVE) realHome ??= nativeRealHome();
     const env = agyEnvironment(environment, paths.archive, {
       managed: hookManaged,
+      executor: delegation === "executor-v1",
       pathPrefix: hookBin,
       direct: paths.direct,
       native: mode === DIRECT_NATIVE,

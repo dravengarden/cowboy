@@ -60,6 +60,7 @@ pub const REFRESH_FREE_DECLARATION: &str = "collector/portable-account.json";
 /// starts). The banked reset additionally needs `"reset_token_refresh":
 /// "request"`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // Independent signed declaration claims, not a state.
 pub struct RefreshFree {
     pub usage: bool,
     pub reset: bool,
@@ -69,7 +70,15 @@ pub struct RefreshFree {
     /// refresh runs exactly as a session's would; see
     /// [`PortableRenewalRequest`]. Only with refresh-free usage.
     pub renewal: bool,
+    /// The collector also offers a document translation turn
+    /// (`"translation": "ephemeral_turn"`): asked to `translate`, it runs one
+    /// ephemeral, read-only Provider turn that can reach no refresh endpoint;
+    /// see [`PortableTranslationRequest`]. Only with refresh-free usage.
+    pub translation: bool,
 }
+
+/// The translation modes a declaration may name.
+pub const TRANSLATION_MODES: [&str; 1] = ["ephemeral_turn"];
 
 /// The idle renewal modes a declaration may name.
 pub const IDLE_RENEWAL_MODES: [&str; 1] = ["cli_startup"];
@@ -107,6 +116,7 @@ impl RefreshFree {
                 usage: true,
                 reset: false,
                 renewal: true,
+                translation: false,
             }
         } else {
             Self::from_declaration(text)
@@ -132,8 +142,130 @@ impl RefreshFree {
             renewal: usage
                 && field("idle_renewal")
                     .is_some_and(|mode| IDLE_RENEWAL_MODES.contains(&mode.as_str())),
+            translation: usage
+                && field("translation")
+                    .is_some_and(|mode| TRANSLATION_MODES.contains(&mode.as_str())),
         }
     }
+}
+
+/// Machine protocol of `TranslatePortableBlocks`.
+pub const PORTABLE_TRANSLATION_PROTOCOL_VERSION: u16 = 75;
+/// At most this many blocks per translation request (as the HTTP route).
+pub const MAX_TRANSLATION_BLOCKS: usize = 64;
+/// At most this many bytes of source Markdown per request (as the HTTP route).
+pub const MAX_TRANSLATION_SOURCE_BYTES: usize = 256 * 1024;
+/// At most this many bytes of serialized translation reply leave the Machine.
+pub const MAX_TRANSLATION_REPLY_BYTES: usize = 512 * 1024;
+
+/// One source block of a translation request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableTranslationBlock {
+    pub id: String,
+    pub en_markdown: String,
+}
+
+/// One document translation batch on a named portable account (protocol
+/// 75). The Machine stages a private copy of the account's sealed credential
+/// at exactly `auth_generation`, runs the exact release's collector with
+/// `"operation": "translate"` and `"token_refresh": false` (the release must
+/// declare refresh-free usage and `"translation": "ephemeral_turn"`), and
+/// removes the copy on every exit. Only the bounded reply
+/// `{"translations": {id: markdown}, "tokens_used": n}` or a closed reason
+/// code leaves the Machine. Answered only by `MachineEvent::PluginHostResponse`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableTranslationRequest {
+    pub account_id: crate::provider_account::ProviderAccountId,
+    /// The exact selected release; the Machine refuses any other.
+    pub plugin_id: String,
+    pub plugin_version: String,
+    pub generation_digest: String,
+    /// The vault generation the Controller admitted under the account lock.
+    pub auth_generation: u64,
+    pub model: String,
+    pub effort: String,
+    pub target_lang: String,
+    pub prompt_version: String,
+    pub blocks: Vec<PortableTranslationBlock>,
+    /// Absolute Unix ms after which the Machine never starts the turn.
+    pub expires_at_ms: i64,
+}
+
+fn bounded_token(value: &str, max: usize) -> bool {
+    (1..=max).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.:/".contains(&b))
+}
+
+impl PortableTranslationRequest {
+    /// Every bound the HTTP route enforces, again: block count, total source
+    /// bytes, unique bounded IDs and bounded route fields.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        let mut ids = std::collections::BTreeSet::new();
+        !self.blocks.is_empty()
+            && self.blocks.len() <= MAX_TRANSLATION_BLOCKS
+            && self
+                .blocks
+                .iter()
+                .map(|block| block.en_markdown.len())
+                .sum::<usize>()
+                <= MAX_TRANSLATION_SOURCE_BYTES
+            && self
+                .blocks
+                .iter()
+                .all(|block| bounded_token(&block.id, 128) && ids.insert(block.id.as_str()))
+            && bounded_token(&self.model, 128)
+            && bounded_token(&self.effort, 32)
+            && bounded_token(&self.target_lang, 32)
+            && bounded_token(&self.prompt_version, 32)
+    }
+
+    /// The collector input; the Machine adds `operation` and
+    /// `token_refresh: false`.
+    #[must_use]
+    pub fn collector_input(&self) -> serde_json::Value {
+        serde_json::json!({
+            "model": self.model,
+            "effort": self.effort,
+            "target_lang": self.target_lang,
+            "prompt_version": self.prompt_version,
+            "blocks": self.blocks,
+            "token_refresh": false,
+        })
+    }
+}
+
+/// Project a collector's translation reply onto the bounded reply: only
+/// requested IDs with string Markdown and a nonnegative token count, at most
+/// [`MAX_TRANSLATION_REPLY_BYTES`] serialized. `None` when the reply has no
+/// translation object or exceeds the bound.
+#[must_use]
+pub fn project_translation_reply(
+    request: &PortableTranslationRequest,
+    reply: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    let translations = reply.get("translations")?.as_object()?;
+    let wanted: std::collections::BTreeSet<&str> = request
+        .blocks
+        .iter()
+        .map(|block| block.id.as_str())
+        .collect();
+    let kept: serde_json::Map<String, serde_json::Value> = translations
+        .iter()
+        .filter(|(id, value)| wanted.contains(id.as_str()) && value.is_string())
+        .map(|(id, value)| (id.clone(), value.clone()))
+        .collect();
+    let tokens = reply
+        .get("tokens_used")
+        .and_then(serde_json::Value::as_i64)
+        .filter(|tokens| *tokens >= 0)
+        .unwrap_or(0);
+    let projected = serde_json::json!({"translations": kept, "tokens_used": tokens});
+    (serde_json::to_vec(&projected).ok()?.len() <= MAX_TRANSLATION_REPLY_BYTES).then_some(projected)
 }
 
 /// Machine protocol of `ConsumePortableReset`.
@@ -286,8 +418,11 @@ pub enum UsageFailureKind {
 /// credentials never leave the Machine; only one of these codes does.
 #[must_use]
 pub fn portable_usage_error_code(detail: &str) -> &'static str {
-    const CLOSED: [&str; 16] = [
+    const CLOSED: [&str; 19] = [
         "account_busy",
+        "portable_translation_unsupported",
+        "portable_translation_failed",
+        "portable_translation_cancelled",
         "containment_unavailable",
         "broker_capability_missing",
         "account_exit_unconfirmed",
@@ -451,6 +586,7 @@ mod tests {
                 usage: true,
                 reset: false,
                 renewal: true,
+                translation: false
             }
         );
         assert_eq!(
@@ -577,7 +713,7 @@ mod tests {
     /// Copies of the shipped declarations; `plugins/collector-sidecars.test.js`
     /// pins the files to these exact values (the wire crate's release source
     /// does not carry Plugin files).
-    const CODEX_DECLARATION: &str = r#"{"schema":1,"token_refresh":"request","token_refresh_guard":"refresh_endpoint_refused","reset_token_refresh":"request"}"#;
+    const CODEX_DECLARATION: &str = r#"{"schema":1,"token_refresh":"request","token_refresh_guard":"refresh_endpoint_refused","reset_token_refresh":"request","translation":"ephemeral_turn"}"#;
     const GROK_DECLARATION: &str =
         r#"{"schema":1,"token_refresh":"request","token_refresh_guard":"cli_not_started"}"#;
     const GROK_RENEWAL_DECLARATION: &str = r#"{"schema":1,"token_refresh":"request","token_refresh_guard":"cli_not_started","idle_renewal":"cli_startup"}"#;
@@ -596,7 +732,8 @@ mod tests {
             RefreshFree {
                 usage: true,
                 reset: true,
-                renewal: false
+                renewal: false,
+                translation: true
             }
         );
         assert_eq!(
@@ -604,7 +741,8 @@ mod tests {
             RefreshFree {
                 usage: true,
                 reset: false,
-                renewal: false
+                renewal: false,
+                translation: false
             }
         );
         assert_eq!(
@@ -624,7 +762,8 @@ mod tests {
             RefreshFree {
                 usage: true,
                 reset: false,
-                renewal: true
+                renewal: true,
+                translation: false
             }
         );
         // Renewal is never offered without refresh-free usage, nor in an
@@ -671,6 +810,167 @@ mod tests {
         assert!(serde_json::from_value::<PortableRenewalRequest>(extra.clone()).is_ok());
         extra["home"] = serde_json::json!("/tmp");
         assert!(serde_json::from_value::<PortableRenewalRequest>(extra).is_err());
+    }
+
+    #[test]
+    fn translation_needs_refresh_free_usage_and_a_known_mode() {
+        let free = |text: &str| RefreshFree::from_declaration(Some(text));
+        // Never without refresh-free usage.
+        assert!(!free(r#"{"schema":1,"translation":"ephemeral_turn"}"#).translation);
+        assert!(
+            !free(r#"{"schema":1,"token_refresh":"request","translation":"ephemeral_turn"}"#)
+                .translation
+        );
+        // Never in an unknown mode.
+        assert!(
+            !free(r#"{"schema":1,"token_refresh":"request","token_refresh_guard":"refresh_endpoint_refused","translation":"session"}"#)
+                .translation
+        );
+        // The pre-translation Codex declaration offers none.
+        assert!(
+            !free(r#"{"schema":1,"token_refresh":"request","token_refresh_guard":"refresh_endpoint_refused","reset_token_refresh":"request"}"#)
+                .translation
+        );
+        assert!(free(CODEX_DECLARATION).translation);
+    }
+
+    fn translation_request() -> serde_json::Value {
+        serde_json::json!({
+            "account_id": "11111111-1111-4111-8111-111111111111",
+            "plugin_id": "codex", "plugin_version": "1.0.0",
+            "generation_digest": "sha256:x", "auth_generation": 3,
+            "model": "gpt-6-luna", "effort": "low", "target_lang": "zh-CN",
+            "prompt_version": "v1",
+            "blocks": [{"id": "b0", "en_markdown": "The adapter MUST NOT write."}],
+            "expires_at_ms": 1,
+        })
+    }
+
+    #[test]
+    fn a_portable_translation_request_round_trips_and_is_closed() {
+        let value = translation_request();
+        let request: PortableTranslationRequest = serde_json::from_value(value.clone()).unwrap();
+        assert!(request.valid());
+        assert_eq!(serde_json::to_value(&request).unwrap(), value);
+        let mut extra = value.clone();
+        extra["home"] = serde_json::json!("/tmp");
+        assert!(serde_json::from_value::<PortableTranslationRequest>(extra).is_err());
+        let mut block_extra = value;
+        block_extra["blocks"][0]["path"] = serde_json::json!("/etc/passwd");
+        assert!(serde_json::from_value::<PortableTranslationRequest>(block_extra).is_err());
+        // The collector input never carries the account or the release, and
+        // always refuses refresh.
+        let input = request.collector_input();
+        assert_eq!(input["token_refresh"], false);
+        assert!(input.get("account_id").is_none() && input.get("auth_generation").is_none());
+    }
+
+    #[test]
+    fn a_portable_translation_request_keeps_the_route_bounds() {
+        let base: PortableTranslationRequest =
+            serde_json::from_value(translation_request()).unwrap();
+        let mut empty = base.clone();
+        empty.blocks.clear();
+        let mut many = base.clone();
+        many.blocks = (0..=MAX_TRANSLATION_BLOCKS)
+            .map(|i| PortableTranslationBlock {
+                id: format!("b{i}"),
+                en_markdown: "x".into(),
+            })
+            .collect();
+        let mut large = base.clone();
+        large.blocks[0].en_markdown = "x".repeat(MAX_TRANSLATION_SOURCE_BYTES + 1);
+        let mut duplicate = base.clone();
+        duplicate.blocks.push(duplicate.blocks[0].clone());
+        let mut odd_id = base.clone();
+        odd_id.blocks[0].id = "b0\n<block>".into();
+        let mut odd_model = base;
+        odd_model.model = "gpt 6".into();
+        for refused in [empty, many, large, duplicate, odd_id, odd_model] {
+            assert!(!refused.valid());
+        }
+    }
+
+    #[test]
+    fn a_translation_reply_keeps_only_requested_bounded_blocks() {
+        let request: PortableTranslationRequest =
+            serde_json::from_value(translation_request()).unwrap();
+        let reply = serde_json::json!({
+            "translations": {"b0": "适配器 MUST NOT 写入。", "b9": "spoofed", "b1": 3},
+            "tokens_used": 42, "auth": "/home/x/.codex/auth.json",
+        });
+        assert_eq!(
+            project_translation_reply(&request, &reply),
+            Some(serde_json::json!({
+                "translations": {"b0": "适配器 MUST NOT 写入。"}, "tokens_used": 42,
+            }))
+        );
+        assert_eq!(
+            project_translation_reply(&request, &serde_json::json!({})),
+            None
+        );
+        let huge = serde_json::json!({
+            "translations": {"b0": "x".repeat(MAX_TRANSLATION_REPLY_BYTES)},
+        });
+        assert_eq!(project_translation_reply(&request, &huge), None);
+    }
+
+    #[test]
+    fn translation_codes_survive_the_closed_classification() {
+        // Both the Machine and the Controller pass every refusal through it.
+        for code in [
+            "portable_translation_unsupported",
+            "portable_translation_failed",
+            "portable_translation_cancelled",
+            "account_busy",
+            "portable_usage_replica_pending",
+            "portable_usage_authentication_required",
+        ] {
+            assert_eq!(portable_usage_error_code(code), code);
+            assert_eq!(
+                portable_usage_error_code(portable_usage_error_code(code)),
+                code
+            );
+        }
+    }
+
+    #[test]
+    fn a_portable_translation_needs_protocol_75_and_never_the_generic_route() {
+        let command: super::super::MachineCommand = serde_json::from_value(serde_json::json!({
+            "command": "translate_portable_blocks", "request_id": "r",
+            "request": translation_request(),
+        }))
+        .unwrap();
+        assert_eq!(
+            command.minimum_protocol(),
+            PORTABLE_TRANSLATION_PROTOCOL_VERSION
+        );
+        assert!(command.minimum_protocol() > PORTABLE_RENEWAL_PROTOCOL_VERSION);
+        const {
+            assert!(
+                PORTABLE_TRANSLATION_PROTOCOL_VERSION == super::super::MACHINE_PROTOCOL_VERSION
+            );
+        };
+        // Serialized-account latching and revocation drain see it.
+        let latched = command.credential_account().unwrap();
+        assert_eq!(
+            latched,
+            super::super::account_admission::SerializedAccount::new(
+                "codex",
+                &"11111111-1111-4111-8111-111111111111".parse().unwrap(),
+            )
+        );
+        let generic: super::super::MachineCommand = serde_json::from_value(serde_json::json!({
+            "command": "invoke_plugin_host", "request_id": "r", "plugin_id": "codex",
+            "plugin_version": "1.0.0", "generation_digest": "sha256:x", "auth_generation": 3,
+            "operation": "translate_blocks", "payload": {},
+        }))
+        .unwrap();
+        assert_eq!(
+            generic.minimum_protocol(),
+            u16::MAX,
+            "never through the generic route"
+        );
     }
 
     #[test]

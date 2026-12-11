@@ -104,8 +104,13 @@ pub fn schema() -> Value {
         "semantics":"Order fields: listed IDs first; unlisted items retain default order. usage_top_bar_hidden: listed IDs are hidden; new accounts are shown. Empty arrays restore defaults. Omitted fields are unchanged. A stored value written before a field existed reads without it; treat it as the default."}}})
 }
 
+/// Scopes only the owner edits: agents cannot rebind them over MCP (the
+/// document translation scope selects a Provider account and Machine).
 pub fn person_only_scope(scope: &str) -> bool {
-    matches!(scope, DELEGATION_SCOPE | SKILLS_SCOPE)
+    matches!(
+        scope,
+        DELEGATION_SCOPE | SKILLS_SCOPE | DOC_TRANSLATION_SCOPE
+    )
 }
 
 fn valid(change: &PreferenceChange) -> bool {

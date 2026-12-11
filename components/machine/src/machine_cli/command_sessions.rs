@@ -310,6 +310,18 @@ fn spawn_fence(
                 if let Err(error) = providers.cancel_and_drain_native_usage(&account_id).await {
                     failures.push(format!("native usage stop: {error:#}"));
                 }
+                // A running document translation is killed and drained before
+                // the fence is confirmed; one that does not exit fails it. The
+                // drained slot is held until the fence teardown completes, so
+                // no translation starts meanwhile.
+                let _translation_slot =
+                    match providers.cancel_and_drain_translation(&account_id).await {
+                        Ok(slot) => Some(slot),
+                        Err(error) => {
+                            failures.push(format!("document translation stop: {error:#}"));
+                            None
+                        }
+                    };
                 match durable_state
                     .stop_account_sessions(&provider_id, &account_id)
                     .await
@@ -360,6 +372,22 @@ fn query_worker_exit(
     });
 }
 
+/// Operations the generic `InvokePluginHost` route never starts: each runs
+/// only under its own command's admission.
+pub(super) fn generic_host_refusal(
+    operation: crate::machine_protocol::PluginHostOperation,
+) -> Option<&'static str> {
+    match operation {
+        crate::machine_protocol::PluginHostOperation::RenewCredential => {
+            Some("portable_renewal_unsupported")
+        }
+        crate::machine_protocol::PluginHostOperation::TranslateBlocks => {
+            Some("portable_translation_unsupported")
+        }
+        _ => None,
+    }
+}
+
 fn spawn_plugin_host(
     (protocol, providers): (u16, Arc<MachinePluginStore>),
     events: tokio::sync::mpsc::UnboundedSender<MachineEvent>,
@@ -367,15 +395,16 @@ fn spawn_plugin_host(
     request_id: String,
     request: crate::machine_plugins::PluginHostRequest,
 ) {
-    // Renewal has its own admission (`RenewPortableCredential`).
-    if request.operation == crate::machine_protocol::PluginHostOperation::RenewCredential {
+    // Renewal and translation have their own admission
+    // (`RenewPortableCredential`, `TranslatePortableBlocks`).
+    if let Some(code) = generic_host_refusal(request.operation) {
         let _ = events.send(MachineEvent::PluginHostResponse {
             busy: None,
             request_id,
             accepted: false,
             started: false,
             payload: None,
-            detail: Some("portable_renewal_unsupported".to_owned()),
+            detail: Some(code.to_owned()),
         });
         return;
     }
@@ -679,4 +708,25 @@ pub(super) fn spawn_workflow_worker_policy_watcher(
             }
         })
     })
+}
+
+#[cfg(test)]
+mod generic_host_tests {
+    use crate::machine_protocol::PluginHostOperation;
+
+    #[test]
+    fn renewal_and_translation_are_refused_on_the_generic_host_route() {
+        assert_eq!(
+            super::generic_host_refusal(PluginHostOperation::TranslateBlocks),
+            Some("portable_translation_unsupported")
+        );
+        assert_eq!(
+            super::generic_host_refusal(PluginHostOperation::RenewCredential),
+            Some("portable_renewal_unsupported")
+        );
+        assert_eq!(
+            super::generic_host_refusal(PluginHostOperation::CollectUsage),
+            None
+        );
+    }
 }

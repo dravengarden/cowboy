@@ -12,11 +12,16 @@ export interface TranslationResult {
   status: "verified" | "unverified" | "failed";
   translated_md?: string;
   unverified_reason?: string;
+  /** A failed block's closed reason: a degraded code or `upstream`. */
+  failure_code?: string;
 }
 
 export interface TranslationResponse {
   provider_model: string;
   degraded_reason?: string;
+  /** The degraded reason's message; names the account where it applies. */
+  degraded_message?: string;
+  account_label?: string;
   results: TranslationResult[];
 }
 
@@ -31,7 +36,7 @@ export async function translateDocBlocks(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ target_lang, blocks }),
   });
-  if (!response.ok) throw new Error(`Translation unavailable (${response.status})`);
+  if (!response.ok) throw new Error(`Translation unavailable (HTTP ${response.status})`);
   return apiFetchJson(response) as Promise<TranslationResponse>;
 }
 
@@ -58,6 +63,10 @@ export interface DocTranslationPreferences {
   model: string;
   reasoning_effort: DocTranslationEffort;
   base_url: string | null;
+  /** Codex: a named account; null follows the Codex default account. */
+  account_id: string | null;
+  /** Codex: a pinned Machine; null places automatically. */
+  machine_id: string | null;
 }
 
 export interface DocTranslationPreferencesRecord {
@@ -79,6 +88,30 @@ export interface DocTranslationStats {
   daily_tokens_used: number;
   daily_token_budget: number;
   stats: { total_rows: number; total_bytes: number } | null;
+  account_id?: string | null;
+  account_label?: string | null;
+  account_degraded_reason?: string | null;
+  last_machine_id?: string | null;
+  choices?: DocTranslationChoices;
+}
+
+export interface DocTranslationAccountChoice {
+  id: string;
+  label: string;
+  available: boolean;
+  default: boolean;
+}
+
+export interface DocTranslationMachineChoice {
+  id: string;
+  name: string;
+  connected: boolean;
+}
+
+export interface DocTranslationChoices {
+  accounts: DocTranslationAccountChoice[];
+  default_account_label: string | null;
+  machines: DocTranslationMachineChoice[];
 }
 
 export async function readDocTranslationPreferences(

@@ -4,7 +4,7 @@ import { Markdown } from "../../Markdown";
 import { Action, Keycap, Text, UI_FONT_FAMILY, uiSize } from "../../ui";
 import type { DocumentBlock, DocumentDefinition } from "./blockSegmenter";
 import { markdownWithDefinitions, verificationAnchors } from "./blockReferences";
-import type { TranslationState } from "./translationModel";
+import { type TranslationState, translationFailureReason } from "./translationModel";
 
 export interface BlockRenderContext {
   definitions: readonly DocumentDefinition[];
@@ -102,15 +102,22 @@ export function TranslatedCell({
         <Skeleton animation="wave" width="62%" />
       </Box>
     );
-  if (state.status === "failed")
+  if (state.status === "failed") {
+    const reason = translationFailureReason(state);
     return (
       <Stack gap={0.5} alignItems="flex-start">
         {!englishVisible && <BlockMarkdown text={enMarkdown} context={context} />}
-        <Action variant="ghost" onClick={retry} sx={{ color: "text.secondary" }}>
-          Translation failed <Keycap keys="R" />
+        <Action
+          variant="ghost"
+          onClick={retry}
+          dataAttributes={{ "data-doc-translation-failure": state.failure_code ?? "upstream" }}
+          sx={{ color: "text.secondary", whiteSpace: "normal", textAlign: "left" }}
+        >
+          Translation failed · {reason} <Keycap keys="R" />
         </Action>
       </Stack>
     );
+  }
   return (
     <Stack gap={0.5}>
       {state.status === "unverified" && (

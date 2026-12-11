@@ -66,6 +66,15 @@ impl PluginExecutionScope {
             Arc::clone(&self.connected),
         )
     }
+    pub fn portable_translation(
+        &self,
+        request: crate::machine_protocol::portable_usage::PortableTranslationRequest,
+    ) -> crate::machine_plugins::native_usage::PortableTranslationInvocation {
+        crate::machine_plugins::native_usage::PortableTranslationInvocation::new(
+            request,
+            Arc::clone(&self.connected),
+        )
+    }
     pub fn telemetry_export(
         &self,
         request: &crate::machine_protocol::telemetry_export::ExportAttempt,

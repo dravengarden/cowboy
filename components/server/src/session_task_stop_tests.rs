@@ -29,7 +29,7 @@ const CHILD: &str = "sess-stop-child";
 const SUBAGENT: &str = "sub-22222222222222222222222222222222";
 const MACHINE: &str = "hawk";
 
-async fn app_state(store: Store, data: &Path) -> Arc<AppState> {
+pub(crate) async fn app_state(store: Store, data: &Path) -> Arc<AppState> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let hub = Hub::new();
     let service = crate::service_identity::load_or_create(data).unwrap();

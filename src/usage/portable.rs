@@ -5,8 +5,8 @@
 use super::{PluginUsageSpec, UsageService};
 use crate::machine_control::{MachineControl, Reply, ReplyKind, RequestBinding};
 use crate::machine_protocol::portable_usage::{
-    PortableRenewalRequest, PortableSidecar, PortableUsageRequest, RENEWAL_OUTCOMES,
-    portable_usage_error_code,
+    PortableRenewalRequest, PortableSidecar, PortableTranslationRequest, PortableUsageRequest,
+    RENEWAL_OUTCOMES, portable_usage_error_code, project_translation_reply,
 };
 use crate::machine_protocol::{
     MachineCommand, PluginHostOperation, PluginInstallationState, PluginInventory,
@@ -75,6 +75,26 @@ impl UsageService {
                     &plugin.generation_digest,
                 )
                 .is_some_and(|host| host.idle_renewal)
+        })
+    }
+
+    /// Whether exactly this installed release's collector declares a
+    /// refresh-free document translation turn (`PortableTranslationRequest`).
+    #[must_use]
+    pub fn refresh_free_translation(&self, plugin: &PluginInventory) -> bool {
+        let catalog = match &self.bindings {
+            super::UsageBindingSource::Catalog(catalog) => catalog,
+            #[cfg(any(test, feature = "test-support"))]
+            super::UsageBindingSource::Static(_) => return false,
+        };
+        catalog.runtime().is_some_and(|runtime| {
+            runtime
+                .exact_host(
+                    &plugin.plugin_id,
+                    &plugin.plugin_version,
+                    &plugin.generation_digest,
+                )
+                .is_some_and(|host| host.refresh_free_collector && host.refresh_free_translation)
         })
     }
 
@@ -318,6 +338,63 @@ pub fn begin_renewal<'a>(
             Ok(Err(_)) => Err((true, "portable_usage_machine_unavailable")),
             Err(_) => Err((true, "portable_usage_temporarily_unavailable")),
             Ok(Ok(_)) => Err((true, "portable_usage_collector_failed")),
+        }
+    })
+}
+
+/// The Controller's wait for a translation reply: a little above the
+/// Machine's admission wait plus its 90 s translation command timeout.
+pub const TRANSLATION_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// A translation that did not return a bounded reply: its closed code.
+pub type TranslationFailure = &'static str;
+
+/// Enqueue one document translation batch (synchronously, like
+/// [`begin_collect`], so a caller can hold the account lock across exactly the
+/// enqueue); the future awaits the bounded reply
+/// `{"translations": {id: markdown}, "tokens_used": n}`, which is untrusted
+/// input to the Controller's deterministic validator.
+pub fn begin_translate<'a>(
+    machine_control: &'a MachineControl,
+    machine_id: &str,
+    plugin: &PluginInventory,
+    request: PortableTranslationRequest,
+) -> Result<impl Future<Output = Result<Value, TranslationFailure>> + 'a, &'static str> {
+    machine_control.check_account_admission(machine_id, &request.plugin_id, &request.account_id)?;
+    let binding = machine_control
+        .bind_plugin_host(machine_id, plugin, PluginHostOperation::TranslateBlocks)
+        .map_err(|error| {
+            tracing::debug!(%machine_id, detail = %error.detail, "translation host binding unavailable");
+            "portable_usage_machine_unavailable"
+        })?;
+    let request_id = format!("portable-translation-{}", uuid::Uuid::new_v4());
+    let bounds = request.clone();
+    let (reply, pending) = machine_control
+        .begin_request(
+            machine_id,
+            &request_id,
+            MachineCommand::TranslatePortableBlocks {
+                request_id: request_id.clone(),
+                request: Box::new(request),
+            },
+            ReplyKind::PluginHost,
+            Some(RequestBinding::Plugin(&binding)),
+        )
+        .map_err(|error| dispatch_error(&error))?;
+    Ok(async move {
+        let _pending = pending;
+        match tokio::time::timeout(TRANSLATION_REPLY_TIMEOUT, reply).await {
+            Ok(Ok(Reply::PluginHost {
+                accepted: true,
+                payload: Some(value),
+                ..
+            })) => project_translation_reply(&bounds, &value).ok_or("portable_translation_failed"),
+            Ok(Ok(Reply::PluginHost {
+                detail: Some(code), ..
+            })) => Err(portable_usage_error_code(&code)),
+            Ok(Err(_)) => Err("portable_usage_machine_unavailable"),
+            Err(_) => Err("portable_usage_temporarily_unavailable"),
+            Ok(Ok(_)) => Err("portable_translation_failed"),
         }
     })
 }

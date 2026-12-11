@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "claude-deepseek",
-  "version": "3.1.160",
+  "version": "3.1.164",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.9.0",
   "display": {
@@ -208,6 +208,13 @@
       ]
     },
     "arguments": [],
+    "delegation_profiles": {
+      "executor_v1": {
+        "arguments": [
+          "--cowboy-delegation-profile=executor-v1"
+        ]
+      }
+    },
     "environment": {
       "ANTHROPIC_BASE_URL": {
         "source": "sidecar_url",

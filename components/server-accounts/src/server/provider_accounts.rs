@@ -13,6 +13,7 @@ pub mod registration;
 pub mod retirement;
 mod revocation;
 pub mod transitions;
+pub mod translation;
 pub mod usage;
 pub use revocation::reconcile;
 pub use revocation::run_recovery;

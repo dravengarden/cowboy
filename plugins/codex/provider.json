@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "codex",
-  "version": "3.6.108",
+  "version": "3.6.113",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.9.0",
   "display": {
@@ -273,6 +273,8 @@
           "features.in_app_voice=false",
           "-c",
           "features.image_generation=false",
+          "-c",
+          "tools.experimental_request_user_input.enabled=false",
           "-c",
           "features.tool_suggest=false",
           "-c",

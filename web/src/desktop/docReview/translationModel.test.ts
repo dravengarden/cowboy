@@ -5,6 +5,8 @@ import {
   TranslationQueue,
   translationUnits,
   allVerified,
+  translationDegradedMessage,
+  translationFailureReason,
   type TranslationView,
   type TranslationUnit,
 } from "./translationModel";
@@ -115,4 +117,95 @@ test("mismatched and unverified results stay non-verified; degraded retries are 
   } finally {
     queue.dispose();
   }
+});
+
+test("every failed block names its reason and the degraded notice names the account", async () => {
+  const units: TranslationUnit[] = [
+    { id: "0", block_hash: "hash", en_markdown: "Text", rowIndex: 0 },
+    { id: "1", block_hash: "hash1", en_markdown: "More", rowIndex: 1 },
+  ];
+  let calls = 0,
+    view: TranslationView | undefined;
+  const queue = new TranslationQueue(
+    units,
+    async (batch) => {
+      calls++;
+      if (calls === 1) throw new Error("Translation unavailable (HTTP 502)");
+      if (calls === 2)
+        return {
+          provider_model: "codex/gpt-6-luna:low",
+          results: batch.map((b) => ({
+            id: b.id,
+            block_hash: b.block_hash,
+            status: "failed" as const,
+            unverified_reason: "the Machine did not answer in time",
+            failure_code: "upstream",
+          })),
+        };
+      return {
+        provider_model: "codex/gpt-6-luna:low",
+        degraded_reason: "sign_in_required",
+        degraded_message:
+          "Codex account “OpenAI · Pika” must sign in again before it can translate",
+        results: batch.map((b) => ({
+          id: b.id,
+          block_hash: b.block_hash,
+          status: "failed" as const,
+          failure_code: "sign_in_required",
+        })),
+      };
+    },
+    (next) => {
+      view = next;
+    },
+  );
+  try {
+    queue.update([0], true);
+    await tick();
+    // An HTTP-level failure shows its status.
+    assert.equal(
+      translationFailureReason(view!.results.get("0")!),
+      "Translation unavailable (HTTP 502)",
+    );
+    queue.retry(0);
+    await tick();
+    assert.equal(
+      translationFailureReason(view!.results.get("0")!),
+      "the Machine did not answer in time",
+    );
+    queue.retry(0);
+    await tick();
+    assert.equal(view?.degradedReason, "sign_in_required");
+    // Without a server reason, the closed code still names the cause.
+    assert.equal(
+      translationFailureReason(view!.results.get("0")!),
+      "The Codex translation account must sign in again",
+    );
+    assert.equal(
+      translationDegradedMessage(view!.degradedReason!, view!.degradedMessage),
+      "Codex account “OpenAI · Pika” must sign in again before it can translate.",
+    );
+    queue.retry(0);
+    assert.equal(view?.degradedMessage, null, "an explicit retry clears the notice");
+  } finally {
+    queue.dispose();
+  }
+});
+
+test("every closed degraded code has reader text and the retired Codex refresh advice is gone", () => {
+  for (const code of [
+    "sign_in_required",
+    "account_unavailable",
+    "machine_update_required",
+    "machine_unavailable",
+    "machine_not_allowed",
+    "missing_api_key",
+    "invalid_api_key",
+    "daily_budget_exceeded",
+  ]) {
+    const text = translationDegradedMessage(code);
+    assert.notEqual(text, code, code);
+    assert.ok(!text.includes("resume a Codex session"), code);
+  }
+  assert.equal(translationDegradedMessage("auth_refresh_required"), "auth_refresh_required");
 });

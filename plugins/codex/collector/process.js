@@ -48,8 +48,9 @@ class ChildProcess {
   }
 }
 
-/** Start `command` with `options.args`. `env` extends the host environment
- * unless `clearEnv` is set; each stdio stream is "piped", "inherit" or "null".
+/** Start `command` with `options.args` (in `options.cwd`, if set). `env`
+ * extends the host environment unless `clearEnv` is set; each stdio stream is
+ * "piped", "inherit" or "null".
  */
 export function spawn(command, options = {}) {
   const env = options.clearEnv ? { ...options.env } : { ...process.env, ...options.env };
@@ -61,6 +62,7 @@ export function spawn(command, options = {}) {
   return new ChildProcess(
     Bun.spawn({
       cmd: [executable, ...(options.args ?? [])],
+      ...(options.cwd ? { cwd: options.cwd } : {}),
       env,
       stdin: STDIO[options.stdin ?? "inherit"],
       stdout: STDIO[options.stdout ?? "inherit"],

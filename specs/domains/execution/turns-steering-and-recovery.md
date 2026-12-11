@@ -243,3 +243,23 @@ Source: `components/server-runtime/src/server/send_delivery.rs`,
 - Verified-by: `test:src/core/core_tests.rs::interrupt_hold_survives_restore_and_session_deletion_removes_it`
 - Verified-by: `test:src/core/core_tests.rs::repeated_interrupt_admission_cannot_cancel_or_drain_again`
 - Verified-by: `test:components/server-runtime/src/server/send_delivery.rs::rollout_drain_current_turn_hold_release_still_requires_idle_worker`
+
+### req-k7dm0s: Provider-ended background tasks settle without user action
+A background task that the provider runtime ended itself (native time
+limit, kill, or a confirmed owner cancellation) must reach a terminal task
+status once its target exit is proven, without a human Stop. It stays
+active (`stopping`) only while target exit is unproven. A task the
+provider already ended must never be sent another native stop.
+- Verified-by: manual:claude-code runtime regression tests for deadline, unknown-target and late-confirmation stops (`node --test plugins/claude-code/runtime/tools.test.mjs`)
+
+### req-q7ex3d: Delegated executors route questions to their planner
+A session created by delegation with an executor profile must not be able
+to put a native question in front of the human. Its question reaches the
+planner through the executor contract's `needs_context` report. Removing
+a question tool must never turn into a silent empty answer.
+- Verified-by: manual:Provider executor-profile tests for claude-code, codex and antigravity question tools
+
+### req-q7ex3e: Tool-permission asks carry their reason
+Every tool permission a Provider runtime raises for the human records
+which rule decided it and why, in the stored request.
+- Verified-by: manual:claude-code runtime decide() reason propagation test

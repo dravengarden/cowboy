@@ -4,6 +4,8 @@
 // original line structure so comments and command positions stay accurate, and
 // flattens line breaks into a compact single-flow stream with quiet `↵` markers.
 
+import { BoundedTextMemo } from "./boundedTextMemo";
+
 export type ShellPreviewTokenKind =
   | "command"
   | "keyword"
@@ -110,7 +112,7 @@ const REDIR_OR_OP_RE =
 
 const COMMAND_RESET_OPS = new Set(["|", "||", "&&", "|&", ";", ";;", "&", "("]);
 
-const previewCache = new Map<string, ShellPreview>();
+const previewCache = new BoundedTextMemo<ShellPreview>(PREVIEW_CACHE_LIMIT, 4 * 1024 * 1024);
 
 /** Extract the raw shell command string from an ACP tool's `rawInput`, or null
  *  when the call carries no command (e.g. `Continue <command_id>`). */
@@ -655,18 +657,14 @@ export function tokenizeShellPreview(
 
 /** Bounded LRU-cached preview tokens for fast transcript scrolling and re-renders. */
 export function getCachedShellPreview(rawCommand: string): ShellPreview {
+  // A 2,000-character projection must not keep a multi-megabyte raw command
+  // alive after its source transcript is gone. Render it normally, uncached.
+  if (rawCommand.length > MAX_UNWRAP_INPUT_CHARS) return tokenizeShellPreview(rawCommand);
   const existing = previewCache.get(rawCommand);
-  if (existing) {
-    previewCache.delete(rawCommand);
-    previewCache.set(rawCommand, existing);
-    return existing;
-  }
+  if (existing) return existing;
   const computed = tokenizeShellPreview(rawCommand);
-  if (previewCache.size >= PREVIEW_CACHE_LIMIT) {
-    const oldest = previewCache.keys().next().value;
-    if (oldest !== undefined) previewCache.delete(oldest);
-  }
-  previewCache.set(rawCommand, computed);
+  const textBytes = computed.tokens.reduce((total, token) => total + token.text.length * 2, 0);
+  previewCache.set(rawCommand, computed, textBytes);
   return computed;
 }
 

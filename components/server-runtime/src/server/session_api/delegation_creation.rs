@@ -40,7 +40,10 @@ impl SessionDelegationTask {
         inheritance.is_some_and(|source| {
             source.delegated
                 && self.setting["planner"].as_str() == Some(source.source_session_id.as_str())
-                && (provider == "codex" || provider == "antigravity" || self.launch.is_none())
+                && (matches!(
+                    provider,
+                    "codex" | "antigravity" | "claude-code" | "claude-deepseek"
+                ) || self.launch.is_none())
                 && self
                     .launch
                     .as_ref()
@@ -387,7 +390,12 @@ mod tests {
                 Some(json!({"profile":"executor_v1","codex":{}})),
                 false,
             ),
-            ("claude-code", Some(json!({"profile":"executor_v1"})), false),
+            ("claude-code", Some(json!({"profile":"executor_v1"})), true),
+            (
+                "claude-deepseek",
+                Some(json!({"profile":"executor_v1"})),
+                true,
+            ),
             ("claude-code", None, true),
         ] {
             let mut metadata = json!({

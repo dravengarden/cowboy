@@ -20,6 +20,11 @@ pub struct DocTranslationPreferences {
     pub model: String,
     pub reasoning_effort: String,
     pub base_url: Option<String>,
+    /// The Codex route's named account; `None` follows the owner's Codex
+    /// default account at request time.
+    pub account_id: Option<String>,
+    /// The Codex route's pinned Machine; `None` places automatically.
+    pub machine_id: Option<String>,
 }
 
 impl Default for DocTranslationPreferences {
@@ -34,6 +39,8 @@ impl Default for DocTranslationPreferences {
             // subscription supports low..max (not none).
             reasoning_effort: "low".to_owned(),
             base_url: None,
+            account_id: None,
+            machine_id: None,
         }
     }
 }
@@ -88,6 +95,16 @@ impl DocTranslationPreferences {
                 .filter(|u| valid_base_url(u))
                 .map(str::to_owned);
         }
+        prefs.account_id = obj
+            .get("account_id")
+            .and_then(Value::as_str)
+            .filter(|id| valid_account_id(id))
+            .map(str::to_owned);
+        prefs.machine_id = obj
+            .get("machine_id")
+            .and_then(Value::as_str)
+            .filter(|id| valid_machine_id(id))
+            .map(str::to_owned);
         prefs
     }
 }
@@ -107,10 +124,28 @@ pub fn schema_entry() -> Value {
             "provider": {"type": "enum", "values": ALLOWED_PROVIDERS, "default": "codex"},
             "model": {"type": "string", "default": "gpt-6-luna", "max_len": 128},
             "reasoning_effort": {"type": "enum", "values": ALLOWED_EFFORTS, "default": "low"},
-            "base_url": {"type": "nullable_url", "default": null, "meaning": "Optional HTTPS or loopback base URL for openai-compatible endpoints"}
+            "base_url": {"type": "nullable_url", "default": null, "meaning": "Optional HTTPS or loopback base URL for openai-compatible endpoints"},
+            "account_id": {"type": "nullable_account_id", "default": null, "meaning": "Codex route: one of the owner's named Codex accounts; null follows the owner's Codex default account at request time"},
+            "machine_id": {"type": "nullable_machine_id", "default": null, "meaning": "Codex route: an enrolled Machine to translate on (no failover); null places automatically by doc_translation.machine_order"}
         },
-        "semantics": "Optional read-only English-to-Chinese spec/document translation and comparison mode. English in Git always remains the canonical source of truth. Default codex subscription route uses gpt-6-luna at effort low under strict zero-refresh OAuth guards; API-key routes (openai, deepseek, gemini, openai-compatible) remain selectable. Clear cached blocks via DELETE /api/doc-translation/cache."
+        "write": "person_only",
+        "semantics": "Optional read-only English-to-Chinese spec/document translation and comparison mode. English in Git always remains the canonical source of truth. The default codex route uses gpt-6-luna at effort low on the owner's named Codex account, executed on a Machine in that account's vault replica scope; it never redeems a refresh token, and an expired credential degrades with sign_in_required naming the account. API-key routes (openai, deepseek, gemini, openai-compatible) remain selectable. Only the owner edits this scope (agents receive owner_only_preference). Clear cached blocks via DELETE /api/doc-translation/cache."
     })
+}
+
+/// A named account ID: a lowercase UUID, never the legacy `default`.
+fn valid_account_id(id: &str) -> bool {
+    id.len() == 36
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b) || b == b'-')
+}
+
+fn valid_machine_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
 }
 
 fn valid_lang(lang: &str) -> bool {
@@ -151,6 +186,8 @@ pub fn valid_field(key: &str, value: &Value) -> bool {
             .as_str()
             .is_some_and(|effort| ALLOWED_EFFORTS.contains(&effort)),
         "base_url" => value.is_null() || value.as_str().is_some_and(valid_base_url),
+        "account_id" => value.is_null() || value.as_str().is_some_and(valid_account_id),
+        "machine_id" => value.is_null() || value.as_str().is_some_and(valid_machine_id),
         _ => false,
     }
 }

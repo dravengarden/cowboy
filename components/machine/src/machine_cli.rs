@@ -2666,6 +2666,9 @@ fn handle_machine_command(
         command @ MachineCommand::RenewPortableCredential { .. } => {
             command_provider_auth::portable_renewal(command, context, execution);
         }
+        command @ MachineCommand::TranslatePortableBlocks { .. } => {
+            command_provider_auth::portable_translation(command, context, execution);
+        }
         MachineCommand::ProviderUsageAck { .. }
         | MachineCommand::ManagedCallReply { .. }
         | MachineCommand::MemoryRelay { .. }

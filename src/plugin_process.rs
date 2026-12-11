@@ -16,7 +16,7 @@ use tokio::process::Command;
 pub const MAX_PLUGIN_COMMAND_INPUT_BYTES: usize = 1024 * 1024;
 const MAX_PLUGIN_COMMAND_STDOUT_BYTES: usize = 1024 * 1024;
 const MAX_PLUGIN_COMMAND_STDERR_BYTES: usize = 64 * 1024;
-const PLUGIN_COMMAND_TIMEOUT: Duration = Duration::from_secs(12);
+pub const PLUGIN_COMMAND_TIMEOUT: Duration = Duration::from_secs(12);
 static PLUGIN_COMMAND_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 /// Own a freshly spawned process group across success, failure and future
@@ -73,6 +73,10 @@ pub fn owned_group_id(raw: u32) -> Option<rustix::process::Pid> {
 
 #[cfg(all(test, target_os = "linux"))]
 mod process_group_tests;
+#[cfg(feature = "machine-host")]
+mod settled;
+#[cfg(feature = "machine-host")]
+pub use settled::{GroupPin, run_plugin_command_settled};
 
 #[derive(Debug)]
 pub struct PluginCommandOutput {
@@ -135,11 +139,37 @@ pub async fn run_plugin_command_with_containment_on_started(
     containment: Option<&dyn ContainedPluginSpawn>,
     on_started: impl FnOnce(),
 ) -> Result<PluginCommandOutput, PluginCommandFailure> {
-    run_plugin_command_admitted(
+    run_plugin_command_with_containment_timeout_on_started(
         program,
         args,
         input,
         PLUGIN_COMMAND_TIMEOUT,
+        environment,
+        containment,
+        |_| on_started(),
+    )
+    .await
+}
+
+/// As [`run_plugin_command_with_containment_on_started`] with an
+/// operation-scoped command timeout (a translation turn's 90 s).
+/// `on_started` receives the spawned leader's process ID, which is also its
+/// process-group ID, so an owner can confirm the group is gone.
+#[cfg(feature = "machine-host")]
+pub async fn run_plugin_command_with_containment_timeout_on_started(
+    program: &str,
+    args: &[String],
+    input: &[u8],
+    timeout: Duration,
+    environment: &BTreeMap<String, String>,
+    containment: Option<&dyn ContainedPluginSpawn>,
+    on_started: impl FnOnce(Option<u32>),
+) -> Result<PluginCommandOutput, PluginCommandFailure> {
+    run_plugin_command_admitted(
+        program,
+        args,
+        input,
+        timeout,
         Some(environment),
         containment,
         on_started,
@@ -164,7 +194,7 @@ pub async fn run_plugin_command_with_environment_on_started(
         PLUGIN_COMMAND_TIMEOUT,
         Some(environment),
         None,
-        on_started,
+        |_| on_started(),
     )
     .await
 }
@@ -186,7 +216,7 @@ async fn run_plugin_command_with_timeout_and_environment(
     timeout: Duration,
     environment: Option<&BTreeMap<String, String>>,
 ) -> Result<PluginCommandOutput, PluginCommandFailure> {
-    run_plugin_command_admitted(program, args, input, timeout, environment, None, || {}).await
+    run_plugin_command_admitted(program, args, input, timeout, environment, None, |_| {}).await
 }
 
 async fn run_plugin_command_admitted(
@@ -196,7 +226,7 @@ async fn run_plugin_command_admitted(
     timeout: Duration,
     environment: Option<&BTreeMap<String, String>>,
     containment: Option<&dyn ContainedPluginSpawn>,
-    on_started: impl FnOnce(),
+    on_started: impl FnOnce(Option<u32>),
 ) -> Result<PluginCommandOutput, PluginCommandFailure> {
     if input.len() > MAX_PLUGIN_COMMAND_INPUT_BYTES {
         return Err(PluginCommandFailure {
@@ -229,12 +259,13 @@ async fn run_plugin_command_admitted(
         timed_out: false,
         error,
     })?;
+    let process_id = child.id();
     let _process_group = if containment.is_none() {
-        child.id().map(PluginProcessGroup::new)
+        process_id.map(PluginProcessGroup::new)
     } else {
         None
     };
-    on_started();
+    on_started(process_id);
     let run = async move {
         let mut stdin = child.stdin.take().context("plugin command stdin")?;
         let stdout = child.stdout.take().context("plugin command stdout")?;
@@ -588,7 +619,7 @@ mod tests {
             Duration::from_secs(1),
             None,
             None,
-            || admitted.set(true),
+            |_| admitted.set(true),
         )
         .await
         .unwrap_err();
@@ -601,7 +632,7 @@ mod tests {
             Duration::from_millis(20),
             None,
             None,
-            || admitted.set(true),
+            |_| admitted.set(true),
         )
         .await
         .unwrap_err();

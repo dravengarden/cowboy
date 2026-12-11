@@ -29,6 +29,9 @@ import { startModBridge } from "./mod-bridge.mjs";
 import { keeperMirrorHooks, mirrorBridgePath } from "./keeper-mirrors.mjs";
 import {
   MANAGED_PROFILE_ENV,
+  EXECUTOR_PROFILE_ENV,
+  executorArguments,
+  executorNativeArguments,
   managedArguments,
   managedCommandRefused,
   managedConstraint,
@@ -656,7 +659,7 @@ export function startingPermissionMode(argv) {
 // The native shape of an approval request (SDKControlPermissionRequest). The
 // facade asks only after native rules and mode answered "ask". Suggestions
 // stay empty: a persistent rule could not reach native's own rule store.
-export function permissionRequest({ id, tool, input, reason, owner }) {
+export function permissionRequest({ id, tool, input, source, reason, owner }) {
   const description =
     tool === "Bash"
       ? input.command
@@ -669,7 +672,7 @@ export function permissionRequest({ id, tool, input, reason, owner }) {
     permission_suggestions: [],
     tool_use_id: id,
     ...(owner === undefined ? {} : { agent_id: owner }),
-    ...(reason ? { decision_reason: reason } : {}),
+    ...(reason ? { decision_reason: `[${source}] ${reason}` } : {}),
     ...(typeof description === "string" ? { description } : {}),
   };
 }
@@ -1125,7 +1128,106 @@ export function allowedControl(request) {
   ]).has(request.subtype);
 }
 
-async function bridge(child, tools, context, memory, broker, managed, moduleReady) {
+// One native stop flight for a target assignment, whether requested by the
+// model, the keeper's Stop control, or a later cancellation reconciliation.
+// Target exit proof is committed before the control is sent. A failed stop
+// remains pending and retries independently of prompts, in both ACP versions.
+export class NativeTaskStops {
+  constructor(tools) {
+    this.tools = tools;
+    this.entries = new Map();
+  }
+
+  start(sendStop) {
+    this.sendStop = sendStop;
+    this.tools.onTaskExitConfirmed = (target) => {
+      void this.stop(target).catch(() => {});
+    };
+    for (const id of Object.keys(this.tools.state.jobs)) {
+      void this.tools.notifyTaskCancellation(id).catch(() => {});
+    }
+  }
+
+  close() {
+    this.sendStop = undefined;
+    this.tools.onTaskExitConfirmed = undefined;
+    for (const entry of this.entries.values()) clearTimeout(entry.timer);
+    this.entries.clear();
+  }
+
+  state({ id, nativeTaskId }) {
+    if (this.tools.readOnly || this.tools.state.jobs[id]?.nativeEnded) return "unconfirmed";
+    return this.tools.taskMirrorState(id, nativeTaskId);
+  }
+
+  async stop(target) {
+    // save() applies mutations before fsync; wait for their durable outcome
+    // before inspecting the assignment or submitting a native control.
+    await this.tools.saves;
+    const { id, nativeTaskId } = target;
+    const state = this.state(target);
+    let entry = this.entries.get(nativeTaskId);
+    if (!this.sendStop || state !== "confirmed_cancelled") {
+      if (entry?.id === id && !entry.pending) {
+        clearTimeout(entry.timer);
+        this.entries.delete(nativeTaskId);
+      }
+      return state === "acknowledged";
+    }
+    if (entry && entry.id !== id) return false;
+    if (!entry) {
+      entry = { id, attempts: 0 };
+      this.entries.set(nativeTaskId, entry);
+    }
+    if (entry.pending) return await entry.pending;
+    // During backoff the previous attempt's outcome is still a failure;
+    // another caller must not bypass the retry timer.
+    if (entry.timer) return false;
+    entry.pending = this.attempt(target, entry).finally(() => (entry.pending = undefined));
+    return await entry.pending;
+  }
+
+  async attempt(target, entry) {
+    const { id, nativeTaskId } = target;
+    try {
+      if (!entry.nativeStopped) {
+        await this.sendStop(nativeTaskId);
+        entry.nativeStopped = true;
+      }
+      // If persisting the receipt fails, retry that save, not the native
+      // effect that already succeeded.
+      await this.tools.acknowledgeTaskMirrorStop(id, nativeTaskId);
+      this.entries.delete(nativeTaskId);
+      return true;
+    } catch {
+      await this.tools.saves;
+      if (this.sendStop && this.state(target) === "confirmed_cancelled") {
+        const delay = Math.min(60000, 2000 * 2 ** Math.min(entry.attempts++, 5));
+        entry.timer = setTimeout(() => {
+          entry.timer = undefined;
+          void this.stop(target).catch(() => {});
+        }, delay).unref();
+      } else {
+        this.entries.delete(nativeTaskId);
+      }
+      return false;
+    }
+  }
+}
+
+const INTERNAL_CONTROL_PREFIX = "cowboy-internal-";
+
+export async function bridge(
+  child,
+  tools,
+  context,
+  memory,
+  broker,
+  managed,
+  moduleReady,
+  nativeTaskStops,
+  { clientInput = process.stdin, clientOutput = process.stdout } = {},
+) {
   let resolveReady, rejectReady;
   const ready = new Promise((resolve, reject) => {
     resolveReady = resolve;
@@ -1137,6 +1239,24 @@ async function bridge(child, tools, context, memory, broker, managed, moduleRead
   const pendingInterrupts = new Map();
   // Requests this launcher sends native itself; their replies stay private.
   const internal = new Map();
+  const stopNative = (nativeTaskId) =>
+    new Promise((resolve, reject) => {
+      const id = INTERNAL_CONTROL_PREFIX + randomUUID();
+      const settle = (response) => {
+        internal.delete(id);
+        if (response?.subtype === "success") resolve();
+        else reject(new Error("Native task stop did not complete"));
+      };
+      // Keep the one admitted request until its reply or native transport
+      // ends. A slow reply is not a refusal and may contain the only success
+      // receipt; do not replay an outstanding native stop on a local timer.
+      internal.set(id, settle);
+      send(child.stdin, {
+        type: "control_request",
+        request_id: id,
+        request: { subtype: "stop_task", task_id: nativeTaskId },
+      }).catch(() => settle());
+    });
   const modeRequests = new Map();
   let stage = "initialize";
   let lastAssistant;
@@ -1159,7 +1279,7 @@ async function bridge(child, tools, context, memory, broker, managed, moduleRead
     setTimeout(cancel, 5000).unref();
     return cancel;
   };
-  broker.send = (frame) => send(process.stdout, frame);
+  broker.send = (frame) => send(clientOutput, frame);
   broker.onResult = (result) => {
     const mode =
       result.behavior === "allow"
@@ -1176,11 +1296,16 @@ async function bridge(child, tools, context, memory, broker, managed, moduleRead
         ? { subtype: "interrupt" }
         : undefined;
     if (!request) return;
-    const id = "cowboy-internal-" + randomUUID();
-    if (mode) internal.set(id, () => (broker.mode = mode));
-    else {
+    const id = INTERNAL_CONTROL_PREFIX + randomUUID();
+    if (mode) {
+      internal.set(id, (response) => {
+        if (response?.subtype === "success") broker.mode = mode;
+      });
+    } else {
       const cancel = interruptCancel();
-      internal.set(id, () => cancel());
+      internal.set(id, (response) => {
+        if (response?.subtype === "success") cancel();
+      });
     }
     send(child.stdin, { type: "control_request", request_id: id, request }).catch(() => {});
   };
@@ -1221,11 +1346,12 @@ async function bridge(child, tools, context, memory, broker, managed, moduleRead
     stage = "ready";
     startupPhase("ready");
     clearTimeout(timeout);
-    await send(process.stdout, cleanCommands(initialReply));
+    await send(clientOutput, cleanCommands(initialReply));
+    if (!managed) nativeTaskStops.start(stopNative);
     resolveReady();
   };
   const input = (async () => {
-    for await (const frame of frames(process.stdin)) {
+    for await (const frame of frames(clientInput)) {
       if (frame.type === "control_request" && frame.request.subtype === "initialize") {
         if (initial) throw new Error("Duplicate native initialization");
         initial = initializeRequest(frame, skillAllowlist(context.skills));
@@ -1237,7 +1363,7 @@ async function bridge(child, tools, context, memory, broker, managed, moduleRead
       if (frame.type === "control_request") {
         const subtype = frame.request.subtype;
         if (subtype === "set_permission_mode" && frame.request.mode === "plan") {
-          await send(process.stdout, {
+          await send(clientOutput, {
             type: "control_response",
             response: {
               subtype: "error",
@@ -1249,18 +1375,19 @@ async function bridge(child, tools, context, memory, broker, managed, moduleRead
         }
         const answered = cowboyControlAnswer(frame);
         if (answered) {
-          await send(process.stdout, answered);
+          await send(clientOutput, answered);
           continue;
         }
+        if (subtype === "stop_task") await tools.saves;
         const keeperStop =
           !managed &&
           subtype === "stop_task" &&
-          tools.canStopNativeKeeperTask(frame.request.task_id);
+          tools.nativeKeeperStopTarget(frame.request.task_id);
         if (
           (!keeperStop && !allowedControl(frame.request)) ||
           (managed && managedControlRefused(frame.request))
         ) {
-          await send(process.stdout, {
+          await send(clientOutput, {
             type: "control_response",
             response: {
               subtype: "error",
@@ -1268,6 +1395,25 @@ async function bridge(child, tools, context, memory, broker, managed, moduleRead
               error: "Execution configuration is owned by Matrix",
             },
           });
+          continue;
+        }
+        if (keeperStop) {
+          // Join rather than forwarding a second native request. A success
+          // reply to the SDK is also a durable mirror acknowledgement.
+          // Keep the client's other controls flowing while this one waits.
+          void nativeTaskStops
+            .stop(keeperStop)
+            .then((stopped) =>
+              send(clientOutput, {
+                type: "control_response",
+                response: {
+                  subtype: stopped ? "success" : "error",
+                  request_id: frame.request_id,
+                  ...(stopped ? {} : { error: "Native task stop did not complete" }),
+                },
+              }),
+            )
+            .catch(() => child.kill("SIGTERM"));
           continue;
         }
         if (subtype === "interrupt") {
@@ -1392,14 +1538,14 @@ async function bridge(child, tools, context, memory, broker, managed, moduleRead
         // turn's final message before the turn ends.
         if (managed?.schema && frame.type === "result") {
           const structured = structuredMessage(frame, lastAssistant);
-          if (structured) await send(process.stdout, structured);
+          if (structured) await send(clientOutput, structured);
         }
         const responseId =
           frame.type === "control_response" ? frame.response.request_id : undefined;
-        if (internal.has(responseId)) {
+        if (typeof responseId === "string" && responseId.startsWith(INTERNAL_CONTROL_PREFIX)) {
           const settle = internal.get(responseId);
           internal.delete(responseId);
-          if (frame.response.subtype === "success") settle();
+          settle?.(frame.response);
           continue;
         }
         if (modeRequests.has(responseId)) {
@@ -1420,7 +1566,7 @@ async function bridge(child, tools, context, memory, broker, managed, moduleRead
           pendingInterrupts.delete(frame.response.request_id);
           const error = await cancel();
           if (error) {
-            await send(process.stdout, {
+            await send(clientOutput, {
               type: "control_response",
               response: {
                 subtype: "error",
@@ -1436,7 +1582,7 @@ async function bridge(child, tools, context, memory, broker, managed, moduleRead
         if (memory && frame.type === "result" && !frame.local_command) {
           await memory.finish();
         }
-        await send(process.stdout, cleanCommands(targetTaskFrame(frame, tools.state.agents)));
+        await send(clientOutput, cleanCommands(targetTaskFrame(frame, tools.state.agents)));
       } else if (frame.type === "control_request") {
         throw new Error("Unexpected native request during execution initialization");
       }
@@ -1448,6 +1594,9 @@ async function bridge(child, tools, context, memory, broker, managed, moduleRead
   } finally {
     clearTimeout(timeout);
     rejectReady(new Error("Native Claude ended"));
+    nativeTaskStops.close();
+    for (const settle of internal.values()) settle();
+    internal.clear();
   }
 }
 
@@ -1457,6 +1606,9 @@ async function native(args) {
   const executable = process.env[privateCli];
   if (!isAbsolute(executable ?? "")) {
     throw new Error("Claude requires its exact Machine-bound executable");
+  }
+  if (process.env[EXECUTOR_PROFILE_ENV] === "executor-v1") {
+    args = executorNativeArguments(args);
   }
   const descriptorPath = process.env.COWBOY_EXECUTION_DESCRIPTOR;
   const managedProfile = process.env[MANAGED_PROFILE_ENV] === "read-only-v1";
@@ -1557,12 +1709,14 @@ async function native(args) {
         : undefined;
     // The exact native argv below sets the starting mode before any tool runs.
     const broker = new PermissionBroker("default");
+    const nativeTaskStops = new NativeTaskStops(tools);
     modBridge = await startModBridge(tools, {
       permissions: broker,
       onReady: () => startupPhase("module-ready"),
       transcriptRoot: join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects"),
       diagnostics,
       readTurnNonce: () => readTurnNonceState(turnNonceFile),
+      stopTaskMirror: (target) => nativeTaskStops.stop(target),
     });
     if (process.env.COWBOY_CLAUDE_ACP_V2 === "1" && !managed) {
       const taskBridgeFile = mirrorBridgePath(turnNonceFile);
@@ -1718,6 +1872,7 @@ async function native(args) {
     delete environment.COWBOY_EXECUTION_DESCRIPTOR;
     delete environment[privateCli];
     delete environment[MANAGED_PROFILE_ENV];
+    delete environment[EXECUTOR_PROFILE_ENV];
     delete environment[STARTUP_TRACE];
     delete environment[TURN_NONCE_FILE_ENV];
     const ordinaryArgv = nativeArguments(
@@ -1745,7 +1900,16 @@ async function native(args) {
       child.once("error", reject);
       child.once("exit", (code) => resolve(code ?? 1));
     });
-    bridge(child, tools, context, memory, broker, managed, modBridge.moduleReady).catch((error) => {
+    bridge(
+      child,
+      tools,
+      context,
+      memory,
+      broker,
+      managed,
+      modBridge.moduleReady,
+      nativeTaskStops,
+    ).catch((error) => {
       process.stderr.write(
         (error.cowboyDiagnostic ??
           "Matrix Claude execution initialization or transport failed; local fallback is disabled") +
@@ -1803,13 +1967,19 @@ export async function main(args) {
   // The adapter entry: only the signed managed profile selects a managed
   // native session; an inherited variable never does.
   const selected = managedArguments(args);
-  args = selected.args;
+  const delegated = executorArguments(selected.args);
+  if (selected.managed && delegated.executor)
+    throw new Error("Managed and executor profiles are mutually exclusive");
+  args = delegated.args;
+  delete process.env[EXECUTOR_PROFILE_ENV];
+  if (delegated.executor) process.env[EXECUTOR_PROFILE_ENV] = "executor-v1";
   delete process.env[MANAGED_PROFILE_ENV];
   if (selected.managed) process.env[MANAGED_PROFILE_ENV] = "read-only-v1";
   const inspection = args.length === 1 && ["--version", "-V", "--help", "-h"].includes(args[0]);
   if (
     !inspection &&
-    (process.env.COWBOY_EXECUTION_DESCRIPTOR ||
+    (delegated.executor ||
+      process.env.COWBOY_EXECUTION_DESCRIPTOR ||
       (process.env.MATRIX_CALL_CONTEXT ?? process.env.COWBOY_CALL_CONTEXT) ||
       (await memoryConfiguration("claude")))
   ) {

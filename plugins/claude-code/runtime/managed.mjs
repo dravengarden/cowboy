@@ -11,6 +11,38 @@ export const MANAGED_PROFILE_ENV = "COWBOY_MANAGED_PROFILE";
 const PROFILE = "read_only_v1";
 const MAX_ROUND_BYTES = 256 * 1024;
 
+// The signed executor profile removes only the human-question tool.
+export const EXECUTOR_PROFILE_FLAG = "--cowboy-delegation-profile=executor-v1";
+export const EXECUTOR_PROFILE_ENV = "COWBOY_PRIVATE_CLAUDE_EXECUTOR_PROFILE";
+
+export function executorArguments(args) {
+  const flags = args.filter((arg) => arg.startsWith("--cowboy-delegation-profile"));
+  if (flags.length > 1 || (flags.length === 1 && flags[0] !== EXECUTOR_PROFILE_FLAG)) {
+    throw new Error("Unsupported Matrix delegation profile");
+  }
+  return {
+    executor: flags.length === 1,
+    args: args.filter((arg) => arg !== EXECUTOR_PROFILE_FLAG),
+  };
+}
+
+// Preserve the adapter's own disallowed tools, including equal-sign forms.
+export function executorNativeArguments(args) {
+  const disallowed = new Set(["AskUserQuestion"]);
+  const kept = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === "--disallowedTools" || arg.startsWith("--disallowedTools=")) {
+      const value =
+        arg === "--disallowedTools" ? args[++index] : arg.slice("--disallowedTools=".length);
+      if (typeof value !== "string" || value.startsWith("--"))
+        throw new Error("Invalid native disallowed tools");
+      for (const tool of value.split(",").filter(Boolean)) disallowed.add(tool);
+    } else kept.push(arg);
+  }
+  return [...kept, "--disallowedTools", [...disallowed].join(",")];
+}
+
 // Native tools a read-only reviewer keeps. Writes, nested agents, questions
 // for an absent user, web access from the runtime and skills are removed;
 // the keeper refuses target writes even if one were reached.

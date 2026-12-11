@@ -280,6 +280,21 @@ export default defineSpecConfig({
       ],
       requireSpec: true,
     },
+    "evals": {
+      paths: [
+        "evals/**",
+        "components/evals-stats/**",
+        "components/server-runtime/src/server/evals/**",
+        "components/server-agent-api/src/server/agent_api/evals_*.rs",
+        "components/store/src/store/eval_*/**",
+        "components/store/src/store/experiments/**",
+        "components/server-runtime/src/server/experiments_api.rs",
+        "src/cowboy_skills_catalog/evals/**",
+        "web/src/evals/**",
+        "web/src/Experiments*.tsx",
+      ],
+      specs: ["specs/architecture/evals.md"],
+    },
     "observability": {
       paths: [
         "components/signal-codes/**",
@@ -336,6 +351,10 @@ export default defineSpecConfig({
         "components/server-runtime/src/server/spec_review/**",
         "components/server-runtime/src/server/doc_translation.rs",
         "components/server-runtime/src/server/doc_translation/**",
+        "components/server-accounts/src/server/provider_accounts/translation.rs",
+        "components/machine/src/machine_plugins/native_usage/portable/translation.rs",
+        "components/machine/src/machine_plugins/native_usage/portable/translation/**",
+        "components/server/src/doc_translation_preference_tests.rs",
         "components/server-runtime/src/server/pinned_docs.rs",
         "components/server-runtime/src/server/pinned_docs/**",
         "components/server-code/src/server/code_context.rs",

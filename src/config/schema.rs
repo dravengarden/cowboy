@@ -64,6 +64,8 @@ pub const DOC_TRANSLATION_MAX_CONCURRENCY: Key<i64> =
     Key::new(Scope::Service, "doc_translation.max_concurrency");
 pub const DOC_TRANSLATION_DAILY_TOKEN_BUDGET: Key<i64> =
     Key::new(Scope::Service, "doc_translation.daily_token_budget");
+pub const DOC_TRANSLATION_MACHINE_ORDER: Key<Vec<String>> =
+    Key::new(Scope::Service, "doc_translation.machine_order");
 
 pub const PLUGIN_GENERATION_RETENTION_INTERVAL: Key<Duration> =
     Key::new(Scope::Service, "plugins.generation_retention_interval");
@@ -740,6 +742,13 @@ Requires the pilot switch too. All admits desktop Blink and desktop/mobile WebKi
         default: Value::Integer(500_000),
         reload: Reload::Live,
         doc: "Daily UTC token budget for document translation per provider account so\nreading documents cannot exhaust interactive coding quotas. Set 0 to disable\nupstream translation calls while still serving cached blocks.",
+    },
+    Field {
+        key: "doc_translation.machine_order",
+        kind: Kind::Identifiers { max_items: 16 },
+        default: Value::Patterns(std::borrow::Cow::Borrowed(&[std::borrow::Cow::Borrowed("ovh")])),
+        reload: Reload::Live,
+        doc: "Machines tried first, in order, for automatic Codex document translation on\nthe owner's named account; other qualifying Machines follow by Machine ID. A\nbatch moves to the next Machine at most once (offline, busy or replica\npending). An owner's pinned Machine ignores this list.",
     },
 ];
 

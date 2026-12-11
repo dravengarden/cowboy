@@ -97,6 +97,10 @@ Source: `web/src/toolBreath.ts`, `web/src/tools/rowSummary.ts`, `web/src/transcr
 - Verified-by: `test:web/src/toolBreath.test.ts::only a running card animates, completed cards stay neutral, and statuses stay visually distinct`
 - Verified-by: `test:web/src/toolBreath.test.ts::ToolStatusSlot and ToolStatusChip render a loading spinner for both in_progress and pending tools`
 - Verified-by: `test:web/src/tools/rowSummary.test.ts::collapsed arguments preserve all ordinary text; only pathological fields hit the safety cap`
+- Verified-by: `test:web/src/tools/shellPreview.test.ts::collapsed shell previews do not retain an oversized source as a cache key`
+- Verified-by: `test:web/src/tools/shellPreview.test.ts::collapsed shell preview memo releases cold text under a byte budget before the entry cap`
+- Verified-by: `test:web/src/shellFormatter.test.ts::shell display memo releases cold commands while preserving the hot promise`
+- Verified-by: `test:web/src/shellFormatter.test.ts::shell display memo releases raw text by byte weight before its entry cap`
 - Verified-by: `test:web/src/tools/rowSummary.test.ts::grouping preserves keys, interruptions by prose, and individual statuses`
 - Verified-by: `manual:Run the transcript-glyphs and background-line browser conformance suites with pinned Firefox and Chromium in light and dark; measure the actual first-line glyph lane across row kinds and font scales.`
 
