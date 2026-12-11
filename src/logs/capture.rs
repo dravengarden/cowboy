@@ -750,6 +750,8 @@ fn field_name(name: &str) -> Option<&'static str> {
         "machine" | "machine_id" => "cowboy.machine.id",
         "runtime_machine" => "cowboy.runtime.machine.id",
         "reason" => "error.type",
+        "error_kind" => "cowboy.error.kind",
+        "frontend_performance" => "cowboy.frontend_performance",
         "duration_ms" => "cowboy.duration_ms",
         "bytes" => "cowboy.bytes",
         "pending" => "cowboy.pending",
