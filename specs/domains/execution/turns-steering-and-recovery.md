@@ -243,3 +243,11 @@ Source: `components/server-runtime/src/server/send_delivery.rs`,
 - Verified-by: `test:src/core/core_tests.rs::interrupt_hold_survives_restore_and_session_deletion_removes_it`
 - Verified-by: `test:src/core/core_tests.rs::repeated_interrupt_admission_cannot_cancel_or_drain_again`
 - Verified-by: `test:components/server-runtime/src/server/send_delivery.rs::rollout_drain_current_turn_hold_release_still_requires_idle_worker`
+
+### req-k7dm0s: Provider-ended background tasks settle without user action
+A background task that the provider runtime ended itself (native time
+limit, kill, or a confirmed owner cancellation) must reach a terminal task
+status once its target exit is proven, without a human Stop. It stays
+active (`stopping`) only while target exit is unproven. A task the
+provider already ended must never be sent another native stop.
+- Verified-by: manual:claude-code runtime regression tests for deadline, unknown-target and late-confirmation stops (`node --test plugins/claude-code/runtime/tools.test.mjs`)
