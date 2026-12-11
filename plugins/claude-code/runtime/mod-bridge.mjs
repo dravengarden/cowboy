@@ -46,7 +46,7 @@ const BODY_KEYS = {
   "/agent-complete": ["agentId,answer,isAborted,reason"],
   "/agent-stop": ["agentId"],
   "/agent-resume": ["agentId"],
-  "/permission": ["id,input,reason,tool", "id,input,owner,reason,tool"],
+  "/permission": ["id,input,reason,source,tool", "id,input,owner,reason,source,tool"],
   "/resolve": ["path"],
   "/hook": null,
   "/link": ["path"],
@@ -552,7 +552,9 @@ export async function startModBridge(
           !call.input ||
           typeof call.input !== "object" ||
           Array.isArray(call.input) ||
-          (call.reason !== null && typeof call.reason !== "string") ||
+          typeof call.reason !== "string" ||
+          !call.reason.trim() ||
+          !["native-check", "runtime-path", "symlink-resolve", "hook"].includes(call.source) ||
           (call.owner !== undefined && !AGENT_ID.test(call.owner))
         ) {
           answer(400, { deny: "Invalid execution call" });

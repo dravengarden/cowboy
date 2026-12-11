@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "claude-code",
-  "version": "3.20.149",
+  "version": "3.20.150",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.9.0",
   "display": {
@@ -284,6 +284,13 @@
       "read_only_v1": {
         "arguments": [
           "--cowboy-managed-profile=read-only-v1"
+        ]
+      }
+    },
+    "delegation_profiles": {
+      "executor_v1": {
+        "arguments": [
+          "--cowboy-delegation-profile=executor-v1"
         ]
       }
     },
