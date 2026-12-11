@@ -27,6 +27,9 @@ struct PoolWindow {
     observed: Option<u64>,
     saturation: u64,
     max_used: Option<u64>,
+    max_sampler_lag_ns: Option<u64>,
+    max_runtime_queue_depth: Option<u64>,
+    max_reader_return_ns: Option<u64>,
     dropped: u64,
     unobserved: u64,
 }
@@ -58,6 +61,9 @@ impl PoolWindow {
                 "expected_from_ms": from,
                 "saturation_seconds": self.saturation,
                 "max_used": self.max_used,
+                "max_sampler_lag_ms": self.max_sampler_lag_ns.map(ns_to_ms),
+                "max_runtime_queue_depth": self.max_runtime_queue_depth,
+                "max_reader_return_ms": self.max_reader_return_ns.map(ns_to_ms),
                 "sampled_seconds": self.sampled,
                 "observed_seconds": self.observed,
                 "unobserved_ms": missing,
@@ -70,6 +76,23 @@ impl PoolWindow {
             gaps,
         )
     }
+}
+
+fn ns_to_ms(ns: u64) -> f64 {
+    ns as f64 / 1e6
+}
+
+fn marker_unsigned(point: &NumberDataPoint, name: &str) -> Option<u64> {
+    point
+        .attributes
+        .iter()
+        .find(|a| a.key == name)
+        .and_then(|a| a.value.as_ref())
+        .and_then(|a| a.value.as_ref())
+        .and_then(|v| match v {
+            any_value::Value::IntValue(n) => u64::try_from(*n).ok(),
+            _ => None,
+        })
 }
 
 pub(super) struct PoolWindows {
@@ -194,19 +217,25 @@ impl PoolWindows {
                 ("sqlite.observation.sampled_seconds", &mut window.sampled),
                 ("sqlite.observation.observed_seconds", &mut window.observed),
             ] {
-                if let Some(n) = point
-                    .attributes
-                    .iter()
-                    .find(|a| a.key == name)
-                    .and_then(|a| a.value.as_ref())
-                    .and_then(|a| a.value.as_ref())
-                    .and_then(|v| match v {
-                        any_value::Value::IntValue(n) => u64::try_from(*n).ok(),
-                        _ => None,
-                    })
-                {
+                if let Some(n) = marker_unsigned(point, name) {
                     *target = Some(target.unwrap_or_default().saturating_add(n));
                 }
+            }
+            for (name, target) in [
+                (
+                    "sqlite.observation.max_sampler_lag_ns",
+                    &mut window.max_sampler_lag_ns,
+                ),
+                (
+                    "sqlite.observation.max_runtime_queue_depth",
+                    &mut window.max_runtime_queue_depth,
+                ),
+                (
+                    "sqlite.observation.max_reader_return_ns",
+                    &mut window.max_reader_return_ns,
+                ),
+            ] {
+                *target = (*target).max(marker_unsigned(point, name));
             }
         }
         if !is_reserved(&namespace)

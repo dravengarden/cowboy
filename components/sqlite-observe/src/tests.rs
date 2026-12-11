@@ -97,6 +97,70 @@ fn holder(observer: &Observer) -> holder::Holder {
     observer.holder.read()
 }
 
+#[tokio::test]
+async fn sqlite_observe_reader_handoff_is_not_sql_or_a_previous_lease() {
+    let file = std::env::temp_dir().join(format!(
+        "sqlite-observe-reader-handoff-{}-{}.sqlite",
+        std::process::id(),
+        NEXT.fetch_add(1, Relaxed),
+    ));
+    let mut writer = sqlx::SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(&file)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal),
+    )
+    .await
+    .unwrap();
+    execute(&mut writer, "CREATE TABLE t(x INTEGER)").await;
+    execute(&mut writer, "INSERT INTO t VALUES (1)").await;
+    let observer = Observer::new_reader("reader-handoff::control_read".into());
+    let install = observer.clone();
+    let checkout = observer.clone();
+    let returned = observer.clone();
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .after_connect(move |conn, _| {
+            let install = install.clone();
+            Box::pin(async move {
+                install.install(conn).await;
+                Ok(())
+            })
+        })
+        .before_acquire(move |_, _| {
+            checkout.observe_reader_checkout();
+            Box::pin(std::future::ready(Ok(true)))
+        })
+        .after_release(move |_, _| {
+            returned.observe_reader_return();
+            Box::pin(std::future::ready(Ok(true)))
+        })
+        .connect_with(SqliteConnectOptions::new().filename(&file).read_only(true))
+        .await
+        .unwrap();
+    let mut reader = pool.acquire().await.unwrap();
+    let values = sqlx::query_scalar::<_, i64>("SELECT x FROM t")
+        .fetch_all(&mut *reader)
+        .await
+        .unwrap();
+    assert_eq!(values, [1]);
+    // Deliberately retain the reader after a completed SQLite statement.
+    // This exercises the interval boundary, not the production scheduler.
+    tokio::time::sleep(Duration::from_millis(650)).await;
+    drop(reader);
+    let next = pool.acquire().await.unwrap(); // after_release completed
+    let snap = observer.drain();
+    assert!(snap.sample.max_reader_return_ns.unwrap() >= 600_000_000);
+    assert!(snap.rows.iter().all(|row| row.exec.sum_ns < 600_000_000));
+    drop(next);
+    let again = pool.acquire().await.unwrap();
+    assert_eq!(observer.drain().sample.max_reader_return_ns, None);
+    drop(again);
+    pool.close().await;
+    writer.close().await.unwrap();
+    std::fs::remove_file(file).unwrap();
+}
+
 #[test]
 fn sqlite_observe_count_based_schedule() {
     let expected = [1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100, 100, 100];

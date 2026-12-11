@@ -5,9 +5,11 @@
 
 mod acquisition;
 mod action;
+mod completion;
 mod holder;
 mod hooks;
 mod origin;
+mod reader_handoff;
 mod stats;
 mod timeout;
 pub use acquisition::PoolLane;
@@ -92,6 +94,7 @@ fn now() -> u64 {
 pub struct Observer {
     namespace: String,
     read_reservations: bool,
+    reader_handoff: Option<Arc<reader_handoff::ReaderHandoff>>,
     holder: Arc<holder::Slot>,
     connections: Mutex<Vec<Weak<ConnState>>>,
     retired: Arc<crossbeam_queue::ArrayQueue<Arc<ConnState>>>,
@@ -106,9 +109,19 @@ impl Observer {
     }
 
     pub fn new_main(namespace: String, read_reservations: bool) -> Arc<Self> {
+        Self::new_pool(namespace, read_reservations, false)
+    }
+
+    /// Only for a reserved pool with exactly one physical connection.
+    pub fn new_reader(namespace: String) -> Arc<Self> {
+        Self::new_pool(namespace, false, true)
+    }
+
+    fn new_pool(namespace: String, read_reservations: bool, reader: bool) -> Arc<Self> {
         let observer = Arc::new(Self {
             namespace,
             read_reservations,
+            reader_handoff: reader.then(|| Arc::new(reader_handoff::ReaderHandoff::default())),
             holder: Default::default(),
             connections: Mutex::new(Vec::new()),
             retired: Arc::new(crossbeam_queue::ArrayQueue::new(64)),
@@ -119,6 +132,23 @@ impl Observer {
         });
         POOLS.lock().unwrap().push(Arc::downgrade(&observer));
         observer
+    }
+
+    /// Call in the reader pool's after_release hook, before its usual ping.
+    /// Absence of a traced statement (or physical replacement) is not a
+    /// measured handoff. No connection acquisition or policy change.
+    pub fn observe_reader_return(&self) {
+        if let Some(handoff) = &self.reader_handoff {
+            handoff.returned(now());
+        }
+    }
+
+    /// Called by the reserved pool's before_acquire hook after its normal
+    /// ping. Exclude a late PROFILE from the previous lease.
+    pub fn observe_reader_checkout(&self) {
+        if let Some(handoff) = &self.reader_handoff {
+            handoff.reset_lease();
+        }
     }
     pub async fn install(self: &Arc<Self>, conn: &mut sqlx::SqliteConnection) {
         if hooks::install(self, conn).await.is_err() {
@@ -163,7 +193,10 @@ impl Observer {
             sample.observed_seconds = 0;
             sample.sampled_seconds = 0;
             sample.max_used = sample.used;
+            sample.max_sampler_lag_ns = None;
+            sample.max_runtime_queue_depth = None;
         }
+        snapshot.sample.max_reader_return_ns = self.reader_handoff.as_ref().and_then(|h| h.drain());
         let mut conns: Vec<_> = {
             let mut registry = self.connections.lock().unwrap();
             registry.retain(|conn| conn.strong_count() > 0);
@@ -193,6 +226,9 @@ pub struct PoolSample {
     pub max_used: u64,
     pub observed_seconds: u64,
     pub sampled_seconds: u64,
+    pub max_sampler_lag_ns: Option<u64>,
+    pub max_runtime_queue_depth: Option<u64>,
+    pub max_reader_return_ns: Option<u64>,
     pub db_bytes: Option<u64>,
     pub wal_bytes: Option<u64>,
     pub freelist: Option<u64>,
@@ -252,10 +288,19 @@ impl Observer {
             let mut seconds = 0u64;
             tick.tick().await;
             loop {
-                tick.tick().await;
+                let scheduled = tick.tick().await;
                 if weak.strong_count() == 0 || pool.is_closed() {
                     break;
                 }
+                let runtime = (storage_metrics && observer.read_reservations).then(|| {
+                    let lag = tokio::time::Instant::now()
+                        .saturating_duration_since(scheduled)
+                        .as_nanos() as u64;
+                    let queue = tokio::runtime::Handle::current()
+                        .metrics()
+                        .global_queue_depth() as u64;
+                    (lag, queue)
+                });
                 let idle = pool.num_idle() as u64;
                 let size = pool.size();
 
@@ -267,6 +312,11 @@ impl Observer {
                         pool.options().get_max_connections(),
                         observer.fully_observed(),
                     );
+                    if let Some((lag, queue)) = runtime {
+                        sample.max_sampler_lag_ns = sample.max_sampler_lag_ns.max(Some(lag));
+                        sample.max_runtime_queue_depth =
+                            sample.max_runtime_queue_depth.max(Some(queue));
+                    }
                 }
                 seconds += 1;
                 if storage_metrics && seconds.is_multiple_of(300) {

@@ -93,8 +93,10 @@ struct Reader {
 
 impl Reader {
     async fn open(path: &Path, namespace: String) -> Result<Self> {
-        let observer = Observer::new(namespace);
+        let observer = Observer::new_reader(namespace);
         let installer = observer.clone();
+        let return_observer = observer.clone();
+        let checkout_observer = observer.clone();
         // Fresh options, NEVER clone the writer's journal, synchronous or
         // auto-vacuum setup. Both initial open and replacement must succeed
         // while another handle owns the WAL write lock.
@@ -113,6 +115,14 @@ impl Reader {
                     observer.install(conn).await;
                     Ok(())
                 })
+            })
+            .before_acquire(move |_, _| {
+                checkout_observer.observe_reader_checkout();
+                Box::pin(std::future::ready(Ok(true)))
+            })
+            .after_release(move |_, _| {
+                return_observer.observe_reader_return();
+                Box::pin(std::future::ready(Ok(true)))
             })
             .connect_with(options)
             .await

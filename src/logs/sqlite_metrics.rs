@@ -255,11 +255,26 @@ impl Interval {
         let max_used = self.sample.max_used.max(snap.sample.max_used);
         let observed_seconds = self.sample.observed_seconds + snap.sample.observed_seconds;
         let sampled_seconds = self.sample.sampled_seconds + snap.sample.sampled_seconds;
+        let max_sampler_lag_ns = self
+            .sample
+            .max_sampler_lag_ns
+            .max(snap.sample.max_sampler_lag_ns);
+        let max_runtime_queue_depth = self
+            .sample
+            .max_runtime_queue_depth
+            .max(snap.sample.max_runtime_queue_depth);
+        let max_reader_return_ns = self
+            .sample
+            .max_reader_return_ns
+            .max(snap.sample.max_reader_return_ns);
         self.sample = snap.sample;
         self.sample.sampled_seconds = sampled_seconds;
         self.sample.observed_seconds = observed_seconds;
         self.sample.saturated = saturated;
         self.sample.max_used = max_used;
+        self.sample.max_sampler_lag_ns = max_sampler_lag_ns;
+        self.sample.max_runtime_queue_depth = max_runtime_queue_depth;
+        self.sample.max_reader_return_ns = max_reader_return_ns;
         let admitted = caps.reserve_outliers(snap.outliers.len());
         self.dropped += (snap.outliers.len() - admitted) as u64;
         for outlier in snap.outliers.into_iter().take(admitted) {
@@ -446,6 +461,26 @@ fn observation_attributes(
     ] {
         attributes.extend(super::data::scalar(key, &serde_json::json!(seconds)));
     }
+    // Bounded phase observations on the existing marker, absent from
+    // historical intervals and intervals without the measured endpoint.
+    for (key, value) in [
+        (
+            "sqlite.observation.max_sampler_lag_ns",
+            sample.max_sampler_lag_ns,
+        ),
+        (
+            "sqlite.observation.max_runtime_queue_depth",
+            sample.max_runtime_queue_depth,
+        ),
+        (
+            "sqlite.observation.max_reader_return_ns",
+            sample.max_reader_return_ns,
+        ),
+    ] {
+        if let Some(n) = value {
+            attributes.extend(super::data::scalar(key, &serde_json::json!(n)));
+        }
+    }
     if let Some(peak) = peak {
         attributes.extend(peak_hold_attributes(peak));
     }
@@ -475,6 +510,8 @@ const PEAK_GAP_FIELDS: &[&str] = &[
     "gap_from_site",
     "gap_to_site",
     "gap_next_dispatch_ms",
+    "gap_previous_return_ms",
+    "gap_ended_at_ms",
 ];
 
 fn peak_hold_attributes(peak: &sqlite_observe::Outlier) -> Vec<KeyValue> {
@@ -497,6 +534,8 @@ fn peak_hold_attributes(peak: &sqlite_observe::Outlier) -> Vec<KeyValue> {
         json!(peak.gap_from_site),
         json!(peak.gap_to_site),
         json!(peak.gap_next_dispatch_ms),
+        json!(peak.gap_previous_return_ms),
+        json!(peak.gap_ended_at_ms),
     ];
     base.iter()
         .zip(PEAK_HOLD_FIELDS)
@@ -888,6 +927,8 @@ mod tests {
         assert_eq!(exported["gap_to_site"], format!("{}:{next_line}", file!()));
         let dispatch = exported["gap_next_dispatch_ms"].as_f64().unwrap();
         assert!((0.0..=gap).contains(&dispatch));
+        let returned = exported["gap_previous_return_ms"].as_f64().unwrap();
+        assert!(gap - returned - dispatch >= 600.0);
         let setup = exported["action_setup_ms"].as_f64().unwrap();
         assert!((0.0..=hold.idle_ms).contains(&setup));
         assert!(hold.action_ms >= 600.0);
@@ -913,6 +954,98 @@ mod tests {
             peaks[0]["longest_idle_gap_ms"],
             exported["longest_idle_gap_ms"]
         );
+    }
+
+    #[tokio::test]
+    async fn sqlite_observe_previous_return_phase_distinguishes_caller_work() {
+        use sqlite_observe::{ErrorScope, Observer, OriginLayer};
+        use sqlx::{
+            Connection,
+            sqlite::{SqliteConnectOptions, SqliteJournalMode},
+        };
+        use tracing_subscriber::prelude::*;
+        let _subscriber =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(OriginLayer));
+        let dir = tempfile::tempdir().unwrap();
+        let opts = SqliteConnectOptions::new()
+            .filename(dir.path().join("handoff.sqlite"))
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal);
+        let observer = Observer::new("handoff".into());
+        let mut conn = sqlx::SqliteConnection::connect_with(&opts).await.unwrap();
+        observer.install(&mut conn).await;
+        sqlx::query("CREATE TABLE t(x INTEGER)")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        // Controlled delay after SQLite PROFILE but before the observed
+        // execution future returns. No claim that the fixture is a
+        // production scheduler reproduction.
+        let previous = ErrorScope::new();
+        previous
+            .run(async {
+                let rows = sqlx::query("SELECT x FROM t").fetch_all(&mut conn).await?;
+                tokio::time::sleep(Duration::from_millis(650)).await;
+                Ok(rows)
+            })
+            .await
+            .unwrap();
+        let next = ErrorScope::new();
+        next.run(sqlx::query("INSERT INTO t VALUES (1)").execute(&mut conn))
+            .await
+            .unwrap();
+        sqlx::query("COMMIT").execute(&mut conn).await.unwrap();
+        let snap = observer.drain();
+        let hold = snap
+            .outliers
+            .iter()
+            .find(|record| record.kind == "hold")
+            .unwrap();
+        let evidence = serde_json::to_value(hold).unwrap();
+        let gap = evidence["longest_idle_gap_ms"].as_f64().unwrap();
+        let returned = evidence["gap_previous_return_ms"]
+            .as_f64()
+            .expect("the prior observed query completion must be separated from caller work");
+        let dispatch = evidence["gap_next_dispatch_ms"].as_f64().unwrap();
+        assert!(returned >= 600.0 && returned + dispatch <= gap + 0.001);
+        let end_ms = evidence["gap_ended_at_ms"]
+            .as_i64()
+            .expect("local monotonic-to-observation timestamp");
+        assert!((now_ms() - 10_000..=now_ms() + 100).contains(&end_ms));
+        // A single ErrorScope can wrap a multi-statement driver execution.
+        // Its terminal return cannot be attributed to one constituent row.
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        let multi = ErrorScope::new();
+        multi
+            .run(async {
+                sqlx::raw_sql("INSERT INTO t VALUES (2); INSERT INTO t VALUES (3)")
+                    .execute(&mut conn)
+                    .await?;
+                tokio::time::sleep(Duration::from_millis(650)).await;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        ErrorScope::new()
+            .run(sqlx::query("INSERT INTO t VALUES (4)").execute(&mut conn))
+            .await
+            .unwrap();
+        sqlx::query("COMMIT").execute(&mut conn).await.unwrap();
+        let snap = observer.drain();
+        let hold = snap
+            .outliers
+            .iter()
+            .find(|record| record.kind == "hold")
+            .unwrap();
+        assert!(hold.longest_idle_gap_ms.unwrap() >= 600.0);
+        assert_eq!(hold.gap_previous_return_ms, None);
     }
 
     #[tokio::test]
@@ -1113,6 +1246,19 @@ mod tests {
                     marker.push(text("sqlite.observation.complete", "true"));
                     if reserves {
                         marker.push(text("sqlite.observation.read_reservations", "true"));
+                        marker.extend(super::super::data::scalar(
+                            "sqlite.observation.max_sampler_lag_ns",
+                            &serde_json::json!(400_000_000),
+                        ));
+                        marker.extend(super::super::data::scalar(
+                            "sqlite.observation.max_runtime_queue_depth",
+                            &serde_json::json!(23),
+                        ));
+                    } else if pool_windows::is_reserved(name) {
+                        marker.extend(super::super::data::scalar(
+                            "sqlite.observation.max_reader_return_ns",
+                            &serde_json::json!(2_000_000_000_u64),
+                        ));
                     }
                     for key in [
                         "sqlite.observation.sampled_seconds",
@@ -1162,10 +1308,16 @@ mod tests {
         let historical = overview(&store, 1000, 1500).unwrap();
         assert_eq!(historical["pools"].as_object().unwrap().len(), 1);
         assert_eq!(historical["complete"], true);
+        assert!(historical["pools"]["matrix"]["max_sampler_lag_ms"].is_null());
         let mixed = overview(&store, 1000, 2000).unwrap();
         assert_eq!(mixed["saturation_seconds"].as_f64(), Some(3.0));
         assert_eq!(mixed["pools"]["matrix"]["max_used"], 10);
         assert_eq!(mixed["pools"]["matrix"]["complete"], true);
+        assert_eq!(
+            mixed["pools"]["matrix"]["max_sampler_lag_ms"].as_f64(),
+            Some(400.0)
+        );
+        assert_eq!(mixed["pools"]["matrix"]["max_runtime_queue_depth"], 23);
         let control = &mixed["pools"]["matrix::control_read"];
         assert_eq!(control["complete"], true);
         assert_eq!(control["expected_from_ms"], 1500);
@@ -1173,6 +1325,7 @@ mod tests {
         assert_eq!(control["max_used"], 1);
         assert_eq!(control["sampled_seconds"], 60);
         assert_eq!(control["observed_seconds"], 60);
+        assert_eq!(control["max_reader_return_ms"].as_f64(), Some(2000.0));
         let content = &mixed["pools"]["matrix::content_read"];
         assert_eq!(content["expected_from_ms"], 1500);
         assert_eq!(content["unobserved_ms"], 500);
@@ -1184,6 +1337,7 @@ mod tests {
         assert_eq!(complete["complete"], true);
         // The coverage lookahead is not a counter receipt.
         assert!(complete["pools"]["matrix::content_read"]["sampled_seconds"].is_null());
+        assert!(complete["pools"]["matrix::content_read"]["max_reader_return_ms"].is_null());
     }
 
     #[test]
@@ -1207,6 +1361,8 @@ mod tests {
                         sample: sqlite_observe::PoolSample {
                             sampled_seconds: sampled / drains + u64::from(i < sampled % drains),
                             observed_seconds: observed / drains + u64::from(i < observed % drains),
+                            max_sampler_lag_ns: (i == 0).then_some(2_000_000),
+                            max_runtime_queue_depth: (i == 0).then_some(17),
                             ..Default::default()
                         },
                         unobserved: if i == 0 { unobserved } else { 0 },
@@ -1230,6 +1386,14 @@ mod tests {
             assert_eq!(
                 marker.attributes["sqlite.observation.observed_seconds"],
                 observed
+            );
+            assert_eq!(
+                marker.attributes["sqlite.observation.max_sampler_lag_ns"],
+                2_000_000
+            );
+            assert_eq!(
+                marker.attributes["sqlite.observation.max_runtime_queue_depth"],
+                17
             );
         }
     }
@@ -1357,6 +1521,8 @@ mod tests {
                                 gap_from_site: Some("components/store/src/store/provider_accounts/logins/native_selection.rs:177".into()),
                                 gap_to_site: Some("components/store/src/store/provider_accounts/logins/native_selection.rs:233".into()),
                                 gap_next_dispatch_ms: Some(830.0),
+                                gap_previous_return_ms: Some(30.0),
+                                gap_ended_at_ms: Some(1796976000123),
                                 last_fingerprint: 444,
                                 busy_timeout: false,
                                 error_code: None,
@@ -1393,6 +1559,9 @@ mod tests {
                                     db_bytes: primary.then_some(100000),
                                     wal_bytes: primary.then_some(10000),
                                     freelist: primary.then_some(2),
+                                    max_sampler_lag_ns: primary.then_some(400_000_000),
+                                    max_runtime_queue_depth: primary.then_some(23),
+                                    max_reader_return_ns: (!primary).then_some(2000_000_000),
                                 },
                                 ..Default::default()
                             },

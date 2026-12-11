@@ -52,8 +52,11 @@ fn result<D: Database, T>(
             scope.enter()
         });
         let result = future.as_mut().poll(cx);
-        if let (Some(scope), std::task::Poll::Ready(Err(error))) = (&scope, &result) {
-            scope.observe(error);
+        if let (Some(scope), std::task::Poll::Ready(value)) = (&scope, &result) {
+            scope.mark_ready();
+            if let Err(error) = value {
+                scope.observe(error);
+            }
         }
         result
     })
@@ -73,6 +76,9 @@ fn stream<'e, D: Database, T: 'e>(
         let result = stream.as_mut().poll_next(cx);
         if let std::task::Poll::Ready(Some(Err(error))) = &result {
             scope.observe(error);
+        }
+        if matches!(result, std::task::Poll::Ready(None)) {
+            scope.mark_ready();
         }
         result
     })

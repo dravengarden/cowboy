@@ -35,6 +35,18 @@ retain the longest observed PROFILE-to-next-STMT gap with the two
 sanitized fingerprints and compile-time source sites. The optional
 next-dispatch measurement bounds the next execution's first poll through
 its trace start only when that poll follows the previous PROFILE.
+When a single observed execution has a generation-matched return before
+that next poll, retain its PROFILE-to-return bound separately (zero if the
+result returned before PROFILE). Multi-statement, unobserved or incomplete
+executions do not fabricate a return boundary. Estimate the gap's end on
+the local observation clock from the monotonic trace timestamp.
+For each single-handle read reserve, retain the largest observed latest
+PROFILE-to-return-hook interval before the ordinary SQLx return ping;
+clear pending observations at checkout and physical replacement. The
+existing main sampler also retains its maximum scheduled-tick lateness
+and sampled global runtime queue depth. These maxima use the same bounded
+used-connection marker and requested receipt window, not new streams or
+proof of a specific scheduler cause.
 Measure observer action-handoff setup separately from the action body;
 both are subsets of idle time. These are wall-clock phase bounds, not
 attribution of pure CPU, scheduling or application execution. Omit
@@ -52,6 +64,10 @@ Source: `components/sqlite-observe/src/hooks.rs`, `components/sqlite-observe/src
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_action_guard_unwind_and_no_leak`
 - Verified-by: `test:src/logs/sqlite_metrics.rs::sqlite_observe_peak_holder_survives_daily_detail_exhaustion`
 - Verified-by: `test:src/logs/sqlite_metrics.rs::sqlite_observe_longest_interstatement_gap_identifies_actual_idle_boundary`
+- Verified-by: `test:src/logs/sqlite_metrics.rs::sqlite_observe_previous_return_phase_distinguishes_caller_work`
+- Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_reader_handoff_is_not_sql_or_a_previous_lease`
+- Verified-by: `test:components/sqlite-observe/src/reader_handoff.rs::sqlite_observe_reader_late_profile_is_cleared_at_checkout`
+- Verified-by: `test:components/sqlite-observe/src/completion.rs::sqlite_observe_stale_completion_cannot_overwrite_newer_statement`
 - Verified-by: `test:src/logs/sqlite_metrics.rs::sqlite_observe_reserved_pool_markers_coverage_and_legacy_saturation`
 - Verified-by: `test:src/logs/sqlite_metrics.rs::sqlite_observe_daily_caps`
 - Verified-by: `test:components/store/src/store/read_reservations/tests.rs::sqlite_read_reservation_open_recycle_and_independent_admission`

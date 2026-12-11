@@ -1,7 +1,8 @@
+use crate::completion::CompletionSlot;
 use std::cell::RefCell;
 use std::future::Future;
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use tracing::{
@@ -59,6 +60,9 @@ struct ExecutionMarker {
     timeout: AtomicBool,
     first_poll: AtomicU64,
     site: SourceSite,
+    completion_claimed: AtomicBool,
+    completion_ambiguous: AtomicBool,
+    completion: OnceLock<(Arc<CompletionSlot>, u64)>,
 }
 
 #[derive(Clone)]
@@ -89,6 +93,24 @@ pub(crate) fn mark_timeout() {
             marker.timeout.store(true, Ordering::Release);
         }
     });
+}
+
+/// Attach a statement to the caller's existing execution marker at STMT,
+/// before it can return a row. A scope used for multiple statements cannot
+/// supply a reliable individual return boundary. Only the first claimant
+/// writes the OnceLock, so the callback never waits for its initialization.
+pub(crate) fn bind_statement_completion(slot: &Arc<CompletionSlot>, token: u64) -> bool {
+    ORIGINS.with(|s| {
+        let entries = s.borrow();
+        let Some(marker) = entries.last().and_then(|e| e.execution.as_ref()) else {
+            return false;
+        };
+        if marker.completion_claimed.swap(true, Ordering::AcqRel) {
+            marker.completion_ambiguous.store(true, Ordering::Release);
+            return false;
+        }
+        slot.prepare(token) && marker.completion.set((Arc::clone(slot), token)).is_ok()
+    })
 }
 
 /// One SQLx execution, propagated to its worker with the existing tracing span.
@@ -151,6 +173,16 @@ impl ErrorScope {
             );
         }
     }
+    /// The observed execution boundary, not a SQLite worker timestamp.
+    /// Dropped futures and incomplete streams have no return measurement.
+    pub fn mark_ready(&self) {
+        if let Some(marker) = &self.execution
+            && !marker.completion_ambiguous.load(Ordering::Acquire)
+            && let Some((slot, token)) = marker.completion.get()
+        {
+            slot.complete(*token, crate::now());
+        }
+    }
     pub fn observe(&self, error: &sqlx::Error) {
         self.errors.observe(
             error,
@@ -170,29 +202,27 @@ impl ErrorScope {
         future: impl Future<Output = Result<T, E>>,
     ) -> Result<T, E> {
         self.mark_polled();
-        future
-            .instrument(self.span.clone())
-            .await
-            .inspect_err(|error| {
-                let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
-                while let Some(err) = cause {
-                    if let Some(sql) = err.downcast_ref::<sqlx::Error>() {
-                        self.observe(sql);
-                        break;
-                    }
-                    cause = err.source();
+        let result = future.instrument(self.span.clone()).await;
+        self.mark_ready();
+        result.inspect_err(|error| {
+            let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
+            while let Some(err) = cause {
+                if let Some(sql) = err.downcast_ref::<sqlx::Error>() {
+                    self.observe(sql);
+                    break;
                 }
-            })
+                cause = err.source();
+            }
+        })
     }
     pub async fn run<T>(
         &self,
         future: impl Future<Output = Result<T, sqlx::Error>>,
     ) -> Result<T, sqlx::Error> {
         self.mark_polled();
-        future
-            .instrument(self.span.clone())
-            .await
-            .inspect_err(|e| self.observe(e))
+        let result = future.instrument(self.span.clone()).await;
+        self.mark_ready();
+        result.inspect_err(|e| self.observe(e))
     }
 }
 impl Default for ErrorScope {
@@ -225,6 +255,9 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for OriginLayer {
                     timeout: AtomicBool::new(false),
                     first_poll: AtomicU64::new(0),
                     site,
+                    completion_claimed: AtomicBool::new(false),
+                    completion_ambiguous: AtomicBool::new(false),
+                    completion: OnceLock::new(),
                 }));
                 return;
             }

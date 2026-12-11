@@ -1,5 +1,6 @@
 use crate::{
     Observer, Snapshot,
+    completion::CompletionSlot,
     holder::{Holder, Slot},
     now,
     origin::SourceSite,
@@ -31,6 +32,7 @@ struct Statement {
     timed_out: bool,
     active: bool,
     site: SourceSite,
+    completion_token: u64,
 }
 
 /// One completed PROFILE -> next top-level STMT boundary while the same
@@ -41,6 +43,7 @@ struct Endpoint {
     at: u64,
     fingerprint: u64,
     site: SourceSite,
+    completion_token: u64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -49,6 +52,7 @@ struct IdleGap {
     from: Endpoint,
     to: Endpoint,
     next_dispatch_ns: Option<u64>,
+    previous_return_ns: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -62,18 +66,26 @@ struct Hold {
     longest_gap: IdleGap,
 }
 impl Hold {
-    fn next_statement(&mut self, next: Endpoint, first_poll: u64) {
+    fn next_statement(&mut self, next: Endpoint, first_poll: u64, completion: &CompletionSlot) {
         let prev = self.last_profile;
         let ns = next.at.saturating_sub(prev.at);
         if prev.at != 0 && ns > self.longest_gap.ns {
+            let ordered = prev.at <= first_poll && first_poll <= next.at;
             self.longest_gap = IdleGap {
                 ns,
                 from: prev,
                 to: next,
                 // If both statements come from one SQLx execution the first
                 // poll predates PROFILE. Do not misattribute that gap.
-                next_dispatch_ns: (prev.at <= first_poll && first_poll <= next.at)
-                    .then(|| next.at - first_poll),
+                next_dispatch_ns: ordered.then(|| next.at - first_poll),
+                // Some single-row SQLx reads return before resetting the
+                // statement (PROFILE). Zero means the return was no later
+                // than PROFILE; a missing mark is never interpreted as zero.
+                previous_return_ns: ordered
+                    .then(|| completion.returned_at(prev.completion_token))
+                    .flatten()
+                    .filter(|returned| *returned <= first_poll)
+                    .map(|returned| returned.saturating_sub(prev.at)),
             };
         }
     }
@@ -82,6 +94,7 @@ impl Hold {
 struct Local {
     statement: Statement,
     hold: Option<Hold>,
+    completion_token: u64,
 }
 pub(crate) struct ConnState {
     pub(crate) id: u64,
@@ -93,6 +106,8 @@ pub(crate) struct ConnState {
     pub(crate) timeout: AtomicU32,
     pub(crate) action_ns: AtomicU64,
     pub(crate) action_setup_ns: AtomicU64,
+    completion: Arc<CompletionSlot>,
+    reader_handoff: Option<Arc<crate::reader_handoff::ReaderHandoff>>,
     cells: Box<[Cell]>,
     local: UnsafeCell<Local>,
     ring: ArrayQueue<RawOutlier>,
@@ -153,12 +168,25 @@ pub struct Outlier {
     pub gap_to_site: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gap_next_dispatch_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gap_previous_return_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gap_ended_at_ms: Option<i64>,
     pub last_fingerprint: u64,
     pub busy_timeout: bool,
     pub error_code: Option<i32>,
 }
 fn ms(ns: u64) -> f64 {
     ns as f64 / 1e6
+}
+
+/// The local observation clock, estimated from this process's monotonic
+/// gap endpoint at drain time. Not a cross-host clock or exact wall time.
+fn local_wall_ms(at: u64) -> Option<i64> {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    let elapsed = Duration::from_nanos(now().saturating_sub(at));
+    let wall = SystemTime::now().checked_sub(elapsed)?;
+    i64::try_from(wall.duration_since(UNIX_EPOCH).ok()?.as_millis()).ok()
 }
 
 impl ConnState {
@@ -245,6 +273,9 @@ impl ConnState {
         }
         s.active = false;
         let at = now();
+        if let Some(reader) = &self.reader_handoff {
+            reader.profile(at);
+        }
         let exec = at.saturating_sub(s.start).saturating_sub(s.wait);
         let cell = &self.cells[s.index];
         cell.exec.add(exec, false);
@@ -289,6 +320,7 @@ impl ConnState {
                 at,
                 fingerprint: s.key.hash,
                 site: s.site,
+                completion_token: s.completion_token,
             };
             if !writing {
                 self.finish_hold(local.hold.take().unwrap(), at, s.key.hash);
@@ -370,6 +402,8 @@ impl ConnState {
                 gap_from_site: o.gap.from.site.display(),
                 gap_to_site: o.gap.to.site.display(),
                 gap_next_dispatch_ms: o.gap.next_dispatch_ns.map(ms),
+                gap_previous_return_ms: o.gap.previous_return_ns.map(ms),
+                gap_ended_at_ms: (o.gap.ns > 0).then(|| local_wall_ms(o.gap.to.at)).flatten(),
                 last_fingerprint: o.last,
                 busy_timeout: o.timed_out,
                 error_code: o.timed_out.then_some(ffi::SQLITE_BUSY),
@@ -549,16 +583,36 @@ unsafe fn trace_inner(mask: u32, ctx: *mut c_void, p: *mut c_void) -> i32 {
                                 at,
                                 fingerprint: key.hash,
                                 site,
+                                ..Default::default()
                             },
                             first_poll,
+                            &state.completion,
                         );
                     }
+                    // Observe inside a write hold or a statement that can
+                    // begin one. Bind before the first result is emitted,
+                    // since a SELECT may return before its PROFILE callback.
+                    let completion_token = if (local.hold.is_some()
+                        || unsafe { ffi::sqlite3_stmt_readonly(stmt) } == 0)
+                        && local.completion_token < (u64::MAX >> 2)
+                    {
+                        local.completion_token += 1;
+                        let token = local.completion_token;
+                        if crate::origin::bind_statement_completion(&state.completion, token) {
+                            token
+                        } else {
+                            0
+                        }
+                    } else {
+                        0
+                    };
                     local.statement = Statement {
                         key,
                         index,
                         start: at,
                         active: true,
                         site,
+                        completion_token,
                         ..Default::default()
                     };
                 }
@@ -620,6 +674,8 @@ pub(crate) async fn install(
         timeout: AtomicU32::new(15000),
         action_ns: AtomicU64::new(0),
         action_setup_ns: AtomicU64::new(0),
+        completion: Arc::new(CompletionSlot::default()),
+        reader_handoff: observer.reader_handoff.clone(),
         cells: (0..SLOTS).map(|_| Cell::default()).collect(),
         local: UnsafeCell::new(Local::default()),
         ring: ArrayQueue::new(64),
@@ -660,6 +716,9 @@ pub(crate) async fn install(
             ));
         }
         ffi::sqlite3_rollback_hook(db, Some(rollback), ctx);
+    }
+    if let Some(reader) = &state.reader_handoff {
+        reader.reset_lease();
     }
     let mut registry = observer.connections.lock().unwrap();
     registry.retain(|conn| conn.strong_count() > 0);
