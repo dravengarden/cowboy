@@ -135,7 +135,13 @@ impl Store {
     pub async fn close_for_test(&self) {
         match &self.backend {
             StorageBackend::Postgres(backend) => backend.pool.close().await,
-            StorageBackend::Sqlite(backend) => backend.pool.close().await,
+            StorageBackend::Sqlite(backend) => {
+                if let Some(readers) = &backend.reservations {
+                    tokio::join!(backend.pool.close(), readers.close());
+                } else {
+                    backend.pool.close().await;
+                }
+            }
         }
     }
 

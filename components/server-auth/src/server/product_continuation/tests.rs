@@ -240,3 +240,127 @@ async fn only_verified_explicit_local_mode_can_capture_local_continuation() {
     assert!(captured.current(h.auth()).await.is_none());
     assert!(ProductContinuation::capture(local, None, &HeaderMap::new()).is_err());
 }
+
+#[tokio::test]
+async fn sqlite_reserved_product_credentials_progress_and_revalidate_under_writer_contention() {
+    use crate::store::fixtures::SqliteMainContention;
+    use std::time::Duration;
+
+    for kind in ["cookie", "token", "device"] {
+        let h = Harness::file_backed().await;
+        let uri: Uri = "/api/code/sessions/fixture/file?path=read.txt"
+            .parse()
+            .unwrap();
+        let headers = match kind {
+            "cookie" => h.cookie().await,
+            "token" => h.token().await,
+            _ => {
+                let key = crate::client_auth::new_signing_key().unwrap();
+                let public = crate::client_auth::public_key_to_base64(&key);
+                let device = "d".repeat(32);
+                crate::server::persist_fixture_device(&h.store, &h.user.id, &device, &public).await;
+                let (token, _) = h
+                    .devices
+                    .issue(&device, &h.user.id, &public, auth_now_ms())
+                    .unwrap();
+                let mut headers = HeaderMap::new();
+                headers.insert(
+                    header::AUTHORIZATION,
+                    format!("Bearer {token}").parse().unwrap(),
+                );
+                for (name, value) in crate::client_auth::signed_proof_headers(
+                    &key,
+                    &device,
+                    &token,
+                    "GET",
+                    uri.path_and_query().unwrap().as_str(),
+                    auth_now_ms(),
+                )
+                .unwrap()
+                {
+                    headers.insert(
+                        header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                        value.parse().unwrap(),
+                    );
+                }
+                headers
+            }
+        };
+        let mut held = SqliteMainContention::hold(&h.store).await;
+        let (verified, captured) = tokio::time::timeout(Duration::from_secs(3), async {
+            let verified =
+                resolve_product_api_request_principal(h.auth(), &Method::GET, &uri, &headers)
+                    .await
+                    .unwrap()
+                    .expect("initial request authentication uses committed reserve");
+            if let Some(session) = &verified.cookie_session {
+                assert!(
+                    ensure_request_product_session_fresh(&h.store, session, &h.authentication)
+                        .await
+                        .is_ok()
+                );
+                let snapshot = product_auth_session_message_for(
+                    Some(&h.store),
+                    &h.hub,
+                    &h.authentication,
+                    "hermetic-read-cookie",
+                )
+                .await
+                .expect("WS cookie snapshot before bootstrap");
+                assert!(snapshot.valid);
+                // The shared login/renewal helper does not consume this lane.
+                assert!(
+                    tokio::time::timeout(
+                        Duration::from_millis(80),
+                        product_session_and_user_from_store_cookie(&h.store, &headers)
+                    )
+                    .await
+                    .is_err()
+                );
+            }
+            let captured =
+                ProductContinuation::capture(h.auth(), Some(&verified), &headers).unwrap();
+            assert_eq!(
+                captured.current(h.auth()).await,
+                Some(verified.principal.clone())
+            );
+            assert!(
+                principal_still_valid_for(
+                    h.auth(),
+                    kind == "cookie",
+                    (kind == "cookie").then_some("hermetic-read-cookie"),
+                    crate::product_auth::bearer_token(&headers).as_deref(),
+                    verified.device_identity.as_ref(),
+                    &verified.principal
+                )
+                .await
+            );
+            (verified, captured)
+        })
+        .await
+        .expect("initial admission, freshness, WS and continuation before holder release");
+        held.assert_held();
+        held.release().await;
+        if kind == "device" {
+            h.store
+                .revoke_user_device_for_user(&h.user.id, &"d".repeat(32), auth_now_ms())
+                .await
+                .unwrap();
+        } else {
+            h.revoke(kind).await;
+        }
+        // The same request/WS authority cannot outlive the committed revoke.
+        assert!(captured.current(h.auth()).await.is_none());
+        assert!(
+            !principal_still_valid_for(
+                h.auth(),
+                kind == "cookie",
+                (kind == "cookie").then_some("hermetic-read-cookie"),
+                crate::product_auth::bearer_token(&headers).as_deref(),
+                verified.device_identity.as_ref(),
+                &verified.principal
+            )
+            .await
+        );
+    }
+}

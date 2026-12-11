@@ -44,10 +44,13 @@ fn result<D: Database, T>(
     future: impl Future<Output = Result<T, Error>>,
     site: Site,
 ) -> impl Future<Output = Result<T, Error>> {
-    let scope = (D::NAME == "SQLite").then(|| ErrorScope::at(site));
+    let scope = (D::NAME == "SQLite").then(|| ErrorScope::for_store(site));
     let mut future = Box::pin(future);
     std::future::poll_fn(move |cx| {
-        let _entered = scope.as_ref().map(ErrorScope::enter);
+        let _entered = scope.as_ref().map(|scope| {
+            scope.mark_polled();
+            scope.enter()
+        });
         let result = future.as_mut().poll(cx);
         if let (Some(scope), std::task::Poll::Ready(Err(error))) = (&scope, &result) {
             scope.observe(error);
@@ -63,8 +66,9 @@ fn stream<'e, D: Database, T: 'e>(
     if D::NAME != "SQLite" {
         return stream;
     }
-    let scope = ErrorScope::at(site);
+    let scope = ErrorScope::for_store(site);
     futures::stream::poll_fn(move |cx| {
+        scope.mark_polled();
         let _entered = scope.enter();
         let result = stream.as_mut().poll_next(cx);
         if let std::task::Poll::Ready(Some(Err(error))) = &result {
@@ -221,11 +225,20 @@ pub async fn begin_with_conn<C: ::sqlx::Connection>(
 ) -> Result<::sqlx::Transaction<'_, C::Database>, Error> {
     result::<C::Database, _>(conn.begin_with(statement), Location::caller()).await
 }
-pub async fn commit<D: Database>(tx: ::sqlx::Transaction<'_, D>) -> Result<(), Error> {
-    result::<D, _>(tx.commit(), Location::caller()).await
+#[track_caller]
+pub fn commit<D: Database>(
+    tx: ::sqlx::Transaction<'_, D>,
+) -> impl Future<Output = Result<(), Error>> + '_ {
+    let site = Location::caller();
+    async move { result::<D, _>(tx.commit(), site).await }
 }
-pub async fn rollback<D: Database>(tx: ::sqlx::Transaction<'_, D>) -> Result<(), Error> {
-    result::<D, _>(tx.rollback(), Location::caller()).await
+
+#[track_caller]
+pub fn rollback<D: Database>(
+    tx: ::sqlx::Transaction<'_, D>,
+) -> impl Future<Output = Result<(), Error>> + '_ {
+    let site = Location::caller();
+    async move { result::<D, _>(tx.rollback(), site).await }
 }
 
 #[cfg(test)]
@@ -318,7 +331,8 @@ mod tests {
                     errors.drain(),
                     sqlite_observe::ProcessErrors {
                         busy: 0,
-                        busy_snapshot: 1
+                        busy_snapshot: 1,
+                        ..Default::default()
                     }
                 );
                 assert_eq!(snap.rows.iter().map(|r| r.timed_out).sum::<u64>(), 1);

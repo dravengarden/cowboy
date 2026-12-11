@@ -13,8 +13,21 @@ pub struct Harness {
 
 impl Harness {
     pub async fn new() -> Self {
+        Self::open(false).await
+    }
+
+    pub async fn file_backed() -> Self {
+        Self::open(true).await
+    }
+
+    async fn open(file_backed: bool) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let store = Store::connect("sqlite::memory:", root.path().join("artifacts"))
+        let url = if file_backed {
+            format!("sqlite://{}", root.path().join("auth.sqlite").display())
+        } else {
+            "sqlite::memory:".to_owned()
+        };
+        let store = Store::connect(&url, root.path().join("artifacts"))
             .await
             .unwrap();
         store.migrate().await.unwrap();

@@ -734,3 +734,98 @@ async fn postgres_call_anchor_repair_contract() {
         .expect("COWBOY_TEST_POSTGRES_URL must name an isolated empty database");
     call_anchor_repair_contract(&url, root.path()).await;
 }
+
+#[tokio::test]
+async fn sqlite_reserved_focused_bootstrap_and_lookup_progress_under_writer_contention() {
+    use crate::store::fixtures::SqliteMainContention;
+    const OWNER: &str = "0123456789abcdef0123456789abcdef";
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::connect(
+        &format!(
+            "sqlite://{}",
+            root.path().join("bootstrap.sqlite").display()
+        ),
+        root.path().join("artifacts"),
+    )
+    .await
+    .unwrap();
+    store.migrate().await.unwrap();
+    store
+        .insert_user(&crate::store::ProductUser {
+            id: OWNER.into(),
+            username: "reader".into(),
+            password_algo: "argon2id".into(),
+            password_hash: "unused-hermetic-fixture".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            disabled_at_ms: None,
+        })
+        .await
+        .unwrap();
+    let mut parent = meta(SESSION);
+    parent.owner_user_id = Some(OWNER.into());
+    store.insert_session(&parent).await.unwrap();
+    let event = Envelope {
+        session_id: SESSION.into(),
+        seq: 1,
+        cmid: None,
+        event: subagent("child", "running", 1, &json!({})),
+    };
+    store
+        .upsert_event_batch(&[event], &HashMap::from([(SESSION.into(), 1)]))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.backfill_subagent_anchors(SESSION).await.unwrap(),
+        Some(1)
+    );
+    store
+        .acknowledge_task(OWNER, SESSION, "task", "marker", 1)
+        .await
+        .unwrap();
+    let lifetime = Lifetime::start_with_cold_parent(&store, true).await;
+    let mut held = SqliteMainContention::hold(&store).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        assert!(
+            lifetime
+                .hub
+                .ensure_resident_for_bootstrap(SESSION)
+                .await
+                .unwrap()
+        );
+        assert!(lifetime.hub.snapshot(SESSION).is_some());
+        let state = background_tasks::subagent_state_for_bootstrap(
+            &lifetime.hub,
+            Some(&store),
+            SESSION,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(state["complete"], true);
+        assert_eq!(state["items"][0]["update"]["sessionId"], "child");
+        let lookup =
+            background_tasks::lookup_items(&lifetime.hub, Some(&store), SESSION, &["child".into()])
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(lookup["items"][0]["status"], "found");
+        let ack = notifications::acknowledgements(Some(&store), OWNER, SESSION)
+            .await
+            .unwrap();
+        assert_eq!(ack, json!([{"task_key":"task","marker":"marker"}]));
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(80),
+                background_tasks::subagent_state(&lifetime.hub, Some(&store), SESSION, None)
+            )
+            .await
+            .is_err()
+        );
+    })
+    .await
+    .expect("foreground bootstrap/lookup committed reads before main writer release");
+    held.assert_held();
+    held.release().await;
+    lifetime.stop().await;
+}

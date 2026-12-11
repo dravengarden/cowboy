@@ -178,3 +178,71 @@ pub async fn try_advance_agent(
         )
         .await
 }
+
+/// Real file-backed WAL admission fixture: one write transaction owns the
+/// lock and every other prewarmed main connection attempts a write. Readers
+/// must prove progress while this guard is retained, not after a timeout
+/// happens to release the writer. This helper is test-support only.
+pub struct SqliteMainContention {
+    pool: sqlx::SqlitePool,
+    holder: sqlx::Transaction<'static, sqlx::Sqlite>,
+    writers: tokio::task::JoinSet<()>,
+}
+
+impl SqliteMainContention {
+    pub async fn hold(store: &Store) -> Self {
+        use super::observed_sql as sql;
+        let TestPool::Sqlite(pool) = store.test_pool() else {
+            panic!("WAL fixture requires SQLite");
+        };
+        let cap = pool.options().get_max_connections();
+        assert!(cap > 1, "WAL fixture requires a file database");
+        let mut warmed = Vec::new();
+        for _ in 0..cap {
+            warmed.push(sql::acquire(pool).await.unwrap());
+        }
+        drop(warmed);
+        let holder = sql::immediate(pool, "fixture::holder").await.unwrap();
+        let mut waiting = Vec::new();
+        for _ in 1..cap {
+            waiting.push(sql::acquire(pool).await.unwrap());
+        }
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(cap as usize));
+        let mut writers = tokio::task::JoinSet::new();
+        for mut conn in waiting {
+            let barrier = barrier.clone();
+            writers.spawn(async move {
+                barrier.wait().await;
+                let waiter = sql::immediate_conn(&mut conn, "fixture::waiter")
+                    .await
+                    .unwrap();
+                sql::rollback(waiter).await.unwrap();
+            });
+        }
+        barrier.wait().await;
+        let mut guard = Self {
+            pool: pool.clone(),
+            holder,
+            writers,
+        };
+        guard.assert_held();
+        guard
+    }
+
+    pub fn assert_held(&mut self) {
+        assert_eq!(self.pool.size(), self.pool.options().get_max_connections());
+        assert_eq!(self.pool.num_idle(), 0);
+        assert!(
+            self.writers.try_join_next().is_none(),
+            "waiting writer finished before holder"
+        );
+    }
+
+    pub async fn release(mut self) {
+        self.assert_held();
+        super::observed_sql::rollback(self.holder).await.unwrap();
+        while let Some(writer) = self.writers.join_next().await {
+            writer.unwrap();
+        }
+    }
+}

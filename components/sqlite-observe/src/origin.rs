@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::future::Future;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use tracing::{
     Instrument, Subscriber,
@@ -19,18 +19,74 @@ pub fn origin<T>(label: &'static str, future: impl Future<Output = T>) -> impl F
     future.instrument(tracing::info_span!(target: "sqlite_observe", "sqlite_origin", label))
 }
 
+// Fixed-size compile-time coordinates. No SQL text or bound values, and no
+// allocation/locking on the SQLite callback path.
+#[derive(Clone, Copy)]
+pub(crate) struct SourceSite {
+    file: [u8; 112],
+    line: u32,
+}
+impl Default for SourceSite {
+    fn default() -> Self {
+        Self {
+            file: [0; 112],
+            line: 0,
+        }
+    }
+}
+impl Visit for SourceSite {
+    fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == "source_file" {
+            let n = value.len().min(self.file.len());
+            self.file[..n].copy_from_slice(&value.as_bytes()[..n]);
+        }
+    }
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        if field.name() == "source_line" {
+            self.line = u32::try_from(value).unwrap_or_default();
+        }
+    }
+}
+impl SourceSite {
+    pub(crate) fn display(self) -> Option<String> {
+        (self.line != 0 && self.file[0] != 0)
+            .then(|| format!("{}:{}", crate::stats::label(&self.file), self.line))
+    }
+}
+
+struct ExecutionMarker {
+    timeout: AtomicBool,
+    first_poll: AtomicU64,
+    site: SourceSite,
+}
+
 #[derive(Clone)]
 struct ScopeEntry {
     label: [u8; 80],
-    timeout: Option<Arc<AtomicBool>>,
+    execution: Option<Arc<ExecutionMarker>>,
 }
-pub(crate) fn current() -> [u8; 80] {
-    ORIGINS.with(|s| s.borrow().last().map(|e| e.label).unwrap_or([0; 80]))
+
+pub(crate) fn current_statement() -> ([u8; 80], SourceSite, u64) {
+    ORIGINS.with(|s| {
+        let s = s.borrow();
+        let Some(entry) = s.last() else {
+            return ([0; 80], SourceSite::default(), 0);
+        };
+        let (site, poll) = entry
+            .execution
+            .as_ref()
+            .map_or((SourceSite::default(), 0), |marker| {
+                (marker.site, marker.first_poll.load(Ordering::Acquire))
+            });
+        (entry.label, site, poll)
+    })
 }
+
 pub(crate) fn mark_timeout() {
     ORIGINS.with(|s| {
-        if let Some(marker) = s.borrow().last().and_then(|e| e.timeout.as_ref()) {
-            marker.store(true, Ordering::Release);
+        if let Some(marker) = s.borrow().last().and_then(|e| e.execution.as_ref()) {
+            marker.timeout.store(true, Ordering::Release);
         }
     });
 }
@@ -39,8 +95,10 @@ pub(crate) fn mark_timeout() {
 /// No callback allocates or locks: the marker is obtained on span entry.
 pub struct ErrorScope {
     span: tracing::Span,
-    timeout: Option<Arc<AtomicBool>>,
+    execution: Option<Arc<ExecutionMarker>>,
     errors: Arc<crate::ErrorCounters>,
+    lane: crate::PoolLane,
+    site: &'static std::panic::Location<'static>,
 }
 impl ErrorScope {
     #[track_caller]
@@ -52,31 +110,66 @@ impl ErrorScope {
     /// values. SQLx's slow-acquire warning inherits this span even when there
     /// was no statement-level origin label and SQLite has not started a query.
     pub fn at(site: &'static std::panic::Location<'static>) -> Self {
+        Self::for_lane(site, crate::PoolLane::Unknown)
+    }
+
+    pub fn for_store(site: &'static std::panic::Location<'static>) -> Self {
+        Self::for_lane(site, crate::PoolLane::current_or_main())
+    }
+
+    fn for_lane(site: &'static std::panic::Location<'static>, lane: crate::PoolLane) -> Self {
         let span = tracing::info_span!(target:"sqlite_observe","sqlite_error_scope",
-            source_file = site.file(), source_line = site.line());
-        let timeout = {
+            source_file = site.file(), source_line = site.line(), pool_lane = lane.as_str());
+        let execution = {
             let _entered = span.enter();
-            ORIGINS.with(|s| s.borrow().last().and_then(|e| e.timeout.clone()))
+            ORIGINS.with(|s| s.borrow().last().and_then(|e| e.execution.clone()))
         };
         Self {
             span,
-            timeout,
+            execution,
             errors: crate::current_errors(),
+            lane,
+            site,
         }
     }
     pub fn enter(&self) -> tracing::span::Entered<'_> {
         self.span.enter()
     }
+
+    /// Mark the actual first poll, not construction or tracing span lookup.
+    /// A later STMT can bound dispatch/prepare time only when this mark lies
+    /// after the preceding PROFILE (not a multi-statement execution).
+    pub fn mark_polled(&self) {
+        if let Some(marker) = &self.execution
+            && marker.first_poll.load(Ordering::Relaxed) == 0
+        {
+            let _ = marker.first_poll.compare_exchange(
+                0,
+                crate::now().max(1),
+                Ordering::Release,
+                Ordering::Relaxed,
+            );
+        }
+    }
     pub fn observe(&self, error: &sqlx::Error) {
         self.errors.observe(
             error,
-            self.timeout.as_ref().map(|m| m.load(Ordering::Acquire)),
+            self.execution
+                .as_ref()
+                .map(|m| m.timeout.load(Ordering::Acquire)),
+            self.lane,
         );
+        if matches!(error, sqlx::Error::PoolTimedOut) {
+            tracing::warn!(target: "sqlite_observe", source_file = self.site.file(),
+                source_line = self.site.line(), pool_lane = self.lane.as_str(),
+                "SQLite pool acquisition timed out");
+        }
     }
     pub async fn run_chain<T, E: std::error::Error + 'static>(
         &self,
         future: impl Future<Output = Result<T, E>>,
     ) -> Result<T, E> {
+        self.mark_polled();
         future
             .instrument(self.span.clone())
             .await
@@ -95,6 +188,7 @@ impl ErrorScope {
         &self,
         future: impl Future<Output = Result<T, sqlx::Error>>,
     ) -> Result<T, sqlx::Error> {
+        self.mark_polled();
         future
             .instrument(self.span.clone())
             .await
@@ -125,8 +219,13 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for OriginLayer {
             && let Some(span) = ctx.span(id)
         {
             if attrs.metadata().name() == "sqlite_error_scope" {
-                span.extensions_mut()
-                    .insert(Arc::new(AtomicBool::new(false)));
+                let mut site = SourceSite::default();
+                attrs.record(&mut site);
+                span.extensions_mut().insert(Arc::new(ExecutionMarker {
+                    timeout: AtomicBool::new(false),
+                    first_poll: AtomicU64::new(0),
+                    site,
+                }));
                 return;
             }
             let mut label = Label([0; 80]);
@@ -140,13 +239,13 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for OriginLayer {
             let label = span
                 .scope()
                 .find_map(|s| s.extensions().get::<Label>().map(|l| l.0));
-            let timeout = span
+            let execution = span
                 .scope()
-                .find_map(|s| s.extensions().get::<Arc<AtomicBool>>().cloned());
+                .find_map(|s| s.extensions().get::<Arc<ExecutionMarker>>().cloned());
             // Each SQLx command enters its caller's execution span. A
             // prepare-only failure has no trace callback and must retain
             // SQLx's own slow log, even after a previous observed statement.
-            if timeout.is_some() {
+            if execution.is_some() {
                 crate::OBSERVED_WORKER.with(|v| v.set(false));
             }
             ORIGINS.with(|s| {
@@ -154,8 +253,8 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for OriginLayer {
                 let label = label
                     .or_else(|| s.last().map(|e| e.label))
                     .unwrap_or([0; 80]);
-                let timeout = timeout.or_else(|| s.last().and_then(|e| e.timeout.clone()));
-                s.push(ScopeEntry { label, timeout });
+                let execution = execution.or_else(|| s.last().and_then(|e| e.execution.clone()));
+                s.push(ScopeEntry { label, execution });
             });
         }
     }

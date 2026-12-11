@@ -591,7 +591,33 @@ pub async fn ensure_product_session_fresh(
     session: &crate::store::ProductUserSession,
     authentication: &crate::auth_plugins::ProductAuthentication,
 ) -> Result<(), Response> {
-    let policy = store
+    ensure_session_fresh_with_reads(&store.primary_control_reads(), session, authentication).await
+}
+
+/// Request/WS admission only; login, renewal and other explicit policy
+/// checks continue to use ensure_product_session_fresh's main-pool path.
+#[expect(
+    clippy::result_large_err,
+    reason = "HTTP rejection is an owned Axum response returned directly by its handler"
+)]
+pub async fn ensure_request_product_session_fresh(
+    store: &Store,
+    session: &crate::store::ProductUserSession,
+    authentication: &crate::auth_plugins::ProductAuthentication,
+) -> Result<(), Response> {
+    ensure_session_fresh_with_reads(&store.control_reads(), session, authentication).await
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "HTTP rejection is an owned Axum response returned directly by its handler"
+)]
+async fn ensure_session_fresh_with_reads(
+    reads: &crate::store::ControlReads<'_>,
+    session: &crate::store::ProductUserSession,
+    authentication: &crate::auth_plugins::ProductAuthentication,
+) -> Result<(), Response> {
+    let policy = reads
         .user_passkey_policy(&session.user_id)
         .await
         .map_err(|error| {

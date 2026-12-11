@@ -13,6 +13,8 @@ use opentelemetry_proto::tonic::{
 use sqlite_observe::{BUCKETS, Distribution, Row, Snapshot};
 use std::collections::HashMap;
 use std::time::Duration;
+mod pool_windows;
+use pool_windows::PoolWindows;
 
 fn attrs(namespace: &str) -> Vec<KeyValue> {
     vec![
@@ -198,6 +200,7 @@ impl Caps {
 }
 #[derive(Default)]
 struct Interval {
+    read_reservations: bool,
     rows: HashMap<(u64, String), Row>,
     peak_hold: Option<sqlite_observe::Outlier>,
     dropped: u64,
@@ -223,6 +226,7 @@ impl Interval {
         {
             self.peak_hold = Some(peak.clone());
         }
+        self.read_reservations |= snap.read_reservations;
         self.dropped += snap.dropped;
         self.drains += 1;
         self.unobserved += snap.unobserved;
@@ -364,6 +368,9 @@ impl Interval {
                 text("db.client.connection.pool.name", namespace),
             ]);
             if state == "used" {
+                if self.read_reservations {
+                    a.push(text("sqlite.observation.read_reservations", "true"));
+                }
                 a.extend(observation_attributes(
                     self.drains,
                     self.unobserved,
@@ -460,9 +467,19 @@ const PEAK_HOLD_FIELDS: &[&str] = &[
     "stmt_count",
 ];
 
+const PEAK_GAP_FIELDS: &[&str] = &[
+    "action_setup_ms",
+    "longest_idle_gap_ms",
+    "gap_from_fingerprint",
+    "gap_to_fingerprint",
+    "gap_from_site",
+    "gap_to_site",
+    "gap_next_dispatch_ms",
+];
+
 fn peak_hold_attributes(peak: &sqlite_observe::Outlier) -> Vec<KeyValue> {
     use serde_json::json;
-    [
+    let base = [
         json!(peak.origin),
         json!(format!("{:016x}", peak.fingerprint)),
         json!(peak.summary),
@@ -471,11 +488,23 @@ fn peak_hold_attributes(peak: &sqlite_observe::Outlier) -> Vec<KeyValue> {
         json!(peak.idle_ms),
         json!(peak.action_ms),
         json!(peak.stmt_count),
-    ]
-    .iter()
-    .zip(PEAK_HOLD_FIELDS)
-    .filter_map(|(value, name)| super::data::scalar(&format!("{PEAK_HOLD_PREFIX}{name}"), value))
-    .collect()
+    ];
+    let gap = [
+        json!(peak.action_setup_ms),
+        json!(peak.longest_idle_gap_ms),
+        json!(peak.gap_from_fingerprint.map(|hash| format!("{hash:016x}"))),
+        json!(peak.gap_to_fingerprint.map(|hash| format!("{hash:016x}"))),
+        json!(peak.gap_from_site),
+        json!(peak.gap_to_site),
+        json!(peak.gap_next_dispatch_ms),
+    ];
+    base.iter()
+        .zip(PEAK_HOLD_FIELDS)
+        .chain(gap.iter().zip(PEAK_GAP_FIELDS))
+        .filter_map(|(value, name)| {
+            super::data::scalar(&format!("{PEAK_HOLD_PREFIX}{name}"), value)
+        })
+        .collect()
 }
 
 /// Highest retained interval exemplars, not a proof of the true maximum
@@ -491,6 +520,7 @@ fn peak_holders(rows: &[super::data::Entry], from: i64, to: i64) -> Vec<serde_js
             let fields = &row.attributes;
             if fields.get("db.system.name")?.as_str()? != "sqlite"
                 || fields.get("db.client.connection.state")?.as_str()? != "used"
+                || pool_windows::is_reserved(fields.get("db.namespace")?.as_str()?)
             {
                 return None;
             }
@@ -502,6 +532,13 @@ fn peak_holders(rows: &[super::data::Entry], from: i64, to: i64) -> Vec<serde_js
             for key in PEAK_HOLD_FIELDS {
                 let field = fields.get(&format!("{PEAK_HOLD_PREFIX}{key}"))?;
                 evidence.insert((*key).into(), field.clone());
+            }
+            // Historical rows predate gap attribution. Their base peak remains
+            // useful, with unavailable phase endpoints omitted rather than zero.
+            for key in PEAK_GAP_FIELDS {
+                if let Some(field) = fields.get(&format!("{PEAK_HOLD_PREFIX}{key}")) {
+                    evidence.insert((*key).into(), field.clone());
+                }
             }
             evidence.insert("namespace".into(), fields.get("db.namespace")?.clone());
             evidence.insert("observed_ms".into(), json!(row.observed_ms));
@@ -533,6 +570,24 @@ fn export_process_errors(errors: sqlite_observe::ProcessErrors, start: u64, end:
             true,
         );
     }
+    for (lane, count) in sqlite_observe::PoolLane::ALL
+        .into_iter()
+        .zip(errors.pool_timed_out)
+    {
+        number(
+            "sqlite.pool.acquire.timeouts",
+            "{error}",
+            count,
+            vec![
+                text("db.system.name", "sqlite"),
+                text("sqlite.scope", "process"),
+                text("sqlite.pool.lane", lane.as_str()),
+            ],
+            start,
+            end,
+            true,
+        );
+    }
 }
 pub(super) async fn run(directory: std::path::PathBuf) {
     let mut tick = tokio::time::interval(Duration::from_secs(60));
@@ -550,6 +605,9 @@ pub(super) async fn run(directory: std::path::PathBuf) {
         let delta = sqlite_observe::drain_process_errors();
         errors.busy += delta.busy;
         errors.busy_snapshot += delta.busy_snapshot;
+        for (total, count) in errors.pool_timed_out.iter_mut().zip(delta.pool_timed_out) {
+            *total += count;
+        }
         for snap in sqlite_observe::drain() {
             intervals
                 .entry(snap.namespace.clone())
@@ -569,13 +627,16 @@ pub(super) async fn run(directory: std::path::PathBuf) {
     }
 }
 
-/// Return uncovered milliseconds in the requested window, from explicit
-/// successful sampler intervals rather than unrelated retained log rows.
-fn observation_gaps(rows: &[super::data::Entry], from: i64, to: i64) -> anyhow::Result<(u64, u64)> {
+fn aggregate_overview(
+    key: &str,
+    items: Vec<super::data::Entry>,
+    pools: &mut PoolWindows,
+) -> anyhow::Result<serde_json::Value> {
     use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
     use prost::Message as _;
-    let mut pools = std::collections::BTreeMap::<String, Vec<(i64, i64)>>::new();
-    for row in rows {
+    use serde_json::json;
+    let mut totals = HashMap::<String, f64>::new();
+    for row in items {
         let request = ExportMetricsServiceRequest::decode(row.protobuf.as_slice())?;
         for metric in request
             .resource_metrics
@@ -583,63 +644,71 @@ fn observation_gaps(rows: &[super::data::Entry], from: i64, to: i64) -> anyhow::
             .flat_map(|r| r.scope_metrics)
             .flat_map(|s| s.metrics)
         {
-            if let Some(Data::Gauge(gauge)) = metric.data {
-                for point in gauge.data_points {
-                    if super::data::attr(&point.attributes, "db.system.name") != "sqlite" {
-                        continue;
-                    }
-                    let start = i64::try_from(point.start_time_unix_nano / 1_000_000)
-                        .unwrap_or(i64::MAX)
-                        .max(from);
-                    let end = i64::try_from(point.time_unix_nano / 1_000_000)
-                        .unwrap_or(i64::MAX)
-                        .min(to);
-                    if start >= end {
-                        continue;
-                    }
-                    let ranges = pools
-                        .entry(super::data::attr(&point.attributes, "db.namespace"))
-                        .or_default();
-                    if super::data::attr(&point.attributes, "sqlite.observation.complete") == "true"
-                    {
-                        ranges.push((start, end));
+            match metric.data {
+                Some(Data::Histogram(h)) => {
+                    for p in h.data_points {
+                        let origin = super::data::attr(&p.attributes, "sqlite.origin");
+                        let fingerprint = super::data::attr(&p.attributes, "sqlite.fingerprint");
+                        if !fingerprint.is_empty() {
+                            let label = if origin.is_empty() {
+                                super::data::attr(&p.attributes, "db.query.summary")
+                            } else {
+                                origin
+                            };
+                            *totals.entry(label).or_default() += p.sum.unwrap_or_default();
+                        }
                     }
                 }
+                Some(Data::Sum(s)) => {
+                    for p in s.data_points {
+                        let label = if key == "pool_timeouts" {
+                            super::data::attr(&p.attributes, "sqlite.pool.lane")
+                        } else {
+                            super::data::attr(&p.attributes, "sqlite.error")
+                        };
+                        if let Some(Value::AsInt(n)) = p.value {
+                            pools.count(key, &p, u64::try_from(n).unwrap_or_default());
+                            // Historical saturation remains a main-pool metric.
+                            if key != "saturation_seconds"
+                                || !pool_windows::is_reserved(&super::data::attr(
+                                    &p.attributes,
+                                    "db.namespace",
+                                ))
+                            {
+                                *totals.entry(label).or_default() += n as f64;
+                            }
+                        }
+                    }
+                }
+                Some(Data::Gauge(g)) if key == "max_used" => {
+                    for p in g.data_points {
+                        pools.max_used(&p);
+                    }
+                }
+                _ => {}
             }
         }
     }
-    let mut missing = 0;
-    let mut gap_count = 0u64;
-    if pools.is_empty() {
-        return Ok((to.abs_diff(from), 1));
-    }
-    for mut ranges in pools.into_values() {
-        ranges.sort_unstable();
-        let mut cursor = from;
-        let mut gap = 0u64;
-        for (start, end) in ranges {
-            if start > cursor {
-                gap += start.abs_diff(cursor);
-                gap_count += 1;
-            }
-            cursor = cursor.max(end);
-        }
-        if cursor < to {
-            gap += to.abs_diff(cursor);
-            gap_count += 1;
-        }
-        missing = missing.max(gap);
-    }
-    Ok((missing, gap_count))
+    let mut ranked: Vec<_> = totals.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    ranked.truncate(5);
+    Ok(match key {
+        "top_holders" | "top_waiters" => json!(ranked),
+        "busy_errors" | "pool_timeouts" => json!(
+            ranked
+                .into_iter()
+                .collect::<std::collections::BTreeMap<_, _>>()
+        ),
+        _ => json!(ranked.iter().map(|(_, n)| n).sum::<f64>()),
+    })
 }
+
 pub(crate) fn overview(
     store: &super::SqliteStore,
     from: i64,
     to: i64,
 ) -> anyhow::Result<serde_json::Value> {
     use super::data::Query;
-    use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
-    use prost::Message as _;
     use serde_json::json;
     let query = |event: &str| Query {
         id: None,
@@ -689,67 +758,24 @@ pub(crate) fn overview(
             }
         }
     };
+    let mut pools = PoolWindows::new(from, to);
     for (event, key) in [
         ("sqlite.lock.hold.duration", "top_holders"),
         ("sqlite.lock.wait.duration", "top_waiters"),
         ("sqlite.busy.errors", "busy_errors"),
+        ("sqlite.pool.acquire.timeouts", "pool_timeouts"),
         ("db.client.connection.saturated", "saturation_seconds"),
+        ("db.client.connection.max_used", "max_used"),
         ("sqlite.outlier.dropped", "dropped"),
         ("sqlite.connection.unobserved", "unobserved"),
     ] {
-        let mut totals = HashMap::<String, f64>::new();
         let (items, partial) = pages(event, 0)?;
         truncated |= partial;
         available |= !items.is_empty();
-        for row in items {
-            let request = ExportMetricsServiceRequest::decode(row.protobuf.as_slice())?;
-            for metric in request
-                .resource_metrics
-                .into_iter()
-                .flat_map(|r| r.scope_metrics)
-                .flat_map(|s| s.metrics)
-            {
-                match metric.data {
-                    Some(Data::Histogram(h)) => {
-                        for p in h.data_points {
-                            let origin = super::data::attr(&p.attributes, "sqlite.origin");
-                            let fingerprint =
-                                super::data::attr(&p.attributes, "sqlite.fingerprint");
-                            if !fingerprint.is_empty() {
-                                let label = if origin.is_empty() {
-                                    super::data::attr(&p.attributes, "db.query.summary")
-                                } else {
-                                    origin
-                                };
-                                *totals.entry(label).or_default() += p.sum.unwrap_or_default();
-                            }
-                        }
-                    }
-                    Some(Data::Sum(s)) => {
-                        for p in s.data_points {
-                            let label = super::data::attr(&p.attributes, "sqlite.error");
-                            if let Some(Value::AsInt(n)) = p.value {
-                                *totals.entry(label).or_default() += n as f64;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
+        let value = aggregate_overview(key, items, &mut pools)?;
+        if key != "max_used" {
+            result.insert(key.into(), value);
         }
-        let mut ranked: Vec<_> = totals.into_iter().collect();
-        ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-        ranked.truncate(5);
-        let value = match key {
-            "top_holders" | "top_waiters" => json!(ranked),
-            "busy_errors" => json!(
-                ranked
-                    .into_iter()
-                    .collect::<std::collections::BTreeMap<_, _>>()
-            ),
-            _ => json!(ranked.iter().map(|(_, n)| n).sum::<f64>()),
-        };
-        result.insert(key.into(), value);
     }
     let (items, partial) = pages("sqlite.lock.outlier", 0)?;
     truncated |= partial;
@@ -763,7 +789,9 @@ pub(crate) fn overview(
     available |= !pool.is_empty();
     truncated |= partial;
     result.insert("peak_holders".into(), json!(peak_holders(&pool, from, to)));
-    let (gaps, gap_count) = observation_gaps(&pool, from, to)?;
+    pools.add_markers(&pool)?;
+    let (per_pool, gaps, gap_count) = pools.report(truncated || !issues.is_empty());
+    result.insert("pools".into(), per_pool);
     if gaps > 0 {
         issues.insert("sqlite_observation_intervals_missing".into());
     }
@@ -786,6 +814,106 @@ pub(crate) fn overview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn sqlite_observe_longest_interstatement_gap_identifies_actual_idle_boundary() {
+        use sqlite_observe::{ActionTimer, ErrorScope, Observer, OriginLayer};
+        use sqlx::{
+            Connection, SqliteConnection,
+            sqlite::{SqliteConnectOptions, SqliteJournalMode},
+        };
+        use tracing_subscriber::prelude::*;
+        async fn execute(conn: &mut SqliteConnection, query: &str) {
+            sqlx::query(query).execute(conn).await.unwrap();
+        }
+        let _subscriber =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(OriginLayer));
+        let dir = tempfile::tempdir().unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(dir.path().join("gap.sqlite"))
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal);
+        let obs = Observer::new("gap".into());
+        let mut conn = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .unwrap();
+        obs.install(&mut conn).await;
+        execute(&mut conn, "CREATE TABLE t(x INTEGER)").await;
+        execute(&mut conn, "BEGIN IMMEDIATE").await;
+        let previous_line = line!() + 1;
+        let previous = ErrorScope::new();
+        previous
+            .run(sqlx::query("SELECT x FROM t").fetch_all(&mut conn))
+            .await
+            .unwrap();
+        {
+            let _action = ActionTimer::start(&mut conn).await;
+            tokio::time::sleep(Duration::from_millis(650)).await;
+        }
+        let next_line = line!() + 1;
+        let next = ErrorScope::new();
+        next.run(sqlx::query("INSERT INTO t VALUES (1)").execute(&mut conn))
+            .await
+            .unwrap();
+        execute(&mut conn, "COMMIT").await;
+        let snap = obs.drain();
+        let hold = snap
+            .outliers
+            .iter()
+            .find(|outlier| outlier.kind == "hold")
+            .unwrap();
+        let exported = serde_json::to_value(hold).unwrap();
+        let gap = exported["longest_idle_gap_ms"]
+            .as_f64()
+            .expect("retain actual interstatement gap, not only aggregate idle");
+        assert!(gap >= 600.0 && gap <= hold.idle_ms);
+        assert_eq!(
+            exported["gap_from_fingerprint"].as_u64(),
+            snap.rows
+                .iter()
+                .find(|row| row.summary.starts_with("SELECT"))
+                .map(|row| row.fingerprint)
+        );
+        assert_eq!(
+            exported["gap_to_fingerprint"].as_u64(),
+            snap.rows
+                .iter()
+                .find(|row| row.summary.starts_with("INSERT"))
+                .map(|row| row.fingerprint)
+        );
+        assert_eq!(
+            exported["gap_from_site"],
+            format!("{}:{previous_line}", file!())
+        );
+        assert_eq!(exported["gap_to_site"], format!("{}:{next_line}", file!()));
+        let dispatch = exported["gap_next_dispatch_ms"].as_f64().unwrap();
+        assert!((0.0..=gap).contains(&dispatch));
+        let setup = exported["action_setup_ms"].as_f64().unwrap();
+        assert!((0.0..=hold.idle_ms).contains(&setup));
+        assert!(hold.action_ms >= 600.0);
+        assert_eq!(hold.stmt_count, 4);
+
+        let mut caps = Caps {
+            outliers: 500,
+            fingerprints: 1500,
+            ..Default::default()
+        };
+        let mut interval = Interval::default();
+        interval.add(snap, &mut caps);
+        let entries = super::super::capture::collect_local_entries(|| {
+            interval.export("gap", &mut caps, 0, 1)
+        });
+        assert!(!entries.iter().any(|e| e.event == "sqlite.lock.outlier"));
+        let observed = entries[0].observed_ms;
+        let peaks = peak_holders(&entries, observed - 1000, observed + 1000);
+        assert_eq!(peaks.len(), 1);
+        assert_eq!(peaks[0]["gap_from_site"], exported["gap_from_site"]);
+        assert_eq!(peaks[0]["gap_to_site"], exported["gap_to_site"]);
+        assert_eq!(
+            peaks[0]["longest_idle_gap_ms"],
+            exported["longest_idle_gap_ms"]
+        );
+    }
 
     #[tokio::test]
     async fn sqlite_observe_peak_holder_survives_daily_detail_exhaustion() {
@@ -975,6 +1103,90 @@ mod tests {
         assert_eq!(result["complete"], true);
     }
     #[test]
+    fn sqlite_observe_reserved_pool_markers_coverage_and_legacy_saturation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = super::super::SqliteStore::open(dir.path().join("logs"), true).unwrap();
+        let interval =
+            |name: &str, from: u64, to: u64, at: i64, reserves: bool, saturated: u64, used: u64| {
+                let mut entries = super::super::capture::collect_local_entries(|| {
+                    let mut marker = attrs(name);
+                    marker.push(text("sqlite.observation.complete", "true"));
+                    if reserves {
+                        marker.push(text("sqlite.observation.read_reservations", "true"));
+                    }
+                    for key in [
+                        "sqlite.observation.sampled_seconds",
+                        "sqlite.observation.observed_seconds",
+                    ] {
+                        marker.extend(super::super::data::scalar(key, &serde_json::json!(60)));
+                    }
+                    let start = from * 1_000_000;
+                    let end = to * 1_000_000;
+                    number(
+                        "db.client.connection.count",
+                        "{connection}",
+                        used,
+                        marker,
+                        start,
+                        end,
+                        false,
+                    );
+                    number(
+                        "db.client.connection.saturated",
+                        "s",
+                        saturated,
+                        attrs(name),
+                        start,
+                        end,
+                        true,
+                    );
+                    number(
+                        "db.client.connection.max_used",
+                        "{connection}",
+                        used,
+                        attrs(name),
+                        start,
+                        end,
+                        false,
+                    );
+                });
+                for entry in &mut entries {
+                    entry.observed_ms = at;
+                }
+                store.append(&entries, at).unwrap();
+            };
+        interval("matrix", 0, 1000, 1000, false, 0, 2);
+        interval("matrix", 1000, 1500, 1499, false, 1, 3);
+        interval("matrix", 1500, 2000, 1999, true, 2, 10);
+        interval("matrix::control_read", 1500, 2000, 1999, false, 7, 1);
+        let historical = overview(&store, 1000, 1500).unwrap();
+        assert_eq!(historical["pools"].as_object().unwrap().len(), 1);
+        assert_eq!(historical["complete"], true);
+        let mixed = overview(&store, 1000, 2000).unwrap();
+        assert_eq!(mixed["saturation_seconds"].as_f64(), Some(3.0));
+        assert_eq!(mixed["pools"]["matrix"]["max_used"], 10);
+        assert_eq!(mixed["pools"]["matrix"]["complete"], true);
+        let control = &mixed["pools"]["matrix::control_read"];
+        assert_eq!(control["complete"], true);
+        assert_eq!(control["expected_from_ms"], 1500);
+        assert_eq!(control["saturation_seconds"], 7);
+        assert_eq!(control["max_used"], 1);
+        assert_eq!(control["sampled_seconds"], 60);
+        assert_eq!(control["observed_seconds"], 60);
+        let content = &mixed["pools"]["matrix::content_read"];
+        assert_eq!(content["expected_from_ms"], 1500);
+        assert_eq!(content["unobserved_ms"], 500);
+        assert_eq!(content["complete"], false);
+        assert_eq!(mixed["complete"], false);
+        interval("matrix::content_read", 1500, 2000, 2001, false, 0, 1);
+        let complete = overview(&store, 1000, 2000).unwrap();
+        assert_eq!(complete["missing_observation_intervals"], 0);
+        assert_eq!(complete["complete"], true);
+        // The coverage lookahead is not a counter receipt.
+        assert!(complete["pools"]["matrix::content_read"]["sampled_seconds"].is_null());
+    }
+
+    #[test]
     fn sqlite_observe_export_marker_requires_all_scheduled_samples() {
         for (drains, sampled, observed, span, unobserved, expected) in [
             (4, 300, 300, 300, 0, "false"),
@@ -1029,6 +1241,7 @@ mod tests {
                 sqlite_observe::ProcessErrors {
                     busy: 1,
                     busy_snapshot: 2,
+                    ..Default::default()
                 },
                 0,
                 1,
@@ -1040,6 +1253,37 @@ mod tests {
             assert!(!entry.attributes.contains_key("db.namespace"));
         }
     }
+    #[test]
+    fn sqlite_observe_pool_timeouts_are_separate_and_lane_attributed() {
+        let entries = super::super::capture::collect_local_entries(|| {
+            export_process_errors(
+                sqlite_observe::ProcessErrors {
+                    busy: 3,
+                    busy_snapshot: 4,
+                    pool_timed_out: [1, 2, 3, 4],
+                },
+                0,
+                1_000_000_000,
+            )
+        });
+        let mut pools = PoolWindows::new(0, 1000);
+        let (timeouts, busy): (Vec<_>, Vec<_>) = entries
+            .into_iter()
+            .partition(|entry| entry.event == "sqlite.pool.acquire.timeouts");
+        assert_eq!(timeouts.len(), 4);
+        assert_eq!(busy.len(), 2);
+        assert_eq!(
+            aggregate_overview("pool_timeouts", timeouts, &mut pools).unwrap(),
+            serde_json::json!({
+                "main":1.0, "control_read":2.0, "content_read":3.0, "unknown":4.0,
+            })
+        );
+        assert_eq!(
+            aggregate_overview("busy_errors", busy, &mut pools).unwrap(),
+            serde_json::json!({"busy":3.0, "busy_snapshot":4.0})
+        );
+    }
+
     #[test]
     fn sqlite_observe_concurrent_caps_reserve_once() {
         let directory = tempfile::tempdir().unwrap();
@@ -1059,7 +1303,8 @@ mod tests {
         for incident in [false, true] {
             let mut caps = Caps::default();
             let entries = collect_local_entries(|| {
-                let mut interval = Interval::default();
+                let namespaces = ["matrix", "matrix::control_read", "matrix::content_read"];
+                let mut intervals: [Interval; 3] = std::array::from_fn(|_| Interval::default());
                 for minute in 0..1440u64 {
                     caps.advance((minute * 60_000) as i64);
                     let distribution = Distribution {
@@ -1071,7 +1316,7 @@ mod tests {
                         sum_ns: 80_000_000,
                         qualifying: u64::from(incident),
                     };
-                    let rows = (0..5)
+                    let rows: Vec<_> = (0..5)
                         .map(|i| Row {
                             fingerprint: i + 1,
                             summary: "UPDATE table SET value = ?".into(),
@@ -1083,7 +1328,7 @@ mod tests {
                             timed_out: u64::from(incident),
                         })
                         .collect();
-                    let outliers = if incident {
+                    let outliers: Vec<_> = if incident {
                         (0..64)
                             .map(|_| sqlite_observe::Outlier {
                                 kind: "hold",
@@ -1105,6 +1350,13 @@ mod tests {
                                 sql_exec_ms: 1.0,
                                 idle_ms: 999.0,
                                 action_ms: 0.0,
+                                action_setup_ms: Some(5.0),
+                                longest_idle_gap_ms: Some(900.0),
+                                gap_from_fingerprint: Some(222),
+                                gap_to_fingerprint: Some(444),
+                                gap_from_site: Some("components/store/src/store/provider_accounts/logins/native_selection.rs:177".into()),
+                                gap_to_site: Some("components/store/src/store/provider_accounts/logins/native_selection.rs:233".into()),
+                                gap_next_dispatch_ms: Some(830.0),
                                 last_fingerprint: 444,
                                 busy_timeout: false,
                                 error_code: None,
@@ -1113,41 +1365,58 @@ mod tests {
                     } else {
                         vec![]
                     };
-                    interval.add(
-                        Snapshot {
-                            namespace: "matrix".into(),
-                            rows,
-                            outliers,
-                            sample: sqlite_observe::PoolSample {
-                                used: 2,
-                                idle: 10,
-                                saturated: u64::from(incident),
-                                max_used: 2,
-                                observed_seconds: 60,
-                                sampled_seconds: 60,
-                                db_bytes: Some(100000),
-                                wal_bytes: Some(10000),
-                                freelist: Some(2),
+                    for (i, interval) in intervals.iter_mut().enumerate() {
+                        let primary = i == 0;
+                        let lane_rows = if primary {
+                            rows.clone()
+                        } else {
+                            vec![Row {
+                                fingerprint: 55,
+                                summary: "SELECT committed row".into(),
+                                exec: distribution.clone(),
+                                ..Default::default()
+                            }]
+                        };
+                        interval.add(
+                            Snapshot {
+                                namespace: namespaces[i].into(),
+                                read_reservations: primary,
+                                rows: lane_rows,
+                                outliers: if primary { outliers.clone() } else { vec![] },
+                                sample: sqlite_observe::PoolSample {
+                                    used: if primary { 2 } else { 1 },
+                                    idle: if primary { 8 } else { 0 },
+                                    saturated: u64::from(incident),
+                                    max_used: if primary { 2 } else { 1 },
+                                    observed_seconds: 60,
+                                    sampled_seconds: 60,
+                                    db_bytes: primary.then_some(100000),
+                                    wal_bytes: primary.then_some(10000),
+                                    freelist: primary.then_some(2),
+                                },
+                                ..Default::default()
                             },
-                            ..Default::default()
-                        },
-                        &mut caps,
-                    );
+                            &mut caps,
+                        );
+                    }
                     if (minute + 1).is_multiple_of(5) {
                         export_process_errors(
                             sqlite_observe::ProcessErrors {
                                 busy: u64::from(incident) * 5,
                                 busy_snapshot: u64::from(incident) * 5,
+                                pool_timed_out: [u64::from(incident) * 5; 4],
                             },
                             minute.saturating_sub(4) * 60_000_000_000,
                             (minute + 1) * 60_000_000_000,
                         );
-                        std::mem::take(&mut interval).export(
-                            "matrix",
-                            &mut caps,
-                            minute.saturating_sub(4) * 60_000_000_000,
-                            (minute + 1) * 60_000_000_000,
-                        );
+                        for (namespace, interval) in namespaces.iter().zip(&mut intervals) {
+                            std::mem::take(interval).export(
+                                namespace,
+                                &mut caps,
+                                minute.saturating_sub(4) * 60_000_000_000,
+                                (minute + 1) * 60_000_000_000,
+                            );
+                        }
                     }
                 }
             });
@@ -1192,12 +1461,8 @@ mod tests {
             assert_eq!(caps.outliers, if incident { 500 } else { 0 });
             assert_eq!(caps.fingerprints, if incident { 1500 } else { 0 });
             assert!(
-                bytes
-                    < if incident {
-                        4 * 1024 * 1024
-                    } else {
-                        2 * 1024 * 1024
-                    }
+                bytes <= 6 * 1024 * 1024,
+                "combined main + two reader pools exceed the 6 MiB/day bound"
             );
         }
     }

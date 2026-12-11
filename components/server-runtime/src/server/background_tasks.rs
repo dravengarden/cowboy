@@ -221,6 +221,30 @@ pub async fn subagent_state(
     session_id: &str,
     since_seq: Option<u64>,
 ) -> Option<Value> {
+    subagent_state_with(
+        hub,
+        store.map(Store::primary_content_reads),
+        session_id,
+        since_seq,
+    )
+    .await
+}
+
+pub async fn subagent_state_for_bootstrap(
+    hub: &Hub,
+    store: Option<&Store>,
+    session_id: &str,
+    since_seq: Option<u64>,
+) -> Option<Value> {
+    subagent_state_with(hub, store.map(Store::content_reads), session_id, since_seq).await
+}
+
+async fn subagent_state_with(
+    hub: &Hub,
+    reads: Option<crate::store::ContentReads<'_>>,
+    session_id: &str,
+    since_seq: Option<u64>,
+) -> Option<Value> {
     let observations = hub.subagent_observations(session_id)?;
     let observed: HashSet<&str> = observations
         .items
@@ -232,7 +256,7 @@ pub async fn subagent_state(
             || since_seq.is_some_and(|since| snapshot_order(update).0 > since)
     };
     let mut complete = true;
-    let durable = match store {
+    let durable = match &reads {
         Some(store) => {
             if let Err(error) = store.backfill_subagent_anchors(session_id).await {
                 tracing::warn!(%error, session = %session_id, "subagent anchor backfill failed");
@@ -253,7 +277,7 @@ pub async fn subagent_state(
         }
         None => Vec::new(),
     };
-    if store.is_none() && !observations.memory_only {
+    if reads.is_none() && !observations.memory_only {
         complete = false;
     }
     let watermark_seq = observations.watermark_seq;
@@ -319,7 +343,7 @@ pub async fn lookup_items(
     let Some(observations) = hub.subagent_observations(session_id) else {
         return Ok(None);
     };
-    let durable = match store {
+    let durable = match store.map(Store::content_reads) {
         Some(store) => {
             if let Err(error) = store.backfill_subagent_anchors(session_id).await {
                 tracing::warn!(%error, session = %session_id, "subagent anchor backfill failed");

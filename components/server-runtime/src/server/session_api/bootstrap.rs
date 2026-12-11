@@ -10,11 +10,7 @@ pub async fn api_session_bootstrap(
     Path(session_id): Path<String>,
     Query(query): Query<SessionBootstrapQuery>,
 ) -> Response {
-    match state
-        .hub
-        .ensure_resident(&session_id, "session_bootstrap")
-        .await
-    {
+    match state.hub.ensure_resident_for_bootstrap(&session_id).await {
         Ok(true) => {}
         Ok(false) => return (StatusCode::NOT_FOUND, "unknown session").into_response(),
         Err(error) => {
@@ -28,9 +24,13 @@ pub async fn api_session_bootstrap(
     }
     session_configuration::prepare_for_view(&state, &session_id);
     let since_seq = query.since_seq;
-    let subagent_state =
-        background_tasks::subagent_state(&state.hub, state.store.as_ref(), &session_id, since_seq)
-            .await;
+    let subagent_state = background_tasks::subagent_state_for_bootstrap(
+        &state.hub,
+        state.store.as_ref(),
+        &session_id,
+        since_seq,
+    )
+    .await;
     let Some(messages) = focused_session_bootstrap(&state.hub, &session_id) else {
         return (StatusCode::NOT_FOUND, "unknown session").into_response();
     };

@@ -3,12 +3,14 @@
 //! to this crate, installed only while SQLx's locked handle owns the database.
 #![allow(unsafe_code)]
 
+mod acquisition;
 mod action;
 mod holder;
 mod hooks;
 mod origin;
 mod stats;
 mod timeout;
+pub use acquisition::PoolLane;
 pub use action::ActionTimer;
 pub use hooks::Outlier;
 pub use origin::{ErrorScope, OriginLayer, origin, query_origin};
@@ -33,11 +35,13 @@ tokio::task_local! { static SCOPED_ERRORS: Arc<ErrorCounters>; }
 pub struct ErrorCounters {
     busy: AtomicU64,
     snapshot: AtomicU64,
+    pool_timed_out: [AtomicU64; 4],
 }
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct ProcessErrors {
     pub busy: u64,
     pub busy_snapshot: u64,
+    pub pool_timed_out: [u64; 4],
 }
 impl ErrorCounters {
     /// Isolate driver-error counters for a scoped verification run.
@@ -48,9 +52,14 @@ impl ErrorCounters {
         ProcessErrors {
             busy: self.busy.swap(0, AcqRel),
             busy_snapshot: self.snapshot.swap(0, AcqRel),
+            pool_timed_out: std::array::from_fn(|i| self.pool_timed_out[i].swap(0, AcqRel)),
         }
     }
-    fn observe(&self, error: &sqlx::Error, timed_out: Option<bool>) {
+    fn observe(&self, error: &sqlx::Error, timed_out: Option<bool>, lane: PoolLane) {
+        if matches!(error, sqlx::Error::PoolTimedOut) {
+            self.pool_timed_out[lane.index()].fetch_add(1, Relaxed);
+            return;
+        }
         match error.as_database_error().and_then(|e| e.code()).as_deref() {
             Some("5") if timed_out == Some(false) => {
                 self.busy.fetch_add(1, Relaxed);
@@ -82,6 +91,7 @@ fn now() -> u64 {
 
 pub struct Observer {
     namespace: String,
+    read_reservations: bool,
     holder: Arc<holder::Slot>,
     connections: Mutex<Vec<Weak<ConnState>>>,
     retired: Arc<crossbeam_queue::ArrayQueue<Arc<ConnState>>>,
@@ -92,8 +102,13 @@ pub struct Observer {
 }
 impl Observer {
     pub fn new(namespace: String) -> Arc<Self> {
+        Self::new_main(namespace, false)
+    }
+
+    pub fn new_main(namespace: String, read_reservations: bool) -> Arc<Self> {
         let observer = Arc::new(Self {
             namespace,
+            read_reservations,
             holder: Default::default(),
             connections: Mutex::new(Vec::new()),
             retired: Arc::new(crossbeam_queue::ArrayQueue::new(64)),
@@ -116,6 +131,7 @@ impl Observer {
 #[derive(Default, serde::Serialize)]
 pub struct Snapshot {
     pub namespace: String,
+    pub read_reservations: bool,
     pub rows: Vec<Row>,
     pub outliers: Vec<hooks::Outlier>,
     pub dropped: u64,
@@ -136,6 +152,7 @@ impl Observer {
     pub fn drain(&self) -> Snapshot {
         let mut snapshot = Snapshot {
             namespace: self.namespace.clone(),
+            read_reservations: self.read_reservations,
             unobserved: self.unobserved.swap(0, AcqRel),
             ..Default::default()
         };
@@ -165,7 +182,7 @@ impl Observer {
     }
 }
 pub fn observe_error(error: &sqlx::Error) {
-    current_errors().observe(error, None);
+    current_errors().observe(error, None, PoolLane::Unknown);
 }
 
 #[derive(Clone, Default, serde::Serialize)]
@@ -211,6 +228,21 @@ impl Observer {
         pool: sqlx::SqlitePool,
         path: Option<std::path::PathBuf>,
     ) -> Arc<()> {
+        self.start_pool_sampler(pool, path, true)
+    }
+
+    /// Read-only reserves share the main database; do not acquire their sole
+    /// handle to sample storage gauges or duplicate database/WAL size.
+    pub fn start_reader_sampler(self: &Arc<Self>, pool: sqlx::SqlitePool) -> Arc<()> {
+        self.start_pool_sampler(pool, None, false)
+    }
+
+    fn start_pool_sampler(
+        self: &Arc<Self>,
+        pool: sqlx::SqlitePool,
+        path: Option<std::path::PathBuf>,
+        storage_metrics: bool,
+    ) -> Arc<()> {
         let life = Arc::new(());
         let weak = Arc::downgrade(&life);
         let observer = self.clone();
@@ -237,7 +269,7 @@ impl Observer {
                     );
                 }
                 seconds += 1;
-                if seconds.is_multiple_of(300) {
+                if storage_metrics && seconds.is_multiple_of(300) {
                     let freelist = if let Some(mut conn) = pool.try_acquire() {
                         sqlx::query_scalar::<_, i64>("PRAGMA freelist_count")
                             .fetch_one(&mut *conn)

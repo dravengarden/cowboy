@@ -144,6 +144,22 @@ impl Hub {
     /// leaves the marker intact, so another caller can retry. Never hold the
     /// sessions lock across a Store await.
     pub async fn ensure_resident(&self, id: &str, reason: &'static str) -> anyhow::Result<bool> {
+        self.ensure_resident_by(id, reason, false).await
+    }
+
+    /// Only the focused HTTP bootstrap may own a flight on the content
+    /// reservation. If a background flight already owns it, join that
+    /// same flight (and its main-pool wait) rather than loading twice.
+    pub async fn ensure_resident_for_bootstrap(&self, id: &str) -> anyhow::Result<bool> {
+        self.ensure_resident_by(id, "session_bootstrap", true).await
+    }
+
+    async fn ensure_resident_by(
+        &self,
+        id: &str,
+        reason: &'static str,
+        foreground: bool,
+    ) -> anyhow::Result<bool> {
         self.ensure_resident_with(id, reason, |count| async move {
             let store = self
                 .inner
@@ -151,7 +167,11 @@ impl Hub {
                 .lock()
                 .clone()
                 .context("cold session has no durable Store")?;
-            store.load_restore_tail(id, count).await
+            if foreground {
+                store.content_reads().load_restore_tail(id, count).await
+            } else {
+                store.load_restore_tail(id, count).await
+            }
         })
         .await
     }
@@ -518,6 +538,39 @@ mod tests {
             events: Vec::new(),
             reached_start: true,
         }
+    }
+
+    #[tokio::test]
+    async fn bootstrap_joins_an_already_owned_background_flight() {
+        let id = "cold";
+        let hub = cold_hub(id);
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let background = async {
+            hub.ensure_resident_with(id, "recovery", |_| async {
+                started_tx.send(()).unwrap();
+                release_rx.await.unwrap();
+                Ok(empty_tail())
+            })
+            .await
+        };
+        let foreground = async {
+            started_rx.await.unwrap();
+            let mut read = std::pin::pin!(hub.ensure_resident_for_bootstrap(id));
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(80), &mut read)
+                    .await
+                    .is_err()
+            );
+            release_tx.send(()).unwrap();
+            read.await
+        };
+        let (background, foreground) = tokio::join!(background, foreground);
+        assert!(background.unwrap() && foreground.unwrap());
+        assert_eq!(
+            hub.inner.residency_metrics.joined.load(Ordering::Relaxed),
+            1
+        );
     }
 
     #[tokio::test]
