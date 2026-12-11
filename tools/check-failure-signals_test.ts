@@ -1,3 +1,4 @@
+import { registryRulesChanged } from "./failure-signals-diff.ts";
 import { productHttpProblems } from "./failure-signals-scan.ts";
 import { test } from "bun:test";
 import { assert, assertEquals, assertThrows } from "./test-assert.ts";
@@ -151,4 +152,24 @@ test("product HTTP paths cannot bypass the typed boundary", () => {
   assertEquals(productHttpProblems("web/src/example.ts", "globalThis.fetch('/api/x')").length, 1);
   assertEquals(productHttpProblems("web/src/example.ts", "ports.fetch('/api/x')"), []);
   assertEquals(productHttpProblems("web/src/uiTelemetry.ts", "globalThis.fetch(url)"), []);
+});
+
+test("schema approval is attributed to rule edits, not later code additions", () => {
+  const additional = {
+    ...registry,
+    codes: { ...registry.codes, "network.added": registry.codes["network.failed"]! },
+  };
+  assertEquals(registryRulesChanged(registry, additional), false);
+  assertEquals(registryRulesChanged(null, additional), true);
+  assertEquals(
+    registryRulesChanged(registry, { ...additional, schema: registry.schema + 1 }),
+    true,
+  );
+  assertEquals(
+    registryRulesChanged(registry, {
+      ...additional,
+      projection: { ...registry.projection, phase: "cowboy.phase" },
+    }),
+    true,
+  );
 });

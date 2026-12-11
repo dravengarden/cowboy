@@ -42,6 +42,19 @@ function changedFields(previous: SignalDefinition, current: SignalDefinition): s
   );
 }
 
+/** Top-level registry rules are approval-controlled; adding a declared
+ * code row is not a schema edit. Attribute approval to the exact commit
+ * which changed the rules, even when the merge base predates the registry. */
+export function registryRulesChanged(before: Registry | null, after: Registry | null): boolean {
+  if (!before || !after) return before !== after;
+  return (
+    before.schema !== after.schema ||
+    !sameKeys(before.ui_domains, after.ui_domains) ||
+    JSON.stringify(Object.entries(before.projection).sort()) !==
+      JSON.stringify(Object.entries(after.projection).sort())
+  );
+}
+
 export function registryReductions(before: Registry, after: Registry): Reduction[] {
   const out: Reduction[] = [];
   const add = (kind: string, detail: string) => out.push({ kind, path: registryPath, detail });
@@ -300,8 +313,12 @@ export async function compareAgainst(
   const previous = previousText ? parseRegistry(previousText) : current;
   const reductions: Reduction[] = previousText ? registryReductions(previous, current) : [];
   const approval_required: string[] = [];
-  if (!previousText) {
-    reductions.push({ kind: "schema_changed", path: registryPath, detail: "initial registry" });
+  if (registryRulesChanged(previousText ? previous : null, current)) {
+    reductions.push({
+      kind: "schema_changed",
+      path: registryPath,
+      detail: previousText ? "registry rules" : "initial registry",
+    });
     approval_required.push(registryPath);
   }
   for (const path of [...files].sort()) {
@@ -341,6 +358,32 @@ export async function compareAgainst(
       .split("\n")
       .filter(Boolean);
     for (const commit of commits) {
+      const changed = (
+        await git([
+          "diff-tree",
+          "--no-commit-id",
+          "--name-only",
+          "-r",
+          commit,
+          "--",
+          ...approval_required,
+        ])
+      )
+        .trim()
+        .split("\n");
+      // A registry created during this range can have ordinary code additions
+      // in later commits. Do not charge those rows with the schema's approval.
+      if (changed.every((path) => path === registryPath)) {
+        const before = await atRevision(commit + "^", registryPath);
+        const after = await atRevision(commit, registryPath);
+        if (
+          !registryRulesChanged(
+            before ? parseRegistry(before) : null,
+            after ? parseRegistry(after) : null,
+          )
+        )
+          continue;
+      }
       const trailers = await git([
         "show",
         "-s",
@@ -350,11 +393,25 @@ export async function compareAgainst(
       const approved = trailers.split("\n").some((value) => /^chg-[a-z0-9]+$/.test(value.trim()));
       if (!approved) approval_missing.push(commit);
     }
+    const dirty = (await git(["diff", "--name-only", "HEAD", "--", ...approval_required]))
+      .trim()
+      .split("\n")
+      .filter(Boolean);
+    const registryDirty =
+      approval_required.includes(registryPath) &&
+      registryRulesChanged(
+        (await atRevision("HEAD", registryPath))
+          ? parseRegistry(await atRevision("HEAD", registryPath))
+          : null,
+        current,
+      );
     if (
-      (await git(["diff", "--name-only", "HEAD", "--", ...approval_required])).trim() ||
+      dirty.some((path) => path !== registryPath) ||
+      registryDirty ||
       approval_required.some((path) => !files.has(path) || !commits.length)
-    )
+    ) {
       approval_missing.push("uncommitted");
+    }
   }
   return { base, reductions, approval_required, approval_missing };
 }
