@@ -73,6 +73,10 @@ pub fn owned_group_id(raw: u32) -> Option<rustix::process::Pid> {
 
 #[cfg(all(test, target_os = "linux"))]
 mod process_group_tests;
+#[cfg(feature = "machine-host")]
+mod settled;
+#[cfg(feature = "machine-host")]
+pub use settled::{GroupPin, run_plugin_command_settled};
 
 #[derive(Debug)]
 pub struct PluginCommandOutput {

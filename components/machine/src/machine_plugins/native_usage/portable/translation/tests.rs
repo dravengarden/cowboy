@@ -664,6 +664,10 @@ async fn a_private_copy_that_cannot_be_removed_fails_the_drain_closed() {
         .await
         .unwrap_err();
     assert_eq!(busy.error.to_string(), "account_busy");
+    // The group was settled (and its pin consumed) before the copy failed:
+    // retrying the copy's removal never probes or signals that group ID.
+    let tracker = fixture.store.last_translation.lock().clone().unwrap();
+    assert!(!tracker.has_unsettled_group());
     // Once the copy can be removed, the held slot is released.
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
     let slot = fixture
@@ -673,4 +677,54 @@ async fn a_private_copy_that_cannot_be_removed_fails_the_drain_closed() {
         .unwrap();
     assert!(fixture.copies().is_empty());
     drop(slot);
+}
+
+/// Cancelling while the run waits for the lifecycle lock (held here by an
+/// unrelated Plugin operation) ends it at once: nothing is staged or
+/// started, and the drain does not wait for the lock.
+#[tokio::test]
+async fn a_cancel_does_not_wait_for_an_unrelated_lifecycle_holder() {
+    let fixture = fixture(TRANSLATING).await;
+    let held = fixture.store.lifecycle.lock().await;
+    let running = {
+        let store = fixture.store.clone();
+        let invocation = invocation(fixture.request("sleep"));
+        tokio::spawn(async move { store.translate_portable_blocks(invocation).await })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let started = Instant::now();
+    let slot = fixture
+        .store
+        .cancel_and_drain_translation(&fixture.account)
+        .await
+        .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let failure = running.await.unwrap().unwrap_err();
+    assert_eq!(failure.error.to_string(), "portable_translation_cancelled");
+    assert!(!failure.started);
+    assert!(fixture.copies().is_empty());
+    drop(slot);
+    drop(held);
+}
+
+/// A serialized (contained) account never translates: its runs belong to
+/// its account unit, which this path does not own.
+#[tokio::test]
+async fn a_serialized_account_is_refused_before_starting() {
+    let fixture = fixture(TRANSLATING).await;
+    fixture
+        .store
+        .admissions
+        .mark_serialized_for_test("grok", &fixture.account);
+    let failure = fixture
+        .store
+        .translate_portable_blocks(invocation(fixture.request("gpt-6-luna")))
+        .await
+        .unwrap_err();
+    assert!(!failure.started);
+    assert_eq!(
+        failure.error.to_string(),
+        "portable_translation_unsupported"
+    );
+    assert!(fixture.copies().is_empty());
 }

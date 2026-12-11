@@ -109,7 +109,9 @@ copy of the sealed credential that the Machine removes on every exit.
   credential wipe, account fence or removal kills a running translation and
   drains it before its own receipt, or fails closed: its slot is released
   only once the collector's process group is gone and its private copy is
-  removed.
+  removed. The group is settled before its leader is reaped, so no signal
+  can reach a recycled group ID, and a cancel never waits for an unrelated
+  Plugin lifecycle holder. Serialized (contained) accounts do not translate.
 - A Machine-produced translation is untrusted input to the deterministic
   validator ([req-9d4t6c](#req-9d4t6c-deterministic-verification)).
 - An OpenAI-compatible endpoint's HTTP 401 degrades with `invalid_api_key`.
@@ -131,6 +133,11 @@ copy of the sealed credential that the Machine removes on every exit.
 - Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::a_fence_or_removal_drain_kills_the_collector_and_holds_the_slot`
 - Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::a_drain_returns_only_after_a_sigterm_ignoring_descendant_is_gone`
 - Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::a_private_copy_that_cannot_be_removed_fails_the_drain_closed`
+- Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::a_cancel_does_not_wait_for_an_unrelated_lifecycle_holder`
+- Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::a_serialized_account_is_refused_before_starting`
+- Verified-by: `test:src/plugin_process/settled.rs::a_run_returns_only_after_its_whole_group_is_gone`
+- Verified-by: `test:src/plugin_process/settled.rs::a_cancelled_run_settles_its_group_before_returning`
+- Verified-by: `test:src/plugin_process/settled.rs::a_settled_pin_never_signals_again`
 - Verified-by: `test:components/wire/src/machine_protocol/portable_usage.rs::translation_codes_survive_the_closed_classification`
 - Verified-by: `test:components/machine/src/machine_cli/command_sessions.rs::renewal_and_translation_are_refused_on_the_generic_host_route`
 - Verified-by: `test:plugins/collector-sidecars.test.js::Codex translate runs one ephemeral read-only turn that can reach no refresh endpoint`

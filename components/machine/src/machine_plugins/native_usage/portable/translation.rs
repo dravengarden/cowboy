@@ -31,73 +31,71 @@ pub(in crate::machine_plugins) const GUARD_WAIT: Duration = Duration::from_secs(
 pub(in crate::machine_plugins) const DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
 /// How often an unconfirmed teardown is retried while its slot stays held.
 const SETTLE_RETRY: Duration = Duration::from_secs(1);
+/// How long a translation command settles its process group itself (after
+/// finishing, timing out or being cancelled) before handing it to the slot.
+pub(in crate::machine_plugins) const RUN_SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long each later settlement attempt of a handed-over group takes.
+const RETRY_SETTLE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// What one translation run left to confirm gone.
-#[derive(Default)]
+/// One translation run: its cancellation and what it left to confirm gone.
+///
+/// The run's process group is never tracked by a bare ID: the settled runner
+/// pins it with its unreaped leader and settles it before reaping; only a
+/// group it could not settle in time is handed here, still pinned
+/// ([`crate::plugin_process::GroupPin`]). Once settled the pin is consumed,
+/// so no later step (such as retrying the private copy's removal) can signal
+/// or probe that group ID again.
 pub struct RunTracker {
-    /// The collector's process ID, which is also its process-group ID.
-    process: std::sync::atomic::AtomicU32,
+    cancel: tokio::sync::watch::Receiver<u64>,
+    unsettled: parking_lot::Mutex<Option<crate::plugin_process::GroupPin>>,
     private: parking_lot::Mutex<Option<PathBuf>>,
 }
 
 impl RunTracker {
-    pub(in crate::machine_plugins) fn record_process(&self, process: u32) {
-        self.process.store(process, Ordering::Release);
+    fn new(cancel: tokio::sync::watch::Receiver<u64>) -> Self {
+        Self {
+            cancel,
+            unsettled: parking_lot::Mutex::new(None),
+            private: parking_lot::Mutex::new(None),
+        }
+    }
+
+    /// Whether the run's owner asked it to stop.
+    pub(in crate::machine_plugins) fn is_cancelled(&self) -> bool {
+        self.cancel.has_changed().unwrap_or(false)
+    }
+
+    /// Resolves once the owner asks the run to stop (never otherwise).
+    pub(in crate::machine_plugins) async fn cancelled(&self) {
+        let mut cancel = self.cancel.clone();
+        if cancel.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// The cancellation the settled runner observes.
+    pub(in crate::machine_plugins) fn cancel_receiver(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.cancel.clone()
+    }
+
+    /// Keep a group the runner could not settle, still pinned.
+    pub(in crate::machine_plugins) fn keep_unsettled(&self, pin: crate::plugin_process::GroupPin) {
+        *self.unsettled.lock() = Some(pin);
+    }
+
+    /// Whether a pinned, unsettled process group remains.
+    #[cfg(test)]
+    pub(in crate::machine_plugins) fn has_unsettled_group(&self) -> bool {
+        self.unsettled.lock().is_some()
     }
 
     pub(in crate::machine_plugins) fn record_private(&self, path: &Path) {
         *self.private.lock() = Some(path.to_path_buf());
     }
 
-    fn process(&self) -> Option<u32> {
-        Some(self.process.load(Ordering::Acquire)).filter(|process| *process > 0)
-    }
-
     fn private(&self) -> Option<PathBuf> {
         self.private.lock().clone()
     }
-}
-
-/// Whether a live (non-zombie) member of the collector's process group
-/// remains. A zombie holds no files and cannot write; on Linux the group is
-/// read from `/proc`, elsewhere any member counts.
-fn group_alive(group: rustix::process::Pid, process: u32) -> bool {
-    match rustix::process::test_kill_process_group(group) {
-        Err(rustix::io::Errno::SRCH) => false,
-        Ok(()) => live_member(process),
-        Err(error) => {
-            // EPERM is no evidence of absence.
-            tracing::warn!(%error, process, "probing a translation process group failed");
-            true
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn live_member(group: u32) -> bool {
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return true;
-    };
-    entries.flatten().any(|entry| {
-        entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.bytes().all(|b| b.is_ascii_digit()))
-            && fs::read_to_string(entry.path().join("stat")).is_ok_and(|stat| {
-                // `pid (comm) state ppid pgrp ...`; comm may hold spaces.
-                let fields: Vec<&str> = stat
-                    .rsplit_once(')')
-                    .map(|(_, rest)| rest.split_whitespace().collect())
-                    .unwrap_or_default();
-                fields.get(2).and_then(|pgrp| pgrp.parse::<u32>().ok()) == Some(group)
-                    && !matches!(fields.first(), Some(&"Z" | &"X"))
-            })
-    })
-}
-
-#[cfg(not(target_os = "linux"))]
-fn live_member(_group: u32) -> bool {
-    true
 }
 
 /// One document translation batch; see
@@ -180,6 +178,15 @@ impl MachinePluginStore {
             request.auth_generation,
         )
         .map_err(|error| refused(closed_code(&error)))?;
+        // Only a concurrently admitted account translates: a serialized
+        // (contained) account's runs belong to its account unit.
+        if !matches!(
+            self.admissions
+                .policy(&request.plugin_id, &request.account_id),
+            Ok(crate::account_admission::AdmissionPolicy::Concurrent)
+        ) {
+            return Err(refused("portable_translation_unsupported"));
+        }
         let account = request.account_id.clone();
         // One translation per account on this Machine, never queued.
         let Ok(slot) = self.translation_slots.account(&account).try_lock_owned() else {
@@ -187,23 +194,21 @@ impl MachinePluginStore {
             return Err(refused("account_busy"));
         };
         let cancel = self.translation_slots.cancel_channel(&account);
-        // Only a cancel signalled after this subscription counts.
-        let mut cancelled = cancel.subscribe();
-        let tracker = Arc::new(RunTracker::default());
-        let (result, interrupted) = tokio::select! {
-            result = self.translate_in_slot(invocation, Arc::clone(&tracker)) => (result, false),
-            _ = cancelled.changed() => {
-                (Err(after_start("portable_translation_cancelled")), true)
-            }
-        };
-        // The run is dropped by now, which only queues its teardown. The slot
-        // is released only once its process group is confirmed gone and its
-        // private copy removed; until then a wipe, fence or removal waiting
-        // for it fails closed.
-        match self
-            .settle_translation(&tracker, interrupted, DRAIN_TIMEOUT)
-            .await
+        // Only a cancel signalled after this subscription counts. The run
+        // observes it itself (it is never abandoned by dropping a future):
+        // it stops waiting, starts nothing more and settles its process group.
+        let tracker = Arc::new(RunTracker::new(cancel.subscribe()));
+        #[cfg(test)]
         {
+            *self.last_translation.lock() = Some(Arc::clone(&tracker));
+        }
+        let result = self
+            .translate_in_slot(invocation, Arc::clone(&tracker))
+            .await;
+        // The slot is released only once nothing of the run remains: an
+        // unsettled process group is settled and the private copy removed.
+        // Until then a wipe, fence or removal waiting for it fails closed.
+        match self.settle_translation(&tracker).await {
             Ok(()) => {
                 drop(cancel);
                 drop(slot);
@@ -213,15 +218,13 @@ impl MachinePluginStore {
                 tracing::error!(account = account.as_str(), error = %format!("{error:#}"),
                     "a document translation left processes or its private copy behind; holding its slot");
                 let store = self.clone();
+                let cancelled = tracker.is_cancelled();
                 tokio::spawn(async move {
                     let _slot = slot;
                     let _cancel = cancel;
                     loop {
                         tokio::time::sleep(SETTLE_RETRY).await;
-                        match store
-                            .settle_translation(&tracker, true, DRAIN_TIMEOUT)
-                            .await
-                        {
+                        match store.settle_translation(&tracker).await {
                             Ok(()) => break,
                             Err(error) => tracing::warn!(error = %format!("{error:#}"),
                                 "document translation teardown still unconfirmed"),
@@ -229,49 +232,27 @@ impl MachinePluginStore {
                     }
                 });
                 Err(match result {
-                    Err(failure) if interrupted => failure,
+                    Err(failure) if cancelled => failure,
                     _ => after_start("portable_translation_failed"),
                 })
             }
         }
     }
 
-    /// Confirm a translation run left nothing behind, within `timeout`: a
-    /// staging task its cancellation detached has finished (it holds the
-    /// lifecycle lock until then), its process group is gone (killed again
-    /// while any member is alive), and its private copy is removed.
+    /// Confirm a translation run left nothing behind: a process group its
+    /// runner handed over (still pinned by its unreaped leader) is settled,
+    /// which consumes the pin, and its private copy is removed. A settled
+    /// group is never touched again.
     ///
     /// # Errors
-    /// What could not be confirmed in time; the caller keeps the slot.
-    async fn settle_translation(
-        &self,
-        tracker: &RunTracker,
-        interrupted: bool,
-        timeout: Duration,
-    ) -> Result<()> {
-        let deadline = tokio::time::Instant::now() + timeout;
-        if interrupted {
-            let lifecycle = tokio::time::timeout_at(deadline, self.lock_lifecycle_owned())
-                .await
-                .context("a cancelled translation's staging did not finish")?;
-            drop(lifecycle);
-        }
-        if let Some(process) = tracker.process() {
-            let group = crate::plugin_process::owned_group_id(process)
-                .context("invalid translation process group")?;
-            while group_alive(group, process) {
-                match rustix::process::kill_process_group(group, rustix::process::Signal::KILL) {
-                    Ok(()) | Err(rustix::io::Errno::SRCH) => {}
-                    Err(error) => {
-                        tracing::warn!(%error, process, "signalling a translation process group failed");
-                    }
-                }
-                anyhow::ensure!(
-                    tokio::time::Instant::now() < deadline,
-                    "translation process group {process} did not exit"
-                );
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+    /// What could not be confirmed; the caller keeps the slot.
+    async fn settle_translation(&self, tracker: &RunTracker) -> Result<()> {
+        let pin = tracker.unsettled.lock().take();
+        if let Some(mut pin) = pin
+            && let Err(error) = pin.settle(RETRY_SETTLE_TIMEOUT).await
+        {
+            tracker.keep_unsettled(pin);
+            return Err(error);
         }
         if let Some(private) = tracker.private() {
             match fs::remove_dir_all(&private) {
@@ -302,6 +283,8 @@ impl MachinePluginStore {
             .expires_at_ms
             .saturating_sub(super::super::unix_ms());
         let mut admission = HostAdmission::new(connected);
+        // From the first wait on: a cancel ends every wait and starts nothing.
+        admission.tracker = Some(Arc::clone(&tracker));
         admission.deadline = admission
             .deadline
             .min(Instant::now() + Duration::from_millis(u64::try_from(remaining).unwrap_or(0)));
@@ -330,7 +313,6 @@ impl MachinePluginStore {
         admission.sidecars = Some(BTreeMap::new());
         admission.private_home = Some((request.auth_generation, true));
         admission.command_timeout = Some(command_timeout);
-        admission.tracker = Some(tracker);
         let (ran, _) = scoped
             .invoke_executable_host_with_admission(
                 PluginHostRequest {
@@ -348,13 +330,15 @@ impl MachinePluginStore {
             .await;
         let reply = ran.map_err(|failure| PluginHostInvocationFailure {
             started: failure.started,
-            error: anyhow::anyhow!(
+            error: anyhow::anyhow!(if tracker.is_cancelled() {
+                "portable_translation_cancelled"
+            } else {
                 match portable_usage_error_code(&format!("{:#}", failure.error)) {
                     // A private home that does not apply to this Provider.
                     "native_reset_unsupported" => "portable_translation_unsupported",
                     code => code,
                 }
-            ),
+            }),
         })?;
         // The replica must still be exactly the admitted generation: a reply
         // produced across a wipe or a newer sign-in is never returned.

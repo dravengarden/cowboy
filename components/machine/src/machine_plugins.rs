@@ -405,6 +405,10 @@ pub struct MachinePluginStore {
     >,
     #[cfg(test)]
     runtime_verifications: std::sync::Arc<AtomicU64>,
+    /// The most recent document translation run, for tests.
+    #[cfg(test)]
+    last_translation:
+        std::sync::Arc<parking_lot::Mutex<Option<std::sync::Arc<native_usage::RunTracker>>>>,
     #[cfg(test)]
     runtime_full_comparisons: std::sync::Arc<AtomicU64>,
 }
@@ -493,6 +497,8 @@ impl MachinePluginStore {
             runtime_verifications: std::sync::Arc::new(AtomicU64::new(0)),
             #[cfg(test)]
             runtime_full_comparisons: std::sync::Arc::new(AtomicU64::new(0)),
+            #[cfg(test)]
+            last_translation: std::sync::Arc::default(),
         };
         // The journal owner is held and no login task has been admitted yet.
         store.recover_completed_auth_candidates()?;
@@ -1273,9 +1279,16 @@ impl MachinePluginStore {
         let admitted_at = Instant::now();
         let mut lifecycle = Some(match admission {
             Some(admission) => {
-                tokio::time::timeout(admission.remaining()?, self.lock_lifecycle_owned())
-                    .await
-                    .map_err(|_| anyhow::anyhow!("portable_usage_busy"))?
+                let wait =
+                    tokio::time::timeout(admission.remaining()?, self.lock_lifecycle_owned());
+                // A cancelled translation stops waiting at once (the wait
+                // holds nothing; no staging has started).
+                tokio::select! {
+                    locked = wait => locked.map_err(|_| anyhow::anyhow!("portable_usage_busy"))?,
+                    () = admission.cancelled() => {
+                        return Err(anyhow::anyhow!("portable_translation_cancelled").into());
+                    }
+                }
             }
             None => self.lock_lifecycle_owned().await,
         });
@@ -1342,34 +1355,62 @@ impl MachinePluginStore {
         let preparation_ms = admitted_at.elapsed().as_millis();
         tracing::info!(%plugin_id, ?operation, queue_ms, preparation_ms, "Plugin host preparation completed");
         let command_started = Instant::now();
-        let output = crate::account_admission::run_plugin_with_timeout(
-            program,
-            command_args,
-            &input,
-            admission
-                .and_then(native_usage::HostAdmission::command_timeout)
-                .unwrap_or(crate::plugin_process::PLUGIN_COMMAND_TIMEOUT),
-            &environment,
-            |process| {
-                if let Some(admission) = admission {
-                    admission.record_process(process);
+        let timeout = admission
+            .and_then(native_usage::HostAdmission::command_timeout)
+            .unwrap_or(crate::plugin_process::PLUGIN_COMMAND_TIMEOUT);
+        let on_started = |_process: Option<u32>| {
+            // Read-only observations may finish after a lifecycle change,
+            // but their result must pass the fence below. Reset and
+            // renewal are mutations: retain their serialization until
+            // completion. Legacy slots have no incarnation fence, so they
+            // also retain serialization across same-bytes
+            // uninstall/reinstallation.
+            if !matches!(
+                operation,
+                PluginHostOperation::ResetUsage | PluginHostOperation::RenewCredential
+            ) && resolved.installation_revision.is_some()
+            {
+                drop(lifecycle.take());
+            }
+        };
+        let output = match admission.and_then(native_usage::HostAdmission::tracker) {
+            // A translation turn settles its whole process group before its
+            // leader is reaped, and hands an unsettled group to its slot.
+            Some(tracker) => {
+                if crate::account_admission::current().is_some() {
+                    // Never through a contained (serialized) account; refused
+                    // before admission too.
+                    prepared_sidecars.stop_and_settle(self).await;
+                    return Err(anyhow::anyhow!("portable_translation_unsupported").into());
                 }
-                // Read-only observations may finish after a lifecycle change,
-                // but their result must pass the fence below. Reset and
-                // renewal are mutations: retain their serialization until
-                // completion. Legacy slots have no incarnation fence, so they
-                // also retain serialization across same-bytes
-                // uninstall/reinstallation.
-                if !matches!(
-                    operation,
-                    PluginHostOperation::ResetUsage | PluginHostOperation::RenewCredential
-                ) && resolved.installation_revision.is_some()
-                {
-                    drop(lifecycle.take());
+                let (output, unsettled) = crate::plugin_process::run_plugin_command_settled(
+                    program,
+                    command_args,
+                    &input,
+                    timeout,
+                    &environment,
+                    Some(tracker.cancel_receiver()),
+                    native_usage::RUN_SETTLE_TIMEOUT,
+                    on_started,
+                )
+                .await;
+                if let Some(unsettled) = unsettled {
+                    tracker.keep_unsettled(unsettled);
                 }
-            },
-        )
-        .await;
+                output
+            }
+            None => {
+                crate::account_admission::run_plugin_with_timeout(
+                    program,
+                    command_args,
+                    &input,
+                    timeout,
+                    &environment,
+                    on_started,
+                )
+                .await
+            }
+        };
         tracing::info!(%plugin_id, ?operation, command_ms = command_started.elapsed().as_millis(), total_ms = admitted_at.elapsed().as_millis(), completed = output.is_ok(), "Plugin host command completed");
         prepared_sidecars.stop_and_settle(self).await;
         native_usage::remove_private_home(private, operation)?;

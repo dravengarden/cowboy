@@ -6,11 +6,15 @@ use std::sync::{Arc, Weak};
 
 mod named_native;
 mod portable;
+#[cfg(test)]
+pub(in crate::machine_plugins) use portable::RunTracker;
 pub use portable::{
     HostAdmission, PortableInvocation, PortableRenewalInvocation, PortableResetInvocation,
     PortableTranslationInvocation,
 };
-pub(in crate::machine_plugins) use portable::{PRIVATE_HOMES, remove_private_home};
+pub(in crate::machine_plugins) use portable::{
+    PRIVATE_HOMES, RUN_SETTLE_TIMEOUT, remove_private_home,
+};
 
 /// Native processes share a home only within one account. They must not hold
 /// the global installation lock or serialize independent accounts.

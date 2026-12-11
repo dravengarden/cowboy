@@ -21,6 +21,9 @@ use crate::machine_protocol::portable_usage::{
     RefreshFree, portable_usage_error_code,
 };
 pub use translation::PortableTranslationInvocation;
+pub(in crate::machine_plugins) use translation::RUN_SETTLE_TIMEOUT;
+#[cfg(test)]
+pub(in crate::machine_plugins) use translation::RunTracker;
 
 /// Every portable invocation must start within this bound of its receipt: the
 /// Controller abandons its wait after 45 seconds.
@@ -62,10 +65,17 @@ impl HostAdmission {
         }
     }
 
-    /// Record the spawned collector's process (group) ID for its owner.
-    pub(in crate::machine_plugins) fn record_process(&self, process: Option<u32>) {
-        if let (Some(tracker), Some(process)) = (&self.tracker, process) {
-            tracker.record_process(process);
+    /// The translation run this admission belongs to, if any: its command
+    /// runs settled ([`crate::plugin_process::run_plugin_command_settled`]).
+    pub(in crate::machine_plugins) fn tracker(&self) -> Option<&Arc<translation::RunTracker>> {
+        self.tracker.as_ref()
+    }
+
+    /// Resolves once the run's owner asked it to stop (never otherwise).
+    pub(in crate::machine_plugins) async fn cancelled(&self) {
+        match &self.tracker {
+            Some(tracker) => tracker.cancelled().await,
+            None => std::future::pending().await,
         }
     }
 
@@ -86,6 +96,14 @@ impl HostAdmission {
         if let Some(lease) = crate::account_admission::current() {
             lease.check()?;
         }
+        // A cancelled translation never starts (or stages) anything more.
+        ensure!(
+            !self
+                .tracker
+                .as_ref()
+                .is_some_and(|tracker| tracker.is_cancelled()),
+            "portable_translation_cancelled"
+        );
         ensure!(
             self.connected.load(Ordering::Acquire),
             "machine_connection_changed"
@@ -382,9 +400,12 @@ impl MachinePluginStore {
                 .await
                 .map_err(|_| anyhow::anyhow!("portable_usage_busy"))?,
         };
-        let lifecycle = tokio::time::timeout(admission.remaining()?, self.lock_lifecycle_owned())
-            .await
-            .map_err(|_| anyhow::anyhow!("portable_usage_busy"))?;
+        let wait = tokio::time::timeout(admission.remaining()?, self.lock_lifecycle_owned());
+        // A cancelled translation stops waiting at once (nothing is held).
+        let lifecycle = tokio::select! {
+            locked = wait => locked.map_err(|_| anyhow::anyhow!("portable_usage_busy"))?,
+            () = admission.cancelled() => anyhow::bail!("portable_translation_cancelled"),
+        };
         admission.remaining()?;
         let participants: Vec<String> = std::iter::once(request.plugin_id.clone())
             .chain(
