@@ -121,7 +121,13 @@ pinning follows the exact session across slot moves and fails closed when
 that identity disappears. Read-only focus is not a new target. File/Draft/
 Doc views keep their real ownership and focus-scoped file opener.
 Do not give standalone read-only artifacts a session Prompt or invent
-placeholder capabilities. Settings uses the current ten-section keyboard
+placeholder capabilities. Desktop transcript actions opening a pinned doc
+select its standalone workspace item by default, including unfiled docs,
+without promoting it or changing the session's saved pane layout. Top tabs
+and jump history keep that doc identity independent of sidebar placement;
+explicit Open session beside and work-tab selection retain side-by-side
+review. File and Code Review routes retain their session work panes.
+Settings uses the current ten-section keyboard
 workbench, including distinct Agents & Skills and Upgrades surfaces; group/
 section sticky headers and collapse preserve scroll context. Mobile retains
 its real routes.
@@ -134,6 +140,8 @@ Source: `web/src/desktop/stage/tilingStore.ts`,
 - Verified-by: `test:web/src/desktop/stage/tilingStore.test.ts::narrow windows reserve 360 design px, auto-fold and allow explicit reopen`
 - Verified-by: `test:web/src/desktop/stage/tilingStore.test.ts::pane presets, tabs, ratios, focus and zoom remain independent of shell edits and other workspaces`
 - Verified-by: `test:web/src/desktop/stage/promptTargetStore.test.ts::follow last writable, lock pin, reject read-only focus and fail closed when the target disappears`
+- Verified-by: `test:web/src/pinnedDocs/pinnedDocs.test.ts::unfiled pins remain workspace and jumplist destinations without sidebar promotion`
+- Verified-by: `manual:Run the pinned-docs suite of web/src/desktop/docReview/specReviewBrowserConformance.isolated.ts in pinned Firefox and Chromium (light and dark); verify chip, tab, jumplist and explicit split navigation.`
 - Verified-by: `test:web/src/desktop/controlCenterTabs.test.ts::desktop settings center renders the v4 10-section workbench while keeping mobile routes`
 - Verified-by: `test:web/src/desktop/controlCenterTabs.test.ts::desktop v4 settings center keeps two-level sticky section and card headers`
 

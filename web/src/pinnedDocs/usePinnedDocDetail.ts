@@ -1,8 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchPinnedDoc, reloadPinnedDoc, type PinnedDocDetail } from "../api/pinnedDocsApi";
+import {
+  fetchPinnedDoc,
+  reloadPinnedDoc,
+  PinnedDocRequestError,
+  type PinnedDocDetail,
+} from "../api/pinnedDocsApi";
 import { lowPriorityPoll } from "../network/bandwidth";
 import { productSessionSignal } from "../productSessionEnd";
-import { rememberPinnedDoc, PINNED_DOC_CHANGED, type PinnedDocChange } from "./library";
+import {
+  rememberPinnedDoc,
+  forgetPinnedDoc,
+  PINNED_DOC_CHANGED,
+  type PinnedDocChange,
+} from "./library";
 
 interface Snapshot {
   id: string;
@@ -83,6 +93,7 @@ export function usePinnedDocDetail(id: string) {
         return detail;
       } catch (error) {
         if (valid()) {
+          if (error instanceof PinnedDocRequestError && error.status === 404) forgetPinnedDoc(id);
           setSnapshot((previous) => ({ ...previous, id, error: message(error), busy: false }));
           if (reload) throw error;
         }

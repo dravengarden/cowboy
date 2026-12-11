@@ -127,7 +127,7 @@ export function docReviewCommands(c: CommandContext) {
     ...(c.pin ? [vim("pin", "Pin / unpin document", "p", c.pin)] : []),
     ...(c.promote ? [vim("promote", "Promote / move document", "M", c.promote)] : []),
     ...(c.openSession
-      ? [vim("openSession", "Open with originating session", "o", c.openSession)]
+      ? [vim("openSession", "Open originating session beside review", "o", c.openSession)]
       : []),
   ];
 }

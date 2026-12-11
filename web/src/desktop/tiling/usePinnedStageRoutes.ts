@@ -8,7 +8,7 @@ import { setReviewContextChoice } from "../review/desktopReviewContextChoice";
 import type { WorkPaneTab } from "../stage/tilingStore";
 import type { DesktopStageController } from "./useDesktopStageController";
 import { useDesktopStage } from "./stageContext";
-import { pinnedReviewTab, sessionAvailable } from "./stageModel";
+import { sessionAvailable } from "./stageModel";
 import { useDesktopAttention } from "../attention";
 import { pinnedDocKey } from "../../pinnedDocs/model";
 import { isWorkspaceOpenRef, type WorkspaceOpenRef } from "../../widgets/widgetDocument";
@@ -30,11 +30,10 @@ export function openStageRef(
 ) {
   if (desktopCompositionActive() || !isWorkspaceOpenRef(ref)) return;
   if (ref.kind === "pinned_doc") {
-    showSessionReview(
-      stage,
-      sessionId,
-      pinnedReviewTab(ref.doc_id, sessionId, mode, mode ? Date.now() : undefined),
-    );
+    // The same workspace route as a sidebar/tab pick, including prompt
+    // snapshot and jump history. Explicit work-tab/open-session actions
+    // still use showSessionReview or openWithSession.
+    if (stage.root) stage.nav.openPinnedDocHere(stage.root.id, sessionId, ref.doc_id, mode);
     return;
   }
   if (/\.md$/i.test(ref.path)) {

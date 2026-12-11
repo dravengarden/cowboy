@@ -49,6 +49,7 @@ export const OPEN_RESOURCE = [
   "[data-widget-image]:not(:disabled)",
   "[data-md-root] a[href]:not([href='']):not([href='#'])",
   "[data-md-root] img",
+  "[data-transcript-review-chips] button:not(:disabled)",
   "[data-desktop-item-action='default']:not(:disabled)",
 ].join(", ");
 

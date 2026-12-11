@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { pinnedDocId } from "../../pinnedDocs/model";
+import { standalonePinnedDocMode } from "../../pinnedDocs/navigation";
 import { StagePinnedDoc } from "./StagePinnedDoc";
 import { Box, Stack } from "@mui/material";
 import { DraftEditor } from "../../documents/DraftEditor";
@@ -70,6 +71,7 @@ export function AppCockpitMainPaneBody({
 }
 
 function StandalonePinnedDoc({ id }: { id: string }) {
+  const mode = standalonePinnedDocMode(id);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     let frame = 0;
@@ -84,8 +86,29 @@ function StandalonePinnedDoc({ id }: { id: string }) {
     frame = requestAnimationFrame(focus);
     return () => cancelAnimationFrame(frame);
   }, [id]);
-  return <Box ref={ref} data-cockpit-standalone data-desktop-pane="conversation" tabIndex={-1}
-    sx={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0, overflow: "hidden" }}>
-    <StagePinnedDoc id={id} focused close={() => { globalThis.location.hash = ""; }} />
-  </Box>;
+  return (
+    <Box
+      ref={ref}
+      data-cockpit-standalone
+      data-desktop-pane="conversation"
+      tabIndex={-1}
+      sx={{
+        flex: 1,
+        display: "flex",
+        flexDirection: "column",
+        minWidth: 0,
+        minHeight: 0,
+        overflow: "hidden",
+      }}
+    >
+      <StagePinnedDoc
+        id={id}
+        focused
+        {...(mode ? { mode } : {})}
+        close={() => {
+          globalThis.location.hash = "";
+        }}
+      />
+    </Box>
+  );
 }

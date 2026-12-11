@@ -32,6 +32,23 @@ export function liveSidebarDocs(docs: readonly SessionPinnedDoc[], folders: Sess
   return docs.filter((doc) => doc.promoted_to_sidebar && !docInTrash(doc, folders));
 }
 
+/** Workspace tabs and visits can name any pin, not just the sidebar inventory.
+ * Missing metadata is unresolved; null means a direct read or removal proved
+ * the doc unavailable. Resolving a tab still uses the authorized doc reader. */
+export type WorkspacePinnedDocs = ReadonlyMap<string, SessionPinnedDoc | null>;
+
+export function workspacePinnedDocAvailable(
+  docs: WorkspacePinnedDocs,
+  id: string,
+  folders?: SessionFoldersValue,
+): boolean {
+  const doc = docs.get(id);
+  return (
+    doc === undefined ||
+    (doc !== null && (folders ? !docInTrash(doc, folders) : doc.trashed_at_ms == null))
+  );
+}
+
 export function activeSessionDocs(pins: SessionPinnedDocs) {
   return pins.docs.filter((doc) => doc.status === "active" && doc.trashed_at_ms == null);
 }
