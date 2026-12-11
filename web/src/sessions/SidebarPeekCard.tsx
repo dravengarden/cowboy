@@ -11,16 +11,8 @@ import { tokenVar } from "../ui/themes/variables";
 import { observeSidebarPeekPosition } from "./sidebarPeekPlacement";
 import { notifySidebarPeekHints } from "./sidebarPeekHints";
 
-function joinedFill(focused: boolean, current: boolean): string {
-  const tint = tokenVar(
-    focused
-      ? current
-        ? "element.selectedHover"
-        : "element.selected"
-      : current
-        ? "accent.bg"
-        : "element.hover",
-  );
+function joinedFill(current: boolean): string {
+  const tint = tokenVar(current ? "element.selectedHover" : "element.selected");
   // The usual row tint is translucent. Composite it over the same opaque
   // sidebar material, so the rows under the extension cannot bleed through.
   return `linear-gradient(${tint}, ${tint}), ${tokenVar("surface.subtle")}`;
@@ -28,11 +20,9 @@ function joinedFill(focused: boolean, current: boolean): string {
 
 function SidebarPeekFooter({
   actions,
-  focused,
   anchor,
 }: {
   actions: readonly ContextDockAction[];
-  focused: boolean;
   anchor: HTMLElement;
 }) {
   const [captionKey, setCaptionKey] = useState<string | null>(null);
@@ -80,7 +70,7 @@ function SidebarPeekFooter({
       </Box>
       <ContextDockActionStrip
         actions={actions}
-        focused={focused}
+        focused
         onCaption={setCaptionKey}
         onInvoke={(key) =>
           actions.find((action) => action.key === key && !action.disabled)?.onInvoke(anchor)
@@ -96,7 +86,6 @@ export function SidebarPeekCard({
   surface,
   covered,
   label,
-  focused,
   current,
   actions,
   details,
@@ -107,7 +96,6 @@ export function SidebarPeekCard({
   surface: RefObject<HTMLDivElement | null>;
   covered: RefObject<DockRect | null>;
   label: string;
-  focused: boolean;
   current: boolean;
   actions: readonly ContextDockAction[];
   details: ReactNode;
@@ -116,13 +104,11 @@ export function SidebarPeekCard({
   const theme = useTheme();
   const hasDetails = details != null;
   const hasFooter = actions.length > 0;
-  const fill = joinedFill(focused, current);
-  const keys = focused
-    ? actions
-        .filter((action) => !action.disabled)
-        .map((action) => action.key)
-        .join(" ")
-    : "";
+  const fill = joinedFill(current);
+  const keys = actions
+    .filter((action) => !action.disabled)
+    .map((action) => action.key)
+    .join(" ");
   const latest = useRef({ fill, keys });
   latest.current = { fill, keys };
   // Placement, paint and status-bar ownership have the same lifetime.
@@ -167,7 +153,7 @@ export function SidebarPeekCard({
       id={`${id}-peek`}
       data-sidebar-peek-card=""
       data-ui-layer-t=""
-      data-ui-context-dock={focused ? "focus" : "fused"}
+      data-ui-context-dock="focus"
       data-ui-context-dock-id={id}
       role="group"
       aria-label={label}
@@ -192,9 +178,7 @@ export function SidebarPeekCard({
           inset: 0,
           borderRadius: "inherit",
           pointerEvents: "none",
-          ...(focused
-            ? uiFocusItemSx(true)
-            : { boxShadow: `inset 0 0 0 1px ${tokenVar("border.default")}` }),
+          ...uiFocusItemSx(true),
         },
         "&[data-sidebar-peek-footer-only] [data-ui-context-dock-info]": {
           position: "absolute",
@@ -230,8 +214,8 @@ export function SidebarPeekCard({
           </Box>
         )}
         {actions.length > 0 && (
-          <KeyScope focused={focused}>
-            <SidebarPeekFooter actions={actions} anchor={anchor} focused={focused} />
+          <KeyScope focused>
+            <SidebarPeekFooter actions={actions} anchor={anchor} />
           </KeyScope>
         )}
       </Box>

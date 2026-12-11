@@ -118,6 +118,9 @@ class Clock {
   private next = 0;
   private timers = new Map<number, { at: number; run: () => void }>();
   now = () => this.time;
+  get pending() {
+    return this.timers.size;
+  }
   schedule = (ms: number, run: () => void) => {
     const id = ++this.next;
     this.timers.set(id, { at: this.time + ms, run });
@@ -153,14 +156,18 @@ function fixture() {
     onDismiss: (event) => events.push(`${id}:close:${event.type}`),
     dock: {
       onPhase: (phase: ContextDockPhase) => events.push(`${id}:${phase}`),
-      canFuse: (target) => rich && !surface(target),
+      ...(rich ? { canFuse: (target: EventTarget | null) => !surface(target) } : {}),
       containsSurface: surface,
       containsAction: (target) => target === button,
       containsFocus: (target) => target === row,
     },
   });
+  const peek = (id: string): TooltipIntent => {
+    const base = dock(id, false);
+    return { ...base, dock: { ...base.dock!, retainFocusOnHover: true } };
+  };
   const point = (target: EventTarget) => storm.pointerOver(new Event("pointerover"), target);
-  return { clock, storm, events, row, bridge, button, dock, point };
+  return { clock, storm, events, row, bridge, button, dock, peek, point };
 }
 
 function targeted(type: string, target: EventTarget, key?: string) {
@@ -293,26 +300,72 @@ test("focus-to-hover on the same row preserves the existing dock then uses a fre
   assert.deepEqual(f.events, ["a:focus", "a:hover", "a:fused"]);
 });
 
-test("fuseOnHover reveals fused tooltip immediately on hover and on hovering a focused row", () => {
+test("sidebar Peek hover admits only its toggle and schedules no fusion", () => {
   const f = fixture();
-  const base = f.dock("side");
-  const side: TooltipIntent = {
-    ...base,
-    dock: { ...base.dock!, fuseOnHover: true },
-  };
+  const side = f.peek("side");
   f.storm.enter(side);
   f.clock.advance(CONTEXT_DOCK_ENTER_MS - 1);
   assert.deepEqual(f.events, []);
   f.clock.advance(1);
-  assert.deepEqual(f.events, ["side:fused"]);
-  f.storm.focusDock(side);
-  assert.equal(f.events.at(-1), "side:focus");
-  f.storm.enter(side);
-  assert.equal(f.events.at(-1), "side:fused");
-  f.storm.focusDock(side);
-  assert.equal(f.events.at(-1), "side:focus");
+  assert.deepEqual(f.events, ["side:hover"]);
+  assert.equal(f.clock.pending, 0);
+  // Neither a long rest nor transit through the inline button can arm a
+  // second stage, even when the same row is subsequently entered again.
+  f.clock.advance(1500);
+  f.point(f.button);
   f.point(f.row);
-  assert.equal(f.events.at(-1), "side:fused");
+  f.clock.advance(1500);
+  assert.deepEqual(f.events, ["side:hover"]);
+  assert.equal(f.clock.pending, 0);
+});
+
+test("cursor-owned Peek survives hover and transfers on real focus only", () => {
+  const f = fixture();
+  const side = f.peek("side"), other = f.peek("other");
+  f.storm.focusDock(side);
+  f.point(f.row);
+  f.storm.enter(side);
+  f.clock.advance(1500);
+  assert.deepEqual(f.events, ["side:focus"]);
+  f.storm.enter(other);
+  f.clock.advance(1500);
+  assert.deepEqual(f.events, ["side:focus", "other:hover"]);
+  assert.equal(f.clock.pending, 0);
+  // The hovered toggle survives its press. Actual focus (from click or
+  // j/k) is the only way to transfer the cursor-owned card.
+  f.storm.interact(targeted("pointerdown", f.button));
+  assert.deepEqual(f.events, ["side:focus", "other:hover"]);
+  f.storm.focusDock(other);
+  assert.deepEqual(f.events.slice(2), [
+    "other:close:context-dock-focus",
+    "side:close:context-dock-focus",
+    "other:focus",
+  ]);
+  f.clock.advance(400);
+  f.storm.enter(side);
+  f.clock.advance(1500);
+  assert.equal(f.events.at(-1), "side:hover");
+  f.storm.interact(targeted("keydown", f.row, "j"));
+  assert.equal(f.events.at(-1), "side:close:keydown");
+  f.storm.blurDock(other.id);
+  assert.equal(f.events.at(-1), "other:close:context-dock-blur");
+});
+
+test("gestures dismiss cursor Peek and a pending hover together; release is owner-local", () => {
+  const f = fixture();
+  const cursor = f.peek("cursor"), hover = f.peek("hover");
+  f.storm.focusDock(cursor);
+  f.storm.enter(hover);
+  f.storm.interact(new Event("wheel"));
+  f.clock.advance(1500);
+  assert.deepEqual(f.events, ["cursor:focus", "cursor:close:wheel"]);
+  f.storm.focusDock(cursor);
+  f.storm.enter(hover);
+  f.clock.advance(1500);
+  f.storm.release(hover.id);
+  f.storm.interact(new Event("tooltip-focus-plane-change"));
+  assert.equal(f.events.at(-1), "cursor:close:tooltip-focus-plane-change");
+  assert.ok(!f.events.some((event) => event.startsWith("hover:close")));
 });
 
 test("pointerdown on a live action survives until click; typing, drag, wheel and popup membership dismiss", () => {
@@ -498,21 +551,20 @@ test("[PERF-CI-04] resting dock never calls lazy tooltip content", () => {
   assert.doesNotMatch(html, /Full meta/);
 });
 
-test("a joined detail surface remains pointer-transparent without letting covered rows steal its hover", () => {
+test("an explicit joined card remains pointer-transparent without admitting covered row hints", () => {
   const f = fixture();
   let overExtension = true;
-  const base = f.dock("joined");
+  const base = f.peek("joined");
   const joined: TooltipIntent = {
     ...base,
     dock: { ...base.dock!, coversPointer: () => overExtension },
   };
-  f.storm.enter(joined);
-  f.clock.advance(550);
-  const other = f.dock("underneath");
+  f.storm.focusDock(joined);
+  const other = f.peek("underneath");
   f.point(new EventTarget());
   assert.equal(f.storm.enter(other), false);
   f.clock.advance(600);
-  assert.equal(f.events.at(-1), "joined:fused");
+  assert.equal(f.events.at(-1), "joined:focus");
   // Actual focus, clicks/scroll and other interactions still have their
   // ordinary owners. Only hover admission across the joined paint is held.
   f.storm.focusDock(other);
@@ -524,4 +576,9 @@ test("a joined detail surface remains pointer-transparent without letting covere
   assert.equal(f.storm.enter(other), true);
   f.clock.advance(80);
   assert.equal(f.events.at(-1), "underneath:hover");
+  overExtension = true;
+  f.point(f.row);
+  assert.equal(f.events.at(-1), "underneath:close:pointerover");
+  assert.equal(f.storm.enter(other), false);
+  assert.ok(!f.events.includes("joined:close:pointerover"));
 });

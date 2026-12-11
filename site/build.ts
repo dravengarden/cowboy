@@ -79,6 +79,7 @@ const PLUGIN_ORDER = [
   "claude-deepseek",
   "deepseek-harness",
   "matrix-pi-deepseek",
+  "matrix-pi-openai",
   "zed",
   "review",
   "zion",

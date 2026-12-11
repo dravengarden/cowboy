@@ -2,8 +2,9 @@ import type { TooltipIntent, TooltipStorm } from "./tooltipStorm";
 import { tooltipStorm } from "./tooltipStorm";
 
 /** A marker registers its persistent row, not its transient Portal buttons.
- * The shared Layer T observer delegates events to at most one host; resting
- * transcript/sidebar rows need neither timers nor observers nor state updates. */
+ * The shared Layer T observer admits at most one hover host alongside an
+ * explicit cursor-owned card. Resting rows need neither timers nor observers
+ * nor state updates. */
 export interface ContextDockHost {
   anchor: HTMLElement;
   intent: TooltipIntent;

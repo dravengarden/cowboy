@@ -558,14 +558,16 @@ its text or add layout height for a hover/cursor affordance.
 **Sessions card exception (joined Peek).** The dense sidebar's session and
 folder cursor no longer opens an exterior compact dock. Reserve one small
 `gh` slot at the right of session Line 2 (trailing slot on single-line rows).
-Only the singleton keyboard cursor or rested hover reveals the real button,
-muted with a down chevron. At full dwell or explicit sticky Peek, the
-same row surface extends to contain rich details first and the real action
-strip as its footer (no duplicated shortcut table). Attached children retain
+Only the keyboard cursor and at most one rested-hover row reveal the real
+button, muted with a down chevron until explicitly expanded. Hover never
+expands the card, regardless of dwell or sticky preference. On `gh` or a
+toggle click, the cursor's row extends to contain rich details first and
+the real action strip as its footer (no duplicated shortcut table). Attached children retain
 their stable Detach/More controls and join their details; at narrow widths
-reserve a second line for the Peek hint instead of squeezing child identity. The sticky toggle
-lights and the chevron points up; an ephemeral dwell expansion does not
-change the preference. Cursor motion and click preserve the row's ownership.
+reserve a second line for the Peek hint instead of squeezing child identity.
+The cursor's sticky toggle lights and the chevron points up. Sticky Peek
+follows keyboard cursor motion only. Clicking a different row's hover
+toggle transfers the cursor and card to that row without closing Peek.
 
 Use the shared four-edge bounds and a zero attachment gap: a joined card
 matches the entire row width, extends below or flips above, and never
@@ -576,9 +578,9 @@ the outer corners. There is no shadow seam, title occlusion, list reflow or
 additional focus plane. Retain the joined footer alone when the full details
 cannot fit either vertical edge. Keep all idle row containment; only
 expanded content measures and observes geometry. The `gh` hint uses the
-same 80ms rested hover admission and details use the 550ms dwell;
-in sticky mode reveal both at once. Transparent details do not take
-pointer events (except full-path copy), and crossing that paint must not
+same 80ms rested hover admission; the explicit cursor-owned card does not
+participate in hover handoff or dwell expansion. Transparent details do not
+take pointer events (except full-path copy), and crossing that paint must not
 admit another row's hover before reaching a footer command. The footer
 caption is reserved and action-specific. Its visible keys replace the
 same row's residual Status Bar hints; collapsed row verbs stay available.
