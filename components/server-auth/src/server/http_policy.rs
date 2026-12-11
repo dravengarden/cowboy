@@ -1115,34 +1115,38 @@ mod observability_policy_tests {
         let authentication = Arc::new(crate::auth_plugins::ProductAuthentication::test_default(
             None,
         ));
-        let app = Router::new()
-            .route(paths[0], get(|| async { StatusCode::OK }))
-            .route(paths[1], get(|| async { StatusCode::OK }))
-            .route(paths[2], get(|| async { StatusCode::OK }))
-            .layer(middleware::from_fn(
-                move |req: axum::extract::Request, next: Next| {
-                    let hub = hub.clone();
-                    let store = store.clone();
-                    let device_access = device_access.clone();
-                    let authentication = authentication.clone();
-                    async move {
-                        super::super::product_auth_api::enforce_product_api_with_state(
-                            ProductApiEnforcement {
-                                product_auth_enabled: true,
-                                store: Some(&store),
-                                hub: &hub,
-                                device_access: &device_access,
-                                product_authentication: &authentication,
-                                public_origins: &[],
-                            },
-                            "127.0.0.1:1".parse().unwrap(),
-                            req,
-                            next,
-                        )
-                        .await
-                    }
-                },
-            ));
+        assert_eq!(
+            classify_route(&Method::POST, "/api/observability/signal-triage"),
+            RouteAuth::ProductOrAdminOperator
+        );
+        let mut routes = Router::new();
+        for path in paths {
+            routes = routes.route(path, get(|| async { StatusCode::OK }));
+        }
+        let app = routes.layer(middleware::from_fn(
+            move |req: axum::extract::Request, next: Next| {
+                let hub = hub.clone();
+                let store = store.clone();
+                let device_access = device_access.clone();
+                let authentication = authentication.clone();
+                async move {
+                    super::super::product_auth_api::enforce_product_api_with_state(
+                        ProductApiEnforcement {
+                            product_auth_enabled: true,
+                            store: Some(&store),
+                            hub: &hub,
+                            device_access: &device_access,
+                            product_authentication: &authentication,
+                            public_origins: &[],
+                        },
+                        "127.0.0.1:1".parse().unwrap(),
+                        req,
+                        next,
+                    )
+                    .await
+                }
+            },
+        ));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
