@@ -211,3 +211,23 @@ test("a wide collapsed command is not cut at the old 560-character boundary", ()
   assertEquals(flattenShellCommandText(command).endsWith("last-argument"), true);
   assertEquals(getCachedShellPreview("x".repeat(3_000)).truncated, true);
 });
+
+test("collapsed shell previews do not retain an oversized source as a cache key", () => {
+  const raw = "echo fixture-" + "a".repeat(128 * 1024);
+  const first = getCachedShellPreview(raw);
+  const second = getCachedShellPreview(raw);
+  assertEquals(first, second);
+  assertEquals(first.truncated, true);
+  if (first === second) throw new Error("oversized command retained by the preview cache");
+  const ordinary = getCachedShellPreview("echo fixture-normal");
+  if (getCachedShellPreview("echo fixture-normal") !== ordinary) throw new Error("ordinary preview lost its cache");
+});
+
+test("collapsed shell preview memo releases cold text under a byte budget before the entry cap", () => {
+  const cold = "echo cold-" + "a".repeat(63 * 1024);
+  const original = getCachedShellPreview(cold);
+  for (let index = 0; index < 40; index++) {
+    getCachedShellPreview(`echo ${index}-` + "b".repeat(63 * 1024));
+  }
+  if (getCachedShellPreview(cold) === original) throw new Error("preview source-text byte budget was not enforced");
+});
