@@ -1036,11 +1036,12 @@ perf-antipattern-check:
 
 # Evaluate the exact release guard without building or activating a Machine.
 retained-worker-interface-check:
+    nix eval --file nix/retained-worker-interface_test.nix
     nix eval --json .#checks.x86_64-linux.cowboy-retained-worker-interface.report
 
 # Registry, generated tables, static and real type-aware per-file debt.
 failure-signals-check:
-    bun x --no-install biome format tools/check-failure-signals.ts tools/failure-signals-scan.ts tools/failure-signals-typecheck.ts tools/signal-registry.ts tools/generate-signal-codes.ts tools/check-failure-signals_test.ts tools/failure-signals-diff.ts tools/review-signal-risk.ts
+    bun x --no-install biome format tools/check-failure-signals.ts tools/failure-signals-scan.ts tools/failure-signals-typecheck.ts tools/signal-registry.ts tools/generate-signal-codes.ts tools/check-failure-signals_test.ts tools/failure-signals-diff.ts tools/failure-signals-routing.ts tools/failure-signals-approval.ts tools/review-signal-risk.ts
     bun test tools/check-failure-signals_test.ts
     bun tools/check-failure-signals.ts --type-aware
 

@@ -1,6 +1,10 @@
 import { registryRulesChanged } from "./failure-signals-diff.ts";
 import { productHttpProblems } from "./failure-signals-scan.ts";
 import { test } from "bun:test";
+import { mkdtemp, mkdir, writeFile, rm, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Command } from "./lib/command.ts";
 import { assert, assertEquals, assertThrows } from "./test-assert.ts";
 import {
   compareBaseline,
@@ -154,6 +158,38 @@ test("product HTTP paths cannot bypass the typed boundary", () => {
   assertEquals(productHttpProblems("web/src/uiTelemetry.ts", "globalThis.fetch(url)"), []);
 });
 
+test("producer removal and severity reduction cannot be hidden by read-side references", async () => {
+  const { sourceReductions } = await import("./failure-signals-diff.ts");
+  const before = `fn f() { tracing::warn!(event_name=SignalCode::NetworkFailed.as_str(), "failure"); }
+fn reader() { let c = SignalCode::NetworkFailed; }`;
+  const after = `fn f() { let c = SignalCode::NetworkFailed; }
+fn reader() { let c = SignalCode::NetworkFailed; }`;
+  assert(
+    sourceReductions("src/main.rs", before, after, registry, registry).some(
+      (row) => row.kind === "emit_site_removed",
+    ),
+  );
+  assert(
+    sourceReductions(
+      "src/main.rs",
+      before,
+      before.replace("tracing::warn!", "tracing::info!"),
+      registry,
+      registry,
+    ).some((row) => row.kind === "emit_level_lowered"),
+  );
+  const ui = 'recordUiEvent("network", "warn", SignalCodes.NetworkFailed, "failure");';
+  assert(
+    sourceReductions(
+      "web/src/main.ts",
+      ui,
+      ui.replace('"warn"', '"info"'),
+      registry,
+      registry,
+    ).some((row) => row.kind === "emit_level_lowered"),
+  );
+});
+
 test("schema approval is attributed to rule edits, not later code additions", () => {
   const additional = {
     ...registry,
@@ -172,4 +208,174 @@ test("schema approval is attributed to rule edits, not later code additions", ()
     }),
     true,
   );
+});
+
+test("rule approval must name a committed approved change, not an arbitrary trailer", async () => {
+  const root = await mkdtemp(join(tmpdir(), "signal-approval-"));
+  try {
+    await mkdir(join(root, "observability"));
+    await mkdir(join(root, "tools"));
+    await writeFile(
+      join(root, "observability/signal-codes.toml"),
+      `
+schema = 1
+ui_domains = ["signals"]
+[projection]
+reason = "error.type"
+[codes."signals.unknown_code"]
+level = "warning"
+channel = "shared"
+owner = "src/main.rs"
+disposition = "fix"
+description = "Unknown code"
+fingerprint = []
+fields = { submitted_code = "string" }
+`,
+    );
+    const rule = join(root, "tools/check-failure-signals.ts");
+    await writeFile(rule, "// old rule\n");
+    const git = async (...args: string[]) => {
+      const out = await new Command("git", { cwd: root, args }).output();
+      assert(out.success);
+      return new TextDecoder().decode(out.stdout).trim();
+    };
+    await git("init", "-q", "-b", "main");
+    await git("add", ".");
+    await git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "-qm",
+      "base",
+    );
+    const base = await git("rev-parse", "HEAD");
+    await writeFile(rule, "// edited rule\n");
+    await git("add", ".");
+    await git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "-qm",
+      "rule edit",
+      "-m",
+      "Signal-Approval: chg-absent",
+    );
+    const commit = await git("rev-parse", "HEAD");
+    const result = await new Command(process.execPath, {
+      cwd: root,
+      args: [
+        Bun.fileURLToPath(new URL("./check-failure-signals.ts", import.meta.url)),
+        "--base",
+        base,
+        "--enforce-approval",
+      ],
+    }).output();
+    assert(!result.success);
+    const report = JSON.parse(new TextDecoder().decode(result.stdout));
+    assertEquals(report.approval_missing, [commit]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("every packaged evaluator source is itself approval controlled", async () => {
+  const { protectedRules, ruleChanged } = await import("./failure-signals-diff.ts");
+  const flake = await readFile(new URL("../flake.nix", import.meta.url), "utf8");
+  const begin = flake.indexOf("review-signal-checker-src =");
+  const end = flake.indexOf("cowboy-controller-postInstall =", begin);
+  assert(begin >= 0 && end > begin);
+  const files = [...flake.slice(begin, end).matchAll(/\.\/(tools\/[a-zA-Z0-9_/.\-]+\.ts)/g)].map(
+    (m) => m[1]!,
+  );
+  assert(files.length >= 8);
+  for (const file of files)
+    assert(protectedRules.has(file), `unprotected evaluator dependency: ${file}`);
+  assert(
+    ruleChanged("flake.nix", flake, flake.replace("--no-env-file", "--no-env-file --fixture")),
+  );
+  assert(!ruleChanged("flake.nix", flake, `${flake}\n# unrelated release note\n`));
+});
+
+test("routed evaluator reads the explicit review root from a separate launch directory", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "signal-review-root-"));
+  try {
+    const root = join(temp, "review-root");
+    const cwd = join(temp, "package");
+    await mkdir(join(root, "observability"), { recursive: true });
+    await mkdir(join(root, "src"));
+    await mkdir(cwd);
+    await writeFile(
+      join(root, "observability/signal-codes.toml"),
+      `
+schema = 1
+ui_domains = ["network", "signals"]
+[projection]
+reason = "error.type"
+[codes."network.failed"]
+level = "warning"
+channel = "ui"
+owner = "src/main.rs"
+disposition = "fix"
+description = "Fixture failure"
+fingerprint = []
+fields = {}
+[codes."signals.unknown_code"]
+level = "warning"
+channel = "shared"
+owner = "src/main.rs"
+disposition = "fix"
+description = "Unknown code"
+fingerprint = []
+fields = { submitted_code = "string" }
+`,
+    );
+    const source = join(root, "src/main.rs");
+    await writeFile(
+      source,
+      'fn f() { tracing::warn!(event_name=SignalCode::NetworkFailed.as_str(), "fixture"); }',
+    );
+    const git = async (...args: string[]) => {
+      const out = await new Command("git", { cwd: root, args }).output();
+      assert(out.success);
+      return new TextDecoder().decode(out.stdout).trim();
+    };
+    await git("init", "-q", "-b", "main");
+    await git("add", ".");
+    await git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "-qm",
+      "base",
+    );
+    const base = await git("rev-parse", "HEAD");
+    await writeFile(source, "fn f() {}\n");
+    const result = await new Command(process.execPath, {
+      cwd,
+      args: [
+        "run",
+        "--no-install",
+        "--no-env-file",
+        "--no-macros",
+        "--no-addons",
+        Bun.fileURLToPath(new URL("./review-signal-risk.ts", import.meta.url)),
+        base,
+        root,
+      ],
+      clearEnv: true,
+      env: { PATH: process.env.PATH ?? "" },
+    }).output();
+    assert(result.success);
+    const report = JSON.parse(new TextDecoder().decode(result.stdout));
+    assertEquals(report.kinds, ["emit_site_removed"]);
+    assertEquals(report.reduction_count, 1);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
 });

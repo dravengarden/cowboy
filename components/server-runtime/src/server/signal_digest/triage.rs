@@ -64,9 +64,7 @@ fn verified_traffic(
     let Some((traffic, route)) = traffic_code(&triage.code, &path.path) else {
         return false;
     };
-    day.coverage
-        .iter()
-        .any(|coverage| coverage.source == path.source && coverage.complete)
+    day.source_complete(&path.source)
         && day.rows.iter().any(|row| {
             row.source == path.source
                 && row.owner == triage.owner
@@ -126,6 +124,20 @@ fn observed_recurrence(day: &Day, key: &str, fixed: &str, builds: &Builds, p: Po
     bad(p, failures)
 }
 
+fn capture_paths<'a>(triage: &mut Triage, rows: impl Iterator<Item = &'a Row>) {
+    let paths: BTreeSet<_> = triage
+        .paths
+        .iter()
+        .cloned()
+        .chain(rows.filter(|row| row.failures > 0).map(|row| PathEvidence {
+            source: row.source.clone(),
+            path: row.path.clone(),
+        }))
+        .collect();
+    triage.paths_complete &= paths.len() <= 128;
+    triage.paths = paths.into_iter().take(128).collect();
+}
+
 pub(super) fn apply_day(ledger: &mut Ledger, mut day: Day) {
     let number = day.day;
     if ledger.days.last().is_some_and(|last| last.day >= number) {
@@ -160,21 +172,7 @@ pub(super) fn apply_day(ledger: &mut Ledger, mut day: Day) {
             triage.status = Status::Open;
         }
         if matches!(triage.status, Status::Open) && actionable(row, p, failures) {
-            let paths: BTreeSet<_> = triage
-                .paths
-                .iter()
-                .cloned()
-                .chain(
-                    rows.iter()
-                        .filter(|r| r.failures > 0)
-                        .map(|r| PathEvidence {
-                            source: r.source.clone(),
-                            path: r.path.clone(),
-                        }),
-                )
-                .collect();
-            triage.paths_complete &= paths.len() <= 128;
-            triage.paths = paths.into_iter().take(128).collect();
+            capture_paths(triage, rows.iter().copied());
         }
         triage.last_count = count;
         triage.last_seen_day = number;
@@ -213,13 +211,18 @@ pub(super) fn apply_day(ledger: &mut Ledger, mut day: Day) {
             Status::Closed { fixed_at_build, .. }
                 if observed_recurrence(latest, key, fixed_at_build, &ledger.builds, p) =>
             {
+                let fixed = fixed_at_build.clone();
+                capture_paths(
+                    triage,
+                    latest.rows.iter().filter(|row| {
+                        row.key() == *key && ledger.builds.at_least(row.build.as_deref(), &fixed)
+                    }),
+                );
                 triage.status = Status::Open;
                 triage.reopened = true;
             }
             Status::Acknowledged { count }
-                if triage.last_seen_day != number
-                    && *count != 0
-                    && latest.coverage.iter().all(|c| c.complete) =>
+                if triage.last_seen_day != number && *count != 0 && latest.complete() =>
             {
                 triage.status = Status::Open;
                 triage.last_count = 0;
@@ -255,8 +258,9 @@ pub(super) fn findings(
         .collect();
     let baseline_complete = previous.len() == 7
         && previous
-            .iter()
-            .all(|past| past.coverage.iter().all(|c| c.complete));
+            .windows(2)
+            .all(|pair| pair[0].day + 1 == pair[1].day)
+        && previous.iter().all(|past| past.complete());
     let mut baseline = BTreeMap::<String, u64>::new();
     for row in previous
         .iter()

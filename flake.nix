@@ -813,6 +813,8 @@
         fileset = pkgs.lib.fileset.unions [
           ./tools/review-signal-risk.ts
           ./tools/failure-signals-diff.ts
+          ./tools/failure-signals-routing.ts
+          ./tools/failure-signals-approval.ts
           ./tools/failure-signals-scan.ts
           ./tools/signal-registry.ts
           ./tools/check-structure.ts
@@ -824,12 +826,12 @@
       cowboy-controller-postInstall = ''
         mv "$out/bin/cowboy-controller" "$out/bin/cowboy"
         ln -s ${bun}/bin/bun "$out/bin/cowboy-plugin-js"
-        mkdir -p "$out/libexec"
-        ${bun}/bin/bun build ${review-signal-checker-src}/tools/review-signal-risk.ts --target=bun --outfile="$out/libexec/review-signal-risk.js"
+        mkdir -p "$out/libexec/review-signal-risk"
+        ${bun}/bin/bun build ${review-signal-checker-src}/tools/review-signal-risk.ts --target=bun --outfile="$out/libexec/review-signal-risk/checker.js"
         cat >"$out/bin/cowboy-review-signal-risk" <<EOF
         #!${pkgs.runtimeShell}
-        export PATH=${pkgs.git}/bin
-        exec ${bun}/bin/bun "$out/libexec/review-signal-risk.js" "\$@"
+        cd "$out/libexec/review-signal-risk"
+        exec ${pkgs.coreutils}/bin/env -i PATH=${pkgs.git}/bin ${bun}/bin/bun run --no-install --no-env-file --no-macros --no-addons "$out/libexec/review-signal-risk/checker.js" "\$@"
         EOF
         chmod +x "$out/bin/cowboy-review-signal-risk"
       '';
@@ -1204,23 +1206,23 @@
 
       retained-worker-bundle = cowboy-workers.packages.${system}.cowboy-machine-release;
       retained-worker-package = cowboy-workers.packages.${system}.cowboy;
-      retained-worker-interface-files = pkgs.lib.fileset.toList (pkgs.lib.fileset.unions ([
-        ./Cargo.toml
-        ./Cargo.lock
-        # Its dependency features are part of the shared native build.
-        ./components/store/Cargo.toml
-        ./components/wire/Cargo.toml
-        ./components/wire/src
-      ] ++ plugin-sdk-files ++ provider-sdk-files));
-      retained-worker-interface-drift = builtins.listToAttrs (pkgs.lib.concatMap (path:
-        let
-          relative = pkgs.lib.removePrefix "${toString ./.}/" (toString path);
-          prior = "${cowboy-workers.outPath}/${relative}";
-          sha256 = builtins.hashFile "sha256" path;
-        in pkgs.lib.optional
-          (!builtins.pathExists prior || sha256 != builtins.hashFile "sha256" prior)
-          { name = relative; value = sha256; }
-      ) retained-worker-interface-files);
+      retained-worker-interface-drift = import ./nix/retained-worker-interface.nix {
+        current = ./.;
+        prior = cowboy-workers.outPath;
+        files = [
+          "Cargo.toml"
+          "Cargo.lock"
+          "components/store/Cargo.toml"
+          "components/wire/Cargo.toml"
+          "components/plugin-sdk/Cargo.toml"
+          "components/provider-sdk/Cargo.toml"
+        ];
+        directories = [
+          "components/wire/src"
+          "components/plugin-sdk/src"
+          "components/provider-sdk/src"
+        ];
+      };
       retained-worker-interface-compatible = retained-worker-interface-drift == { };
       # Deliberate interface changes awaiting a separately accepted worker pin
       # may pass the developer gate, never the host-only release assertion.

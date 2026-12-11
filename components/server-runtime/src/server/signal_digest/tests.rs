@@ -32,6 +32,8 @@ fn day(number: i64, rows: Vec<Row>, complete: bool) -> Day {
         rows,
         coverage: vec![coverage(complete)],
         notice: Notice::Unread,
+        settled_at_ms: Some((number + 1) * DAY_MS + SETTLE_MS),
+        expected_sources: vec!["ui".into()],
     }
 }
 
@@ -210,12 +212,65 @@ fn signal_triage_confirms_only_with_complete_coverage() {
     ledger
         .builds
         .observe("ui", "newer".into(), 18 * DAY_MS, Some(3));
-    triage::apply_day(
-        &mut ledger,
-        day(18, vec![row(fail, "owner", "newer", 1, 1)], true),
-    );
+    let mut recurrence = row(fail, "owner", "newer", 1, 1);
+    recurrence.path = "document".into();
+    triage::apply_day(&mut ledger, day(18, vec![recurrence], true));
     assert!(matches!(ledger.triage[&key].status, Status::Open));
     assert!(ledger.triage[&key].reopened);
+    assert!(
+        ledger.triage[&key]
+            .paths
+            .iter()
+            .any(|path| path.path == "document")
+    );
+}
+
+#[test]
+fn incomplete_source_inventory_cannot_prove_a_full_seven_day_baseline() {
+    let mut ledger = Ledger::default();
+    for d in 1..=7 {
+        let mut past = day(d, Vec::new(), true);
+        if d == 4 {
+            past.coverage.clear();
+        }
+        triage::apply_day(&mut ledger, past);
+    }
+    triage::apply_day(
+        &mut ledger,
+        day(
+            8,
+            vec![row(SignalCode::NetworkHttpFailed, "owner", "new", 1, 1)],
+            true,
+        ),
+    );
+    let findings = triage::findings(
+        &ledger,
+        ledger.days.last().unwrap(),
+        Some("owner"),
+        triage::policy,
+    );
+    assert_eq!(findings[0].previous_7d, None);
+    assert!(!findings[0].flags.contains(&"new_code"));
+}
+
+#[test]
+fn observations_wait_for_settled_windows_and_legacy_checkpoint_is_not_proof() {
+    let mut ledger = Ledger::default();
+    triage::apply_day(&mut ledger, day(8, Vec::new(), true));
+    assert_eq!(
+        next_day(&ledger, settled_today(10 * DAY_MS + SETTLE_MS - 1)),
+        None
+    );
+    assert_eq!(
+        next_day(&ledger, settled_today(10 * DAY_MS + SETTLE_MS)),
+        Some(9)
+    );
+    let mut old = serde_json::to_value(day(8, Vec::new(), true)).unwrap();
+    old.as_object_mut().unwrap().remove("settled_at_ms");
+    old.as_object_mut().unwrap().remove("expected_sources");
+    let old: Day = serde_json::from_value(old).unwrap();
+    assert!(!old.complete());
+    assert!(!old.source_complete("ui"));
 }
 
 #[test]
@@ -305,6 +360,8 @@ fn signal_triage_remote_fix_stays_pending_until_build_is_witnessed() {
                 rows: vec![traffic],
                 coverage: vec![coverage],
                 notice: Notice::Unread,
+                settled_at_ms: Some((d + 1) * DAY_MS + SETTLE_MS),
+                expected_sources: vec!["machine:fixture".into()],
             },
         );
     }
