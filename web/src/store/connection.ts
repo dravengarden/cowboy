@@ -34,8 +34,13 @@ import { hydrateSession } from "./history";
 import { hydrateCachedQueues, reconcileStallWatchdogsForEverySession, restoreQueue } from "./queueCore";
 import { handle } from "./inbound";
 
-function clearReconnectTimer(): void {
+// A failed admission's asynchronous dataset/auth check owns the next retry
+// until it settles. Automatic recovery hints cannot start a competing socket.
+let reconnectAdmission: object | undefined;
+
+function clearReconnectWork(): void {
   reconnect.cancel();
+  reconnectAdmission = undefined;
 }
 
 export function abandonProductSocket(reason: AbandonReason): Promise<void> {
@@ -46,7 +51,7 @@ export function abandonProductSocket(reason: AbandonReason): Promise<void> {
   replicaTails.clear();
   rt.lastAuthoritativeLinkMeta = null;
   rt.retainedReplicaKey = undefined;
-  clearReconnectTimer();
+  clearReconnectWork();
   stopLiveness();
   const current = rt.socket;
   rt.socket = undefined;
@@ -74,7 +79,7 @@ export function abandonProductSocket(reason: AbandonReason): Promise<void> {
 
 function pauseProductSocketForAuth(): void {
   rt.productSessionPausedForAuth = true;
-  clearReconnectTimer();
+  clearReconnectWork();
   stopLiveness();
   const current = rt.socket;
   rt.socket = undefined;
@@ -120,13 +125,15 @@ function startLiveness(ws: WebSocket): void {
 // connection is already gone. Calling close() and waiting for onclose makes
 // foreground recovery depend on the browser's close-handshake timeout. Detach
 // the zombie first so its eventual callbacks cannot affect the replacement,
-// then open the replacement immediately. This path is user-driven (foreground
-// or network return), so it intentionally bypasses outage backoff.
+// then recover without waiting for its close handshake. A pending outage
+// retry survives automatic recovery hints; explicit user/auth recovery may
+// still replace it immediately.
 function reconnectNow(reason: string): void {
   if (!productSyncPrincipal() || rt.productSessionAbandoned || rt.productSessionPausedForAuth) return;
   const stale = rt.socket;
   const silenceMs = liveness.lastMessageAt > 0 ? Math.max(0, Date.now() - liveness.lastMessageAt) : 0;
-  const forced = reason === "user_retry" || reason === "auth_cookie_changed" || reason === "bootstrap_timeout";
+  const forced = reason === "user_retry" || reason === "auth_cookie_changed";
+  if (!forced && (reconnect.pending || reconnectAdmission)) return;
   if (reason === "user_retry" || reason === "auth_cookie_changed" || reason === "network_online") {
     clearBrowserDeviceChallengeCooldown();
   }
@@ -139,7 +146,7 @@ function reconnectNow(reason: string): void {
       visibility: document.visibilityState,
       network_online: navigator.onLine,
     });
-    clearReconnectTimer();
+    clearReconnectWork();
     return;
   }
   networkDiagnostic(rt.openedSessionId, "ws.lifecycle", { action: "reconnect_triggered", silence_ms: silenceMs }, "info");
@@ -155,13 +162,22 @@ function reconnectNow(reason: string): void {
   rt.socket = undefined;
   resetCallApprovals();
   rt.socketReady = false;
-  clearReconnectTimer();
+  clearReconnectWork();
+  const recoveryTicket = {};
+  reconnectAdmission = recoveryTicket;
   stopLiveness();
   if (rt.state.connected) setState({ ...rt.state, connected: false });
   reconcileStallWatchdogsForEverySession();
   stale?.close();
-  rt.nextConnectReason = reason;
-  connect();
+  if (reconnectAdmission !== recoveryTicket) return;
+  reconnectAdmission = undefined;
+  if (reason === "liveness_stale" || reason === "foreground_probe_timeout") {
+    outage.countFailure();
+    scheduleReconnect(conn.connectionLost());
+  } else {
+    rt.nextConnectReason = reason;
+    connect();
+  }
   publishSyncStatus();
 }
 
@@ -370,7 +386,8 @@ export function connect(): void {
 }
 
 function openSocket(): void {
-  if (rt.productSessionAbandoned || rt.productSessionPausedForAuth || rt.openingDataset) return;
+  if (rt.productSessionAbandoned || rt.productSessionPausedForAuth || rt.openingDataset ||
+      reconnect.pending || reconnectAdmission) return;
   rt.openingDataset = true;
   // The negotiated /ws handshake validates the frozen dataset against the
   // actual Service and authenticated principal. An HTTP preflight repeats that
@@ -462,14 +479,16 @@ function handleBoundSocketReady(ctx: BoundSocketContext): void {
   
 }
 
-function handleBoundSocketClose(ctx: BoundSocketContext, event: CloseEvent): void {
+function handleBoundSocketClose(ctx: BoundSocketContext, event?: Pick<CloseEvent, "code" | "wasClean">): void {
 
     ctx.guards.closed();
-    ctx.connectionSpan?.end("error");
+    ctx.connectionSpan?.end(event ? "error" : "timeout");
     // A superseded socket may close after its replacement has opened. It no
     // longer owns global connection state and must not raise the red banner or
     // schedule another reconnect.
     if (rt.socket !== ctx.ws) return;
+    const admissionTicket = {};
+    reconnectAdmission = admissionTicket;
     // An admitted socket proved this epoch already. A transport disconnect
     // does not invalidate it; refreshing here inserts an HTTP request before
     // every reconnect, outside the WebSocket upgrade watchdog. Failed
@@ -488,18 +507,24 @@ function handleBoundSocketClose(ctx: BoundSocketContext, event: CloseEvent): voi
     markQueueEditHoldsUnconfirmed();
     reconcileStallWatchdogsForEverySession();
     outage.begin();
-    networkDiagnostic(rt.openedSessionId, "ws.lifecycle", { action: "close", status: event.code, clean: event.wasClean }, "info");
-    if (!event.wasClean) networkDiagnostic(rt.openedSessionId, "anomaly.ws_close_abnormal", { status: event.code }, "anomaly");
-    reportClientLog("warn", "websocket_close", "Matrix WebSocket disconnected", {
-      code: event.code,
-      clean: event.wasClean,
-      socket_lifetime_ms: (() => { const t = ctx.openedAt(); return t === undefined ? 0 : Math.max(0, performance.now() - t); })(),
-      visibility: document.visibilityState,
-      network_online: navigator.onLine,
-    });
-    const closeAction = classifySocketClose(event.code, rt.state.activeCapacity?.retry_after_ms);
+    if (event) {
+      networkDiagnostic(rt.openedSessionId, "ws.lifecycle", { action: "close", status: event.code, clean: event.wasClean }, "info");
+      if (!event.wasClean) networkDiagnostic(rt.openedSessionId, "anomaly.ws_close_abnormal", { status: event.code }, "anomaly");
+      reportClientLog("warn", "websocket_close", "Matrix WebSocket disconnected", {
+        code: event.code,
+        clean: event.wasClean,
+        socket_lifetime_ms: (() => { const t = ctx.openedAt(); return t === undefined ? 0 : Math.max(0, performance.now() - t); })(),
+        visibility: document.visibilityState,
+        network_online: navigator.onLine,
+      });
+    }
+    const closeAction = event ? classifySocketClose(event.code, rt.state.activeCapacity?.retry_after_ms) : { kind: "check_admission" } as const;
     if (closeAction.kind === "pause_for_auth") return pauseProductSocketForAuth();
-    if (closeAction.kind === "wait_for_capacity") return scheduleReconnect(closeAction.delayMs);
+    if (reconnectAdmission !== admissionTicket) return;
+    if (closeAction.kind === "wait_for_capacity") {
+      reconnectAdmission = undefined;
+      return scheduleReconnect(closeAction.delayMs);
+    }
     void (async () => {
       // Do not put an HTTP auth probe in front of an admitted socket's retry.
       // The replacement handshake still validates the cookie and frozen dataset.
@@ -508,13 +533,15 @@ function handleBoundSocketClose(ctx: BoundSocketContext, event: CloseEvent): voi
         auth: probeProductAuth,
         isDatasetChanged: (error) => error instanceof ProductSyncDatasetChangedError,
       });
+      const ownsRetry = reconnectAdmission === admissionTicket;
+      if (ownsRetry) reconnectAdmission = undefined;
       if (admission === "dataset_changed") {
         void abandonProductSocket("dataset_changed");
         notify("The Service dataset changed. Reload before sending; existing local records are retained.", "error");
         return;
       }
       if (
-        rt.productSessionAbandoned || rt.productSessionPausedForAuth ||
+        !ownsRetry || rt.productSessionAbandoned || rt.productSessionPausedForAuth ||
         rt.socket !== undefined
       ) return;
       if (admission === "logout") {
@@ -591,7 +618,8 @@ async function openBoundSocket(dataset: SyncDataset): Promise<void> {
   let openedAt: number | undefined;
   let ready = false;
   // A socket wedged in CONNECTING would strand the UI on "Connecting…" with no
-  // reconnect; forcing it closed routes through onclose → scheduleReconnect.
+  // reconnect. Retire it before close so a stuck handshake cannot block the
+  // backoff scheduler or emit a second failure through its eventual onclose.
   const guards = createSocketGuards({
     onUpgradeTimeout: () => {
       if (rt.socket !== ws || ws.readyState !== WebSocket.CONNECTING) return;
@@ -600,16 +628,16 @@ async function openBoundSocket(dataset: SyncDataset): Promise<void> {
         attempt: reconnecting ? outage.attempts : 0,
         timeout_ms: SOCKET_UPGRADE_TIMEOUT_MS,
       });
+      handleBoundSocketClose(socketCtx);
       ws.close();
-      connectionSpan?.end("timeout");
     },
     onBootstrapTimeout: () => {
       if (rt.socket !== ws || ready || ws.readyState !== WebSocket.OPEN) return;
       networkDiagnostic(rt.openedSessionId, "anomaly.ws_bootstrap_timeout", { attempt, elapsed_ms: performance.now() - (openedAt ?? connectStartedAt), phase: "bootstrap", error_kind: "TimeoutError" }, "anomaly"); reportClientLog("warn", "websocket_bootstrap_timeout", "Matrix WebSocket bootstrap timed out", {
         timeout_ms: SOCKET_BOOTSTRAP_TIMEOUT_MS,
       });
-      connectionSpan?.end("timeout");
-      reconnectNow("bootstrap_timeout");
+      handleBoundSocketClose(socketCtx);
+      ws.close();
     },
     onSessionsTimeout: () => {
       if (
@@ -642,7 +670,7 @@ async function openBoundSocket(dataset: SyncDataset): Promise<void> {
       ws.close();
       return;
     }
-    clearReconnectTimer();
+    clearReconnectWork();
     openedAt = performance.now();
     networkDiagnostic(rt.openedSessionId, "ws.lifecycle", { action: "open" }, "info"); reportClientLog("info", "websocket_transport_open", "Matrix WebSocket transport opened", {
       reason: connectReason,
