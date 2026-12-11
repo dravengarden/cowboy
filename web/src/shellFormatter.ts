@@ -1,4 +1,5 @@
 import { apiFetch, apiReadBody } from "./api/httpClient";
+import { BoundedTextMemo } from "./tools/boundedTextMemo";
 interface ShellFormatResult {
   ok: boolean;
   text: string;
@@ -67,7 +68,18 @@ export function stripStructuralMarkerReference(source: string, marker?: string):
   return source.replace(shellPayload, "").replace(quotedMarker, "").trimEnd();
 }
 
-const formatCache = new Map<string, Promise<ShellDisplay | null>>();
+const formatCache = new BoundedTextMemo<Promise<ShellDisplay | null>>(128, 4 * 1024 * 1024);
+
+function displayTextBytes(result: ShellDisplay | null): number {
+  if (!result) return 0;
+  let chars = result.text.length + result.flatText.length + result.context.length + result.summary.length;
+  for (const frame of result.frames) {
+    chars += frame.launcher.length + frame.text.length +
+      (frame.language?.length ?? 0) + (frame.label?.length ?? 0) +
+      (frame.dialect?.length ?? 0) + (frame.marker?.length ?? 0);
+  }
+  return chars * 2;
+}
 
 export async function formatEmbeddedFrame(frame: ShellFrame, columns: number): Promise<ShellFrame> {
   if (frame.language === "json") {
@@ -227,5 +239,6 @@ export function formatShellForDisplay(source: string, columns = 80): Promise<She
     })
     .catch(() => null);
   formatCache.set(cacheKey, pending);
+  void pending.then((display) => formatCache.reweight(cacheKey, pending, displayTextBytes(display)));
   return pending;
 }
