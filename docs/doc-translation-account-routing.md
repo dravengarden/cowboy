@@ -78,12 +78,23 @@ rotating-credential safeguards carried over:
   "ephemeral_turn"`; it injects `"token_refresh": false` into the collector
   input. The collector's `translate` operation spawns the app-server with
   `refreshable: false` unconditionally, regardless of the input.
-- **Admission and guard.** The Machine reserves the account with
-  `HolderKind::Usage`. The per-account `native_observation_guard` is held
-  only while staging the private copy and while re-checking the replica
-  generation after the run, never across the model turn; acquiring it waits
-  at most 2 s, then refuses with `account_busy`. At most one translation runs
-  per (account, Machine); a second request refuses `account_busy`.
+- **Admission, guard and translation slot.** The Machine reserves the
+  account with `HolderKind::Usage` (a no-op lease under Codex's
+  `Concurrent` policy, so it is not relied on for exclusion). The per-account
+  `native_observation_guard` is held only while staging the private copy
+  and while re-checking the replica generation after the run, never across
+  the model turn, so refresh deliveries and usage polls are not blocked;
+  acquiring it waits at most 2 s, then refuses `account_busy`.
+  Exclusion and quiescence come from a dedicated per-(account, Machine)
+  **translation slot** (shaped like `native_observations`: a mutex plus a
+  cancel channel and the child's process-group handle). It is acquired
+  without waiting (occupied → `account_busy`) before staging and held until
+  the `codex app-server` process group has exited and the private copy is
+  removed. `ApplyProviderAuth(Wipe)`, `AccountSandboxFence` and
+  `AccountSandboxRemove` trigger its cancel, kill the process group and
+  await the slot (15 s bound, as `cancel_and_drain_native_usage`) before
+  removing `WIPED_PROJECTIONS` or returning their receipt; a drain timeout
+  fails that operation closed rather than reporting success.
 - **Timeouts.** The translate operation uses an operation-scoped command
   timeout of 90 s (usage/reset keep 12 s), an admission deadline bounded by
   `expires_at_ms`, and a Controller reply timeout of 120 s. The
@@ -221,7 +232,10 @@ tests below.
   declaration, wrong/advancing `auth_generation`, expired request, oversized
   payload; stages and removes the private copy; injects `token_refresh:
   false`; refuses `TranslateBlocks` on `InvokePluginHost`; guard busy →
-  `account_busy` within 2 s; 90 s operation timeout.
+  `account_busy` within 2 s; second translation on the same (account,
+  Machine) → `account_busy`; wipe/fence/removal during a turn kills the
+  process group and drains the slot before its receipt; 90 s operation
+  timeout.
 - Collector (node test): `translate` spawns with the refresh-refused env,
   ephemeral thread, read-only sandbox, no MCP; maps 401 to the closed auth
   code without retry.
