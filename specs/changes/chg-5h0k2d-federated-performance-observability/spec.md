@@ -70,8 +70,10 @@ owner approval pending**, plus contribution-guide issue registration blocked
 by unavailable GitHub CLI auth. This is a proposal/receipt, not a shipped
 wire contract or a Matrix prerequisite for A/B. Consume only a released,
 verified interface. If a generic reader's snapshot lives only for a
-bounded reader process/lease, keep that lease separately capped or return
-typed cursor expiry; never silently re-run a newer snapshot on continuation.
+bounded reader process/lease, allow at most one live generic reader lease
+per target, with released Clio memory/work caps and <=5m absolute lifetime;
+reap it on expiry/cancel or return typed cursor expiry. Never silently rerun
+a newer snapshot on continuation.
 
 Do not modify the neighbors' in-flight packages or collector code. Catalog their
 accepted signals only after their own gates; unsupported signals are absent with
@@ -145,7 +147,39 @@ host aggregate adapters use the same bounded selection contract, explicit
 scrape provenance and coverage; an overlapping mirrored source is not
 independent evidence. Retain quantities/units/source semantics, not a new
 event store. Querying the colocated Controller and Hawk Machine must not count
-one physical store twice.
+one physical store twice, including reader admission on the physical store.
+
+**Matrix diagnostic SQLite reader isolation.** The existing
+`SqliteStore::query_with_deadline` and `metrics` in
+`src/logs/storage.rs` hold `.logs.lock` shared for the whole scan;
+`storage/aggregate.rs` hardcodes a five-second deadline and append/maintenance
+take the same lock exclusively. Do not place this path behind a frequent
+federated read unchanged. Factor a bounded local observational reader over
+the existing formats and aggregation semantics: brief nonblocking
+metadata/identity snapshot, verified closed/immutable segment reads outside
+the directory lock where safe, otherwise cancellable short per-segment
+slices. Hold any shared directory lock at most 50ms per slice including
+snapshot/open/scan, never across an await or the whole query. Release it
+between slices and give writers a scheduling opportunity (at least 50ms
+before another shared-lock slice; defer/stop on busy or observed writer
+pressure). Do not start uncancellable bulk I/O under a shared lock; if a
+backend cannot enforce the slice bound, do not admit that path. Count a
+stalled in-flight read until actually settled, and record a bound breach.
+The ordinary append and maintenance path keeps priority. One active diagnostic scan per physical store, even with colocated aliases.
+Revalidate file identities, store generation and retained/high-water
+boundaries; changed or pruned inputs yield explicit partial/expiry, not a
+claim of a frozen scan or an indefinite pin of retired files. Use cancellable
+SQL step/progress bounds and an absolute shared deadline for both detail and
+aggregate work (no five-second inner scan); count visited/decoded input
+and histogram work, not just projected rows. If a source cannot provide
+these bounds or a sound snapshot, disable that adapter/read or return
+partial. Never issue a continuation after scan/deadline exhaustion,
+including when an old query path would have emitted a cursor. This is
+diagnostic storage reader work, not a change to product Store scheduling,
+transaction rules, SQLite observation hooks or writer/retention policy.
+Acceptance compares concurrent append/maintenance/drops and real business
+work under the same fixture; no new writer starvation or missed evidence
+from enabling query traffic.
 
 **Producer / consumer interface.** Map the accepted producer catalog into
 the finite query catalog rather than prescribing a second on-disk schema:
@@ -221,7 +255,8 @@ native bridge; use the producer's existing bounded local aggregate reader.
 
 ### Origin, correlation and capture
 
-Retain standard OTLP `service.name`, `service.instance.id`, `service.version`,
+For logs/spans retain standard OTLP `service.name`, `service.instance.id`,
+`service.version`,
 `host.id`/`host.name` and process role/instance (PID alone is not identity);
 reuse existing Matrix `cowboy.machine.id`/`host.id`, `cowboy.session.id` and
 generation mapping, normalize to typed projected keys
@@ -248,8 +283,38 @@ records. Do not return owner hashes, private nonce, paths, raw protobuf,
 arbitrary attributes, prompt/response/tools, document/SQL values or process
 arguments. Typed diagnostic code and existing admitted sanitized source
 site/fingerprint are sufficient for attribution. Preserve the authority
-binding before attaching identifiers to local spans; old unbound records may
-be visible as safe aggregates but not as owner-scoped detail.
+binding before attaching identifiers to local spans.
+
+**Scope evidence precedes federation.** Today's Controller span resource
+(`src/otlp.rs::runtime_span`) has an owner stamp but lacks session/Machine
+association; `RuntimeTelemetry` is an ephemeral, bounded correlation map.
+Machine-local runtime spans in `src/logs/capture.rs` carry a bare session ID,
+not an incarnation, agent or trusted correlation binding. In slice A,
+before remote reads or wider timing, attach a Controller-written private
+scope stamp to newly retained authorized sampled runtime spans or a bounded
+local diagnostic binding record. It binds W3C trace and private correlation
+to authoritative principal, session incarnation/agent, observed runtime/
+execution Machine, connection/turn/command identity when known. Derive it
+after existing admission/visibility fences; unknown identity remains unknown.
+Persist only within existing local diagnostic evidence admission, retention
+and caps, not in transcript, durable command/Store state or an authority
+ledger; never export the stamp or nonce. Store enough local trace-to-scope
+evidence to discover the binding after Controller restart/map eviction.
+A local owned but unbound browser span is not proof of a remote session.
+
+Before slice D's negotiated Machine/worker stamps are actually available,
+existing Machine detail with bare or missing scope is **admin-operator
+(or existing auth-off) only**; Product operators retain safe closed aggregate
+reads and a generic scope-unavailable trace lane, even with a session ID.
+No heuristic backfill from session names, current placement or trace ID.
+With D enabled, remote selection uses bounded exact trusted scope stamps
+created by the Controller and retained by the observing resource, then
+rechecks current ownership and incarnation/agent visibility at the Controller.
+An expired/lost binding, deleted/unresolvable session or scope mismatch does
+not authorize remote detail. Trace-ID-only discovery uses owned local
+binding evidence, partitions reused IDs by proven correlation, and reveals
+neither foreign matches nor counts. Scope evidence is correlation, never a
+grant; reauthorize persisted evidence on every read and continuation.
 
 Keep current trace sampling, budgets and replay/expiry rules. Add missing
 timings at real boundaries of first live output: worker emission/tunnel
@@ -271,6 +336,31 @@ capture/retention policies are separate from scan completeness: retain
 bounded started/finished/dropped/unsupported observation counts where
 available, never imply an unsampled span was observed.
 
+**Timestamp admission.** Existing client `src/otlp.rs` validates span
+duration before independently clamping both endpoints to the Controller
+wall-clock range; that can collapse a valid skewed interval to zero.
+`RuntimeTelemetry::accept` also drops forwarded spans on an absolute
+Controller wall-time test. In A, retain original validated emitter
+start/end and duration in the local OTLP evidence, with Controller
+observation time and explicit clock quality, not the two clamped endpoints.
+Keep existing raw duration limits (client 1,800s, runtime `MAX_AGE`) and
+nonzero valid IDs, validate raw ordering/overflow before timestamp
+normalization. Missing/zero time is unknown and malformed duration is
+refused with typed cause, not a fabricated zero-duration span. A local
+monotonic duration is measured only when the source actually measured it;
+other admitted durations are reported/derived, not assumed monotonic.
+Skew does not make a validated span empty. If existing external delivery
+requires its compatibility-normalized timestamp projection, keep it
+separate and strip private scope/clock evidence; never use it to overwrite
+the authoritative local record or change export authorization.
+Machine-local spans already bypass the Controller's absolute wall filter.
+For forwarded runtime records, keep authenticated connection, nonce,
+session, ID/replay, monotonic lifetime and duration fences; do not reject a
+valid bounded record merely for cross-Machine wall skew. Retain it
+unaligned/skewed and report rejected/expired records separately. Retention,
+dedup and local query selection still use observation time; no broader
+capture or egress scope.
+
 ### Clock model and window selection
 
 Controller reference windows are absolute UTC epoch-ms half-open `[from,to)`;
@@ -287,33 +377,74 @@ monotonic duration, use only eligible source intervals for aggregation.
 An interval crossing an unsound boundary stays labelled partial/unmapped;
 never shift a right-inclusive bucket into another population or split it
 without source evidence. Clio may lack observation timestamps; distinguish that,
-do not re-label emitter time as receive time.
+do not re-label emitter time as receive time. Existing overview/anomaly/
+incident helpers have inclusive millisecond right edges, while SqliteStore
+uses a half-open observed-time filter. Add an explicit endpoint seam to
+the shared readers: new perf selection is half-open; old API/legacy CLI
+semantics and bucket assignment remain unchanged. Where only an inclusive
+integer-time reader is supported, translate `to_exclusive - one source
+precision tick` with checked arithmetic and echo both resolved bounds; no
+extra endpoint record. Golden tests compare identical populations
+(`[from,to)` vs legacy `[from,to-1ms]` for millisecond events), including
+adjacent windows and exact ties; legacy final bucket assignment stays
+unchanged, new bucket grid/resolution is declared. Native metric interval
+conventions remain distinct.
 
-A negotiated heartbeat echo can carry Controller send/receive wall and
-monotonic stamps c0/c3 and Machine receive/send stamps m1/m2 (one outstanding
-probe, piggyback existing cadence, epoch/nonce bounded). For a sound exchange,
-Controller-minus-emitter offset lies in `[c0-m1,c3-m2]`; midpoint estimate
-and uncertainty at least half interval width plus timer precision/drift.
-Use measured round-trip minus peer elapsed to reject invalid samples and
-prefer low-delay anchors. Reject wall/monotonic divergence, inverted ranges,
-stale anchors, boot/connection change or wall step; derive a new clock epoch
-rather than silently smoothing a step. Retain only bounded compact anchors
-in the local diagnostic retention budget, not per-frame clock records.
-Historical mapping requires same known epoch and observed valid anchor within
-60s of the mapped time (with precision/drift bound); otherwise unknown. Freeze
-anchor set/quality for a query and its continuation. Client clock mapping may
-use the equivalent already-live authenticated command/ACK exchange and
-page/native clock epoch, never add periodic probes for inactive clients.
-Without evidence, client or Machine events show original/received time and
-uncertainty, not an arbitrary current offset. The Controller's receive time
-does not prove when a remote operation started.
+The existing Machine heartbeat is Machine -> Controller every 15s; its
+one-way timestamp is not a clock sample. With negotiated clock capability,
+the Controller may reply to an incoming heartbeat with a separate bounded
+**Controller -> Machine clock probe** (nonce/service/connection epoch,
+at most once per 60s, one outstanding, five-second expiry). Take c0 at the
+Controller send boundary, m1 at Machine receive, m2 at its echo send, c3
+at Controller receipt; each includes local wall/monotonic stamp. The small
+Machine -> Controller echo is optional low-priority diagnostic traffic.
+Neither receipt nor rejection changes heartbeat/liveness state, and no
+new timer, queue wait, retry or probe while business traffic has pressure.
+For a sound exchange Controller-minus-emitter offset lies in
+`[c0-m1,c3-m2]`; midpoint estimate and uncertainty at least half interval
+width plus timer precision and drift. Check local wall vs monotonic interval
+and nonnegative round trip minus remote elapsed within precision; reject
+nonce/epoch mismatch, inverted/implausible or stepped clocks. Reconnect,
+boot or detected wall step starts a new clock mapping epoch.
+
+Persist at most one compact accepted anchor per host per five minutes
+(prefer low-delay sample), plus bounded discontinuity evidence, in a
+Controller-local optional diagnostic clock lane with max seven days and
+4 MiB actual total, no per-heartbeat records or raw forwarding. Reserved
+failure/latency/resource budgets may not be consumed; if the local backend
+cannot account/evict this lane independently, keep only bounded live
+anchors and mark historical mapping unavailable. Anchor retention/eviction
+is explicit, including after Controller restart. Stamp new eligible local
+diagnostic records with a proven clock domain/epoch (boot, clock-discontinuity
+generation; not a metric label). A worker clock is associated with the
+Machine sample only with evidence of the same actual host clock domain
+and compatible epoch; no inference from current placement or PID.
+Legacy unstamped records in a step-overlap or otherwise ambiguous epoch
+are unmapped, not assigned to an arbitrary epoch by wall time.
+
+Historical alignment uses a valid same-epoch anchor within 15min of the
+record (prefer bracketing/nearest), widening uncertainty by a documented
+source drift envelope (at least 500 ppm allowance times elapsed distance)
+and precision. Only map when the epoch and bound can be established;
+if drift/clock-step evidence is missing or uncertainty exceeds two seconds,
+show unaligned, not a fabricated exact offset. This is a display estimate
+under stated assumptions, never a cross-host latency measurement. Freeze
+anchors/quality for a query and its continuation. Client alignment may use
+the equivalent existing live command/ACK four-stamp exchange, with
+authenticated page/native epoch and final observation conveyed in an
+already admitted telemetry batch; no periodic new client probe or extra
+flush. Treat reported client clocks as reported estimates. Idle, hidden,
+old or unsupported clients without sound samples remain unaligned.
+Original/received time and local duration remain useful. The Controller's
+receive time does not prove when a remote operation started.
 
 For mapped source windows, translate and expand by bounded uncertainty; retain
 actual queried windows and uncertain boundary items. If source epoch/time
 translation cannot be bounded, exact-ID/time search can yield local-clock
-hints but mark temporal coverage incomplete; no extrapolation using today's
-offset. Do not invent precise ordering, redistribute uncertain histogram
-buckets or subtract wall clocks across processes to compute latency.
+hints but mark temporal coverage incomplete; allow an explicit bounded
+source-local clock window for one selected source when needed. No
+extrapolation using today's offset. Do not invent precise ordering,
+redistribute uncertain histogram buckets or subtract wall clocks across processes to compute latency.
 Render a shared reference axis with uncertainty bands; an unmapped lane is
 explicitly unaligned. Parent/link evidence, not timestamp containment,
 establishes causality; asynchronous children may finish after a parent.
@@ -341,16 +472,29 @@ query language. Six analytical primitives:
 | compare | two absolute ranges or matched build cohorts, metric/group | Side-by-side compatible values, sample/coverage, change and uncertainty; no change for incompatible/unavailable or ratio vs zero baseline. |
 | around | time anchor or evidence ref, bounded before/after, scoped session/connection/turn or machine/process | Nearby typed events and aggregate track refs, distinguishing measured relation from temporal coincidence. No unbounded expansion. |
 
-Common inputs: one time range (default 24h; trace/around recommend narrower
-window), Machine filter, role/client kind/platform/engine, build/source
-revision, optional authorized session/connection/turn, catalog filters,
-limit and cursor. Up to 16 scalar filter values, closed tokens and bounded
-lengths. Select one producer population/lane per analytical page; `series`
-metric IDs and `compare` pairs share that population. `find/around` return
-typed refs to other populations rather than embedding a second heavy scan;
-UI/agents compose separate reads. `compare` pins both ranges and same
-semantics separately. New ID
-values use existing opaque identifier rules; standard W3C IDs stay standard.
+Exact request seam: all `query` values are flat scalar string/number/bool
+(as required by `control/validation.rs`); no nested HTTP/MCP query objects.
+The closed field groups are:
+
+| Scope | Flat parameters (reject conflicting or unknown combinations) |
+| --- | --- |
+| Common | `kind`, `population` (one producer lane), `window` OR `from_ms,to_ms` (default 24h, absolute reference window; trace/around narrower), `machines`, `source`, `role`, `client_kind`, `platform`, `surface`, `engine`, `build`, `source_revision`, optional authorized `session_id,connection_id,turn_id`, `limit` |
+| find / catalog | `signal_class,code,budget_status` for find; catalog optional `metric_ids,source,coverage_detail` (boolean); catalog needs no time range unless requesting window coverage |
+| trace | `trace_id` (exact W3C) or scoped `ref`; optional `clock=source` only with one selected source and explicit local-clock range (default reference) |
+| series / top | `metric_ids` CSV (max four; top one), `step_ms` (series), `group_by` CSV of allowed dimensions, `stat` catalog enum |
+| compare | target common range/build, `baseline_from_ms,baseline_to_ms` exact pair OR same range with `baseline_build` and target `build`, one ID in `metric_ids`, `group_by,stat`; pin both arms and share the page work deadline |
+| around | `ref` OR `anchor_ms`, `before_ms,after_ms` (default 5m each, nonnegative, positive bounded sum; no conflicting common range), allowed scope filters; typed links rather than an unbounded cross-population scan |
+| continue | `kind,cursor` only (or exact repeated canonical filters); immutable bound request, never re-resolve a relative window |
+
+CSV/scalar filters together <=16 values, each closed/bounded token. Cap
+the **encoded query string at 2,048 bytes** before dispatch (HTTP and MCP).
+Continuation is a short opaque handle, not embedded source state or
+authorization; cap handle at 64 ASCII bytes and evidence `ref` at 512 bytes. Selection uses one producer
+population/lane per page; metric IDs and compare pairs share semantics.
+UI/agents compose separate reads and use around/find links to other
+populations. New ID values use existing opaque identifier rules, W3C IDs
+stay standard. Report resolved ranges, resolution and unsupported
+combinations, not silent widening; do not log private query values.
 Result `cowboy.observability.perf/v1`: resolved query/window, source snapshot,
 coverage, clock quality, typed rows/series, omission/paging evidence and
 non-secret evidence references (source/record key, resolved range, kind and
@@ -368,12 +512,15 @@ owners. Trace IDs, correlation, client fields or peer hints grant no authority.
 Before narrowing, counting, grouping, ranking, linking or caching, enforce
 scope at source and recheck when projecting at Controller, including
 pagination and current owner/session visibility. For trace-only queries
-without a session, use proven owned records/binding; do not fan out an
-unauthorized trace guess. A request can be narrowed to an authorized
-session to discover Machine spans. If a W3C ID matches multiple independently
-bound correlations, return separate scoped candidates; join only proven
-correlation and session/incarnation/agent, not ID equality. Unbound rows
-cannot enter product detail; give generic scope-unavailable coverage, not foreign existence/counts.
+use persisted, proven owned local binding evidence. An authorized session
+filter may narrow exact bound Machine detail, but cannot make a bare-session
+legacy record trusted. Before D, remote unbound detail remains admin-only;
+no remote Product detail via trace guesses or incomplete scope.
+If a W3C ID matches multiple independently bound correlations, return
+separate scoped candidates; join only proven correlation and
+session/incarnation/agent, not ID equality. Unbound rows cannot enter
+Product remote detail; give generic scope-unavailable coverage, not foreign
+existence/counts.
 Do not infer scope from the host of a session or expose raw site paths.
 Authenticate remote reads as the existing Controller on its current Machine
 connection; use finite source selection, request ID/connection epoch/service
@@ -388,18 +535,31 @@ bounded. At most 8 targets per page including local; 4 parallel target
 queries; larger inventories explicitly select/page target groups (not a
 globally ranked complete result). At most 4 in-flight federated pages per
 Controller, 2 per caller; per-caller token bucket 2/s, burst 4. One active
-diagnostic scan per target; no unbounded queued scans. Each target has 1.5s,
-8,192 scanned records, 65,536 metric points, 16 MiB decoded scan bytes and
-bounded configured source/segment enumeration (at most 16 configured source
-streams and 64 visited segments per target per page); preserve stricter underlying
-budgets. Total page deadline 3s including fan-out/merge; no late work keeping
-permits alive invisibly (cooperative scan cancellation or killed bounded
-reader, count still-running task until settlement). Reply at most 16 KiB per
-Machine frame including envelope; 12 KiB final projection including compact
-coverage, up to 50 detail rows or 120 buckets per series/page. Reserve bounded
-per-target coverage, reasons and paging metadata before allocating the row budget; no silently omitted target status. Explicitly
-omit/continue/narrow when limits bind; don't turn limits into population
-success. No large frame or scan on the heartbeat, runtime or
+diagnostic scan per target and physical store; no unbounded queued scans.
+Each target has 1.5s, 8,192 scanned records, 65,536 metric points, 16 MiB
+decoded scan bytes, at most 16 configured source streams and 64 visited
+segments per page; respect stricter underlying budgets. Compare arms and
+epoch slices share, not multiply, these budgets. Total page deadline 3s
+including fan-out/merge; no late work keeping permits alive invisibly
+(cooperative scan cancellation or killed bounded reader, still-running
+tasks continue consuming permits). One Machine reply/frame <=16 KiB
+including envelope; intermediate Controller merge <=256 KiB/page, no
+unbounded per-source buffers. Final **12 KiB serialized projection** incl
+metadata, max 32 detail rows OR 48 total bucket points across all returned
+series/sources (not per series), <=4 metric IDs; actual bytes can reduce
+either count. Use compact per-series headers and point tuples. Reserve
+all selected target statuses (<=8 compact typed summaries, <=512 bytes
+each including reasons/omission hints) plus query/cursor metadata first.
+Detailed source/gap descriptors can be paged via catalog coverage-detail
+reads; if capped, report omitted descriptor count and scoped continuation/
+narrow hint, never silently omit a target or compute verdict from visible
+rows. If even mandatory metadata will not fit, refuse with a typed
+narrow-targets/filter reason, not a success. A single row that cannot fit
+is explicit omission/incomplete with no unsound continuation. The cap is measured on encoded JSON, including
+escaped text, cursor and all metadata; do not enlarge it for Web relative
+to AI. Default series resolution can be coarse and explicit; narrower
+steps require paging/narrow scope. Output limits are not population loss
+unless evidence itself was omitted/unknown. No large frame or scan on the heartbeat, runtime or
 Store writer lane. Low-priority bounded diagnostic queue with business
 traffic preferred between small frames, drop diagnostic before pressure
 can stall/disconnect normal work. Cancel or abandon on view close, timeout,
@@ -449,16 +609,25 @@ each fixed clock epoch slice, order by selected normalized observation-time
 key plus stable source/record key (unmapped records use explicitly separate,
 deterministic source-local order); rendering span starts is separate from
 page order. K-way merge needs the next head or proven exhaustion of every
-included ordered source before consuming it. An opaque bounded continuation
-binds caller/scope, schema, resolved filters and original windows, source
-inventory/generations, cursor per source and consumed tie keys, frozen clock
-map and snapshot/high-water. Never substitute a changed relative window,
-offset or source after paging. Return no continuation on incomplete scan,
-unsupported ordering/unstable snapshot, unaccounted oversized row or
-unavailable source that prevents proof of ordered continuation; give explicit
-narrow/restart hints. Retention/rotation or late arrivals preserve pinned
-semantics or expire with typed reason, never silently skip/duplicate. Recheck
-authority on every continuation; no indefinite server-held snapshot.
+included ordered source before consuming it. Use a bounded **ephemeral
+Controller cursor registry** instead of serializing per-source state into
+GET: at most 32 live cursor states, two active continuation chains per
+principal, 64 KiB/state and 2 MiB total, absolute five-minute lifetime from
+initial query, not renewed by use. The <=64-byte opaque handle is bound to
+caller/scope, schema, resolved filters/original windows, source inventory/
+generations, cursor per source and consumed tie keys, frozen clock map and
+snapshot/high-water. Keep only compact projected heads/positions sufficient
+for ordered continuation; cap source reader leases and pin no retired
+file indefinitely. Replay an immutable issued page/token while its state
+is retained and reauthorized; never advance twice. Restart/eviction/source
+lease expiry returns typed cursor-expired/restart, not a silently newer
+snapshot; if state will not fit, narrow/page targets or no cursor.
+Never substitute changed window, offset or source. Return no continuation on
+incomplete scan, unsupported ordering/unstable snapshot, unaccounted
+oversized row or unavailable source that prevents proof of ordered
+continuation. Retention/rotation and late arrivals preserve pinned semantics
+or expire explicitly. Recheck current authority on every continuation,
+including cache/handle replay; no persistent cursor database.
 
 For aggregate, only merge same semantic revision, time basis, unit, phase,
 cohort and compatible population, with mergeable statistics across disjoint
@@ -535,40 +704,77 @@ collection or an all-Machine cutover:
 
 | Slice | Scope and admission | Acceptance before advancing |
 | --- | --- | --- |
-| A: local query contract | Controller local adapters, typed catalog and six primitives (unsupported kinds/source features explicit until backed); shared legacy projections and skill examples. Default remote reads off. No store migration. | Golden projection fixtures compare legacy/local output, scope/filter/paging/caps/incomplete evidence. Controller release precedes any new Web consumption; old API unchanged. |
+| A: local query contract and trace scope | Controller-only local typed catalog/reads; safe diagnostic SQLite reader, explicit endpoint seam, short cursor handles, private local scope binding and skew-preserving existing trace ingestion before remote scope discovery. Unsupported kinds explicit until backed. No wire/Store migration or Machine release. | Golden legacy/local parity with identical populations; two-owner/restart/map-eviction/trace-ID collisions; skewed valid duration vs malformed; writer isolation, all work/byte/state caps, incomplete/no cursor. Ship Controller before Web; old APIs remain. |
 | B: one workspace | Web Trace/Perf with existing local evidence; session/anomaly/SLO/build handoffs and shared scope. On missing capability remain on existing dashboard. | UI and MCP same request yields same evidence refs; desktop/mobile interaction, gaps and aborted/stale read fixtures, deterministic mount/requests, separate quiet Lab checks. Web release only after A available. |
-| C: negotiated federation | Controller read path/clock receipt first, then resident Machine read-only capability with bounded reader/writer isolation; add generic Clio adapter when Clio contract/version/tests accepted. Old Machines and disabled sources remain explicit unsupported; no session runtime changes. Read flag off until validation; one Machine canary then the rest. | Hermetic mixed-version and multi-Machine harness (offline, duplicate, delayed, skew/step, slow/busy source, queue full, source rotation, cancellation); no extra business wait or fail/reconnect. Owner explicitly accepts Machine maintenance, retained worker selection and target receipts before activation; no active-session recycle. |
-| D: trace detail | Reuse carrier, extend attribution and first-output return timings one boundary at a time, Controller decode/admit before Web emission and new Machine metadata. Advertise trace capability only for accepted peer combination. Keep existing samples/drop/retention. | Replay/foreign/cancel/history/missing span fail-before/pass-after tests, actual ACP test peer, no content. Same-build off/on paired A/B, quiet Lab plus physical WebKit/device acceptance before new capture admission; report opaque/unmeasured lanes. Worker/adapter pin changes separately accepted maintenance, not inferred from C. |
+| C: negotiated federation | Requires separate owner acceptance of protected wire/worker generation maintenance below. Controller read/clock negotiation first, then compatible Machine reader with bounded isolation. Batch C/D optional wire shapes in that accepted generation where feasible, keep timing/capture gates off. Old/disabled sources explicit unsupported; C's legacy unbound remote detail admin-only. Add generic Clio adapter after accepted contract/version/tests. Query flag off until validation, one Machine canary. | Mixed Controller/Machine/worker versions and multi-Machine fixture (offline, stale, skew/step, slow/busy source, queue full, source rotation, cancellation, protected interface gate and writer compatibility); no extra business wait/drop/reconnect. Separate acceptance and actual artifact receipts, no active recycle. |
+| D: trace detail | Enable separately negotiated, scoped Machine and worker stamps and first-output return timings one owned boundary at a time. Controller decode and admission first; Machine/worker/client exact capability intersection, retain original sampling/limits. If further protected interface changes needed, another explicit maintenance acceptance, not implied by C or this approval. | Replay/foreign/cancel/history/missing span plus both IPC directions including unknown Stage/fields, scope after restart/agent advance, actual ACP test peer. Same-build off/on paired A/B, quiet Lab plus physical WebKit/device acceptance before new capture admission; opaque/unmeasured lanes and no content. |
 | E: resource coverage and playbooks | Integrate accepted client/server resource catalogs, interval coverage, authorized host aggregates; skill recipes and comparison links for each supported signal. No collector policy/ceiling changes by this package. | Per signal source/unit/capability and fail-before/pass-after aggregation tests; actual post-deploy coverage on four Machines & three client kinds, including unavailable evidence. If no valid source/device evidence, mark unverified and document blocker instead of claiming scope complete. |
 
 New behavior switches use Service TOML (read-federation and added timing
-admission separately, default off for new paths) and Device TOML for enabling
-its bounded local reader/timing capability; typed configuration discovery,
-scope/validation and Service disable via Matrix MCP per platform-configuration
-contract (no behavioural env or separate JSON). Device policy remains
-owner-local if no existing authorized Device writer; expose typed status/
-discovery but no new remote write authority (concrete exception). Existing capture/export
-switches unchanged. Exact local source selections and immutable reader
-versions are host wiring. Rollback disables these paths first, cancels
-pending scans/metadata and leaves original local evidence/read APIs valid.
-Old Controller ↔ new Machine, new Controller ↔ old Machine use advertised
-protocol/capability intersection; no unauthenticated new frame, retries or
-implicit upgrade. No coupling to deferred Session mutation authority
-phase 5a, flow credits/ACK or durable ordering. Treat the query transport as
-read-only; no release or conversation-store migration is required for A/B.
+admission separately, default off for new paths) and Device TOML for bounded
+local reader/timing capability. Service live fleet kill switches use
+existing `configuration.service` / `configuration.service_set` scoped
+revision-checked control and `configuration.read("service")` status.
+Concrete req-4p2k7e exception: Device config schema via
+`configuration.schema("device")`, effective reader/capture capability
+read-only via `machines.read(...,{section:"capabilities"})` and perf
+catalog; Device validation/edit via owner-local `matrix config check`
+and typed Device CLI only. No new remote Device config-document reader/writer or authority. No behavioral env/separate policy JSON. Existing capture/export
+switches unchanged; exact local source aliases and immutable reader
+versions are host wiring. Rollback disables these paths, cancels pending
+scans/metadata and leaves original evidence and APIs valid.
 
-At implementation, integrate without squash and run the complete pinned
+**Release fence (req-4p2k7g).** C changes the protected
+`components/wire/src` Machine protocol for read and clock frames; D may
+change the protected runtime trace wire. The retained-worker check in
+`flake.nix` and `nix/retained-worker-interface.nix` hashes the entire wire,
+SDK and dependency interface. A new wire file is drift even if its message
+is Controller–Machine only. A pending-interface exception can permit a
+developer gate, never a host-only artifact. **C is not a resident-only
+release on the old worker pin.** Before protected-interface integration/
+activation, obtain explicit owner maintenance acceptance of exact generation
+and worker pin advancement; preferably batch C and D's optional negotiated
+wire shapes under one accepted generation, with new behavior disabled.
+Build the exact verified full Machine/worker/Code/Zed bundle as the candidate
+worker input, not as a reader-only replacement for an installed writer.
+Advance `cowboy-workers` only to the separately accepted source/generation,
+recheck byte identity and clear matching pending drift, run the complete
+gate on the integrated pin revision before the appropriate artifact.
+Writer-enabled targets require the writer-host artifact with the newly
+accepted compatible retained worker input, reader floor and writer startup
+admission; never activate an ordinary reader-only full/bootstrap artifact
+to silently downgrade an installed writer. Reader-only targets use their
+accepted selection; preserve cold-recovery input and saved executor digests.
+If acceptance, interface check, writer or executor compatibility is missing,
+stop C/D deployment at A/B; never bypass release checks or force a pin.
+No change to req-4p2k7g, worker retention rules or existing writer authority.
+
+Gate all three peer boundaries independently: Client–Controller emission,
+Controller–Machine read/clock/context, and Machine–worker IPC capability
+(protocol 12 at base). Old peer combinations use exactly legacy frames and
+trace carrier/SpanRecord stages; `runtime_trace.rs::deserialize_spans`
+discards the entire diagnostics vector if one record is unknown, so new
+fields/stages cannot be sent to an old worker or old decoder even inside an
+otherwise optional envelope. Use a negotiated compatible extension/variant
+or original vector, never rely on old decoders ignoring individual new
+records. D only emits/accepts bound detail on the supported exact runtime
+and generation, otherwise explicit legacy/unsupported scope. No coupling
+to deferred Session mutation authority phase 5a, flow credits/ACK or durable
+ordering; read-only query transport. No Machine/worker release or
+conversation-store migration is necessary for A/B.
+
+At implementation integrate without squash and run the complete pinned
 `nix develop -c just check-compact` on the exact integrated committed source
-(before each narrow release; rerun after integration advances). No code
-or host release before approval. Controller then Web compatible ordering;
-Machine resident-only release retains accepted worker runtime/reader-writer
-capability, or full/worker change only with explicit maintenance acceptance
-and saved executor digest verification. Follow AGENTS.md (quiet active turns,
-component receipts, /healthz, /version, SPA version/cache headers and Machine
-presence; actual physical native release receipts for native behavior).
-Observe exact build/source cohorts after each activation; don't claim proof
-from compile, admission, pending review or partial data. Separate
-implementation decisions requiring normative change return for owner approval.
+before every narrow release (rerun after integration advances). No code or
+host release before approval. Controller before compatible Web and Machine
+emission; separate explicit Machine/worker/adapter maintenance acceptance
+as above. Follow AGENTS.md (quiet active turns, exact component and retained
+worker/writer/executor receipts, /healthz, /version, SPA version/cache
+headers, all Machines present; actual native build/upload and physical
+device receipts for native behavior). Observe exact build/source cohorts
+after each activation; do not claim proof from compilation, admission,
+pending review or partial evidence. Any normative departure returns for
+owner approval.
 
 ## Delta
 
@@ -607,9 +813,15 @@ legacy hints are not W3C IDs. No tracing payload in durable business state,
 native ACP, unowned Provider env/args, or per-token/keystroke instrumentation.
 Preserve sampling, failure lane, existing caps/replay fences; metadata loss
 never changes business results. New capture is opt-in, bounded and
-capability-negotiated; no widening existing frontend pilot by implication.
+capability-negotiated at Client–Controller, Controller–Machine and
+Machine–worker IPC independently. Old peer receives only legacy trace
+records; no unknown stage/field that drops a diagnostics vector.
+Before federation retain server-derived trace-to-scope binding in bounded
+private local diagnostics (owner, session incarnation/agent, authorized
+Machine/runtime/turn context where known) across map eviction/restart;
+not business state or authority, never egress the stamp/nonce.
 
-- Verified-by: manual:Planned real runtime/ACP trace fixture including first and return path, scope/foreign output/replay/cancel/history, malformed metadata and full telemetry queue; no content or business delay.
+- Verified-by: manual:Planned real runtime/ACP trace fixture including first and return path and old/new IPC vectors, scope/foreign output/replay/cancel/history, skewed raw times preserved, malformed metadata and full telemetry queue; no content or business delay.
 - Verified-by: check:desktop-performance-ab
 
 ### ADDED req-fp7003: Read-only negotiated federation and authority
@@ -622,32 +834,47 @@ operator session/owner authority before population operations and on every
 reply/link/cursor; product scope cannot widen through trace guess, cache or
 peer hint; independently bound correlations sharing an ID are distinct.
 Existing closed service aggregate and explicit admin policy remain.
-Machine-origin unbound detail is not product-visible. Service and Device
-TOML own separately disabled-by-default new reader and timing admission;
-discover/validate and scope Service controls via Matrix MCP; Device status
-readable, owner-local control when no existing authorized writer, no new
-remote write authority or behavior env.
-No raw content, owner/nonce, arbitrary attributes or raw files in UI/AI. Use no-store
-responses and current typed MCP discovery.
+Machine-origin legacy/unbound detail is admin-operator/auth-off only;
+Product remote trace discovery requires retained owned binding plus exact
+trusted scope-stamped records and current visibility, never bare session ID
+or ID guess, including after restart, deletion or agent advance.
+Separately disabled-by-default reader and timing admission use revision-
+checked Service TOML fleet controls via Matrix MCP. Device schema and
+effective advertised capability (not a remote config document) are read-only discovery; Device edit/
+validation owner-local under req-4p2k7e exception, no new remote Device
+write authority or behavior env. No raw content, owner/nonce, arbitrary
+attributes or raw files in UI/AI. No-store and current typed MCP discovery.
 
-- Verified-by: manual:Planned mixed-version/connection-replacement and two-owner fixture covering trace-only, lookup, aggregate, cursor/revocation, shared cache, forbidden selectors and no worker/state changes.
+- Verified-by: manual:Planned mixed-version/connection-replacement and two-owner fixture covering trace-only after restart/map eviction, same-ID collisions, unbound legacy scope, agent advance/deletion, aggregate, cursor/revocation/shared cache, forbidden selectors and no worker/state changes.
 
 ### ADDED req-fp7004: Finite query work and honest continuation
 
 One finite typed diagnostic service shares query and merge semantics between
 HTTP UI and MCP. Hard ceilings: 1m–30d bounded window (shorter around-anchor
 allowed); 8 targets/page including local, 4 parallel, 4 in-flight pages globally,
-2/caller and rate 2/s (burst 4). One active diagnostic scan per target across
-adapters, 1.5s, 8,192 scanned records, 65,536 metric points, 16 MiB decoded scan,
-16 configured streams, 64 visited segments; stricter existing limits apply.
-Total deadline 3s; at most 16 KiB single Machine reply/frame, 12 KiB final
-projection incl coverage and 50 detail rows or 120 buckets/series, max 4 metric
-IDs/request. Bound intermediate memory and recheck every continuation.
-Reserve coverage metadata; overflow is explicit. Keep distinct frontend
-latency, client-resource, server-resource and detail query lanes/scan/point/
+2/caller and rate 2/s (burst 4). One active scan per target and physical
+store, 1.5s, 8,192 scanned records, 65,536 metric points, 16 MiB decoded scan,
+16 streams, 64 visited segments across adapters/compare arms. Stricter
+producer limits apply. Total 3s, 16 KiB Machine reply/frame, 256 KiB merge
+working memory/page, 12 KiB encoded final projection incl metadata and
+max 32 detail rows OR 48 total bucket points across series/sources, max
+4 metric IDs. Reserve all target statuses (<=512 bytes each), page/narrow
+omitted source detail explicitly. Flat typed GET/MCP query parameters,
+<=2,048 encoded query bytes; no nested query objects. Short cursor handle
+<=64 ASCII bytes in bounded ephemeral registry (32 states, 2 chains/caller,
+64 KiB/state and 2 MiB total, absolute 5m expiry); immutable replay while
+retained, restart/eviction/lease expiry explicit, reauthorize on every use.
+No whole-window diagnostic SQLite shared lock; bounded cancellable reader
+slices <=50ms lock hold, release/yield >=50ms before another, defer under
+writer pressure; both detail and aggregate use the same absolute limits.
+No five-second inner scan in the federated aggregate path, no cursor on
+budget exhaustion; record actual uncancellable stalls without replacing
+unsettled readers. Bound intermediate work and encoded output, including
+coverage and cursor metadata. No oversized row silently skipped. Keep distinct
+frontend latency, client-resource, server-resource and detail query lanes/scan/point/
 response/cache budgets in addition to global limits; respect tighter
-producer window, resolution, scan, result and retention limits. No population spends
-another's budget. Cache only immutable scoped evidence (max 64 pages, 5m
+producer window, resolution, scan, result and retention limits. No
+population spends another's budget. Cache only immutable scoped evidence (max 64 pages, 5m
 TTL), never cross owner/query/source/clock generation or population.
 Admit without blocking runtime/heartbeat, Store or client work; bounded
 low-priority diagnostic queue, cancel/settle tasks, drop on pressure with
@@ -657,32 +884,51 @@ clock mapping; only issue continuation with proven next heads/exhaustion,
 expire/restart on invalid snapshot or incomplete scan. Page size is separate
 from input coverage and aggregate population.
 
-- Verified-by: manual:Planned bounded multi-source reader fixture with tied timestamps, late arrivals, rotation, equal-time pagination, record/byte/deadline limits, cancellation, oversized row and saturated business/diagnostic lanes.
+- Verified-by: manual:Planned bounded multi-source reader fixture with ties, late arrivals, rotation, incomplete scan/no cursor, encoded URI/JSON/metadata and handle/replay/expiry caps, record/byte/deadline limits, cancellation, oversized row, concurrent diagnostic SQLite append/maintenance and saturated business/diagnostic lanes.
 
 ### ADDED req-fp7005: Clock alignment shows its uncertainty
 
-Maintain original event/observed times, precise local duration and explicit
-source time basis. Align only using valid bounded same-clock-epoch samples
-from optional authenticated four-stamp heartbeat/command exchange; preserve
-offset bounds, clock quality and frozen history for query and cursor.
-Historical mapping requires same known epoch, bounded drift/precision and
-valid anchor within 60s; if unknown, do not align. One-way latency is not
-offset. Do not apply current offsets to unmapped historical records or infer cross-host elapsed duration by wall-clock
-subtraction. Show stale/missing/skewed clocks and uncertain intervals;
-unaligned lane remains useful. Causal parent/link evidence stays distinct
+Validate raw span time ordering/duration (1,800s client, runtime existing
+MAX_AGE), retain original valid emitter endpoints and measured or reported
+duration before any compatibility normalization; unknown times remain
+unknown. Keep observation clock separate. Runtime correlation/lifetime/
+replay fences remain; valid skewed spans are unaligned, not zeroed or
+discarded solely by Controller wall skew.
+Use optional authenticated Controller probe after Machine heartbeat
+<=1/60s, one outstanding/5s expiry, four local wall/monotonic stamps;
+separate diagnostic echo never affects heartbeat. Offset C-minus-M for
+valid exchange is bounded by [c0-m1,c3-m2], with midpoint estimate and
+uncertainty including timer precision/drift. Persist <=1 compact
+anchor/host/5min (+ bounded discontinuity evidence), optional 7d/4 MiB
+Controller-local isolated clock lane, otherwise live only. Record actual
+clock domain/epoch; ambiguous legacy step overlaps unaligned. Same-epoch
+anchor within 15min and documented drift/precision bound (at least 500
+ppm allowance across distance), estimated uncertainty <=2s or unaligned;
+freeze map for query/cursor. Client exchange only on existing authenticated
+live commands/batches, no new periodic probe. One-way latency is not
+offset. Do not apply current offsets to historical records or infer
+cross-host elapsed duration by wall-clock subtraction. Show stale/missing/skewed clocks and uncertain
+intervals; unaligned lane remains useful. Causal parent/link evidence stays distinct
 from approximate temporal association.
 
-- Verified-by: manual:Planned deterministic fake clocks with asymmetric delay, RTT/elapsed inconsistency, jumps, boot/reconnect, stale/no anchors, equal timestamps and interval/boundary mapping; no false latency or reordered continuation.
+- Verified-by: manual:Planned deterministic fake clocks with asymmetric delay, heartbeat probe/echo throttling, RTT/elapsed inconsistency, large skew/duration preservation, jumps/overlap/unstamped records, boot/reconnect/restart, sparse anchor retention/expiry/drift, stale/no anchors, interval/boundary mapping; no false latency or reordered continuation.
 
 ### ADDED req-fp7006: Coverage-gated analytics across distinct populations
 
-One typed read operation `diagnostics.perf` and corresponding HTTP projection
-expose a bounded catalog and six primitives: find (anomaly/incident/approved
+One typed read operation `diagnostics.perf` and `GET /api/observability/perf`
+share `cowboy.observability.perf/v1`, a bounded catalog and six primitives: find (anomaly/incident/approved
 budget evidence), trace (exact W3C ID plus scoped correlation), series
 (time-bucketed typed metrics), top (rank compatible groups), compare
 (matched absolute windows/builds), around (bounded correlated context).
-Each returns resolved ranges, source/coverage/clock state, typed result and
-non-secret reauthorized evidence reference; existing read schemas remain.
+Each returns resolved ranges, per-target availability (including offline),
+source scan complete/partial/unverified/unavailable, population coverage,
+clock quality, typed result and non-secret reauthorized evidence reference; existing read schemas remain.
+Reference event selection is half-open; explicit source clock/endpoint
+adapter for legacy inclusive integer timestamps (matching population at
+`to-1` tick), preserve producer interval conventions and legacy APIs.
+Compare flat baseline window/build fields and around anchor/ref + bounded
+before/after are discovery-typed scalars. No boundary duplicate, silent
+clock substitution or interval rebin.
 Preserve each source's retention, query, capture/delivery, capability and sampling constraints
 and distinguish output truncation from missing input. No unknown-as-pass,
 unknown-as-zero, inferred absence from sampled traces or global rank from
@@ -703,7 +949,7 @@ resource measurement or infer exact page/session/connection from an
 aggregate overlap. Only trusted scoped lifecycle evidence authorizes
 detail correlation; resource series never expose raw samples or private IDs.
 
-- Verified-by: manual:Planned mixed complete/partial/offline/unverified source fixtures, duplicate/conflicting spans, compatible/incompatible histograms/delta resets, gauge and ranking semantics, engine/build separation and SQLite observation gaps.
+- Verified-by: manual:Planned mixed complete/partial/offline/unverified source fixtures, duplicate/conflicting spans, compatible/incompatible histograms/delta resets, gauge and ranking semantics, engine/build separation, exact inclusive/half-open boundary parity and SQLite observation gaps.
 
 ### ADDED req-fp7007: Unified responsive Trace/Perf view
 
@@ -733,19 +979,52 @@ capture off/on before enabling new paths (zero added long tasks, existing
 paired latency bounds), bound server reader/sampler perturbation under
 representative streaming/heartbeat/Store workload. No unapproved Machine
 or Provider release, capture/profiling effect or host collector change.
-Any future separately approved profile uses capped Matrix artifacts and
-scoped references, no Clio profiling dependency.
+C/D protected wire/SDK changes require separately accepted worker-generation
+maintenance/pin advance under req-4p2k7g; no host-only artifact with drift
+or forced pin, preserve writer capability via accepted compatible
+writer-host artifact, saved executor digests and startup admission.
+Gate old/new Machine–worker IPC separately. Any future separately approved
+profile uses capped Matrix artifacts and scoped references, no Clio
+profiling dependency.
 Record complete gate on exact integrated commit, component activation,
 actual source/build/device coverage and remaining unmeasured gaps.
 
 - Verified-by: manual:Planned five playbook fixture walks from evidence ref through matching MCP/UI query, cause versus hypothesis and regression proof; approved exact-build and post-activation receipts.
+- Verified-by: check:retained-worker-interface-check
 - Verified-by: check:check-compact
+
+## Design review disposition
+
+Requested one Neon High design review. First attempt `call-fpzs255x` failed
+before any prompt (`configuration_unconfirmed`, observed configuration
+empty), not a review. Completed fresh review `call-kbwbb5h7`,
+Antigravity `gemini-neon-high`, actual `gemini-4-neon` high,
+input revision `sha256:28ed5db8743afad9fb0cf3fa8aa86ad094668bc65e83ba3d4853be62d924ed6c`
+(draft at `279615585`, base 0c2675a03). Verdict **needs-attention**, five
+high and three medium findings. Independently checked against current
+tracked source. At final draft, fetched main `4d19f5fba719b6c685e1c760460bdcfb93500626`
+had no intervening changes to the relevant trace, diagnostic-store, wire,
+release or telemetry specification paths checked. The following dispositions and owner-supplied producer
+handoffs amend that draft before approval; this is not a reviewer approve
+verdict, not implementation evidence, and no second review/fallback.
+
+| Finding | Verified evidence | Resolution in this proposal and planned lock |
+| --- | --- | --- |
+| F1 high: protected wire invalidates old worker-pin host release | `flake.nix` retained-worker-interface-drift and release matrix, `nix/retained-worker-interface.nix`, req-4p2k7g; `components/wire/src/runtime_trace.rs::deserialize_spans` drops vectors with unknown records | C/D explicit accepted worker-generation maintenance, Controller first, compatible new pin and writer-host/startup selection, no release if not accepted. Test all three capability intersections, protected-file drift and exact artifact selection. |
+| F2 high: missing trace-to-session authority after restart | `src/otlp.rs::runtime_span`, `src/runtime_telemetry.rs` bounded ephemeral map, `src/logs/capture.rs::runtime_spans` bare session | A persists scoped local bind evidence, C legacy remote detail admin-only, D trusted stamps after per-peer acceptance; reauthorize, partition same trace ID. Fixture restart/eviction, two owners, generation/agent advance and deletion. |
+| F3 high: skewed span actually disappears or collapses | `src/otlp.rs` raw duration validation then independent `time()` clamps; `src/runtime_telemetry.rs::accept` absolute wall check | Preserve valid original local endpoints/duration and observation clock, label skew, keep auth/replay/lifetime fences; separate existing export normalization. Fixture >5m ahead/>7d behind, zero/inverted/overflow, duplicate/foreign and duration fidelity. |
+| F4 high: whole-store diagnostic read lock starves evidence writers | `src/logs/storage.rs::query_with_deadline/metrics`, `storage/aggregate.rs` 5s scan, `storage/append.rs::lock_for_append` exclusive; cursor constructed before budget check | Actual bounded reader slices with yield/writer priority, shared deadline/count/byte controls and no incomplete cursor. Fail-before/pass-after concurrent append/maintenance, cancellation/rotation, slow active segment and aggregate deadline. |
+| F5 high: flat GET, oversized cursor and page arithmetic | `components/server-agent-api/src/server/agent_api/control/validation.rs` flat scalar mapping and 16KiB MCP envelope | Exact flat fields, 2KiB encoded query, <=64B handle/ephemeral capped registry, reserve target summaries, <=32 rows/48 total points and exact 12KiB JSON. Test worst-size filters, cursors, coverage, escaping, expiry/replay/cap and UI/MCP parity. |
+| F6 medium: wrong heartbeat direction, over-dense anchors, unstamped clock overlap | `components/wire/src/machine_protocol/frame.rs`, `machine_cli.rs`, `machine_connection/frames.rs`, 15s heartbeat; current diagnostic records lack clock epoch | Explicit optional Controller probe after inbound heartbeat, sparse persisted anchors, bounded drift/age and epoch stamps, ambiguous/legacy overlaps unaligned; fake clocks and restart/eviction tests. |
+| F7 medium: Device MCP write absent | `components/server-agent-api/src/server/agent_api/observations.rs` schema/read, `control/config_routes.rs` Service-only writes; req-4p2k7e | Fleet Service kill-switch, Device schema/effective status only and owner-local validation/edit, documented exception. Test discovery and no Device write/remote authority. |
+| F8 medium: inclusive overview vs half-open store | `src/analytical_query.rs::bucket_start`, `src/observability_overview.rs` inclusive checks, `src/ui_logs.rs`, `src/logs/storage.rs` observed-time SQL | Explicit endpoint seam and identical-window golden fixture, unchanged legacy API semantics and producer native intervals. |
 
 ## Verification
 
-Before coding: validate this Vasco draft, one explicit Neon High
-(`antigravity` / `gemini-neon-high`) design review, resolve evidence-backed
-findings, present exact final `vasco spec status` digest for owner approval.
+Before coding: validation, completed single explicit Neon High design
+review and verified dispositions above; present exact final
+`vasco spec status` digest for owner approval. The review findings are
+addressed in the specification, not claimed verified as implemented.
 Commit that approval checkpoint before implementing. For each subsequent
 slice add executable anchors for the planned fixtures, show fail-before /
 pass-after, run the complete gate on exact integrated commit and verify
