@@ -5,7 +5,7 @@ export default defineSpecChange({
   id: "chg-jjpyt5",
   title: "Typed failure signals: no swallowed errors, a code registry and a triage-to-regression loop",
   kind: "architecture",
-  areas: ["observability", "web"],
+  areas: ["observability", "web", "platform", "execution", "state"],
   targets: [
     "specs/architecture/failure-signals.md",
     "specs/domains/observability/telemetry-and-logs.md",
