@@ -142,7 +142,7 @@ impl PersistenceLifetime {
             task.abort();
             let result = tokio::time::timeout(REAP, task)
                 .await
-                .map_err(|_| FatalPersistenceTeardown::NativeGc)?;
+                .context(FatalPersistenceTeardown::NativeGc)?;
             self.local_gc.take();
             if let Err(error) = result
                 && error.is_panic()
