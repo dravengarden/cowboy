@@ -178,6 +178,10 @@ impl MachinePluginStore {
             request.auth_generation,
         )
         .map_err(|error| refused(closed_code(&error)))?;
+        // A fenced (stopped) account never translates.
+        if self.translation_fenced(&request.account_id, &request.plugin_id) {
+            return Err(refused("portable_usage_account_required"));
+        }
         // Only a concurrently admitted account translates: a serialized
         // (contained) account's runs belong to its account unit.
         if !matches!(
@@ -239,6 +243,14 @@ impl MachinePluginStore {
         }
     }
 
+    /// Whether an account-controlled Provider's account is fenced (or its
+    /// fence state unreadable) on this Machine.
+    fn translation_fenced(&self, account: &ProviderAccountId, plugin: &str) -> bool {
+        self.for_account_readonly(account)
+            .ensure_account_not_fenced(plugin)
+            .is_err()
+    }
+
     /// Confirm a translation run left nothing behind: a process group its
     /// runner handed over (still pinned by its unreaped leader) is settled,
     /// which consumes the pin, and its private copy is removed. A settled
@@ -251,8 +263,15 @@ impl MachinePluginStore {
         if let Some(mut pin) = pin
             && let Err(error) = pin.settle(RETRY_SETTLE_TIMEOUT).await
         {
-            tracker.keep_unsettled(pin);
-            return Err(error);
+            if pin.is_pinned() {
+                tracker.keep_unsettled(pin);
+                return Err(error);
+            }
+            // The leader is no longer ours to wait for, so no retry could
+            // confirm the group; it is never signalled again. The private
+            // copy is still confirmed below.
+            tracing::error!(error = %format!("{error:#}"),
+                "a translation process group lost its leader; it is not retried");
         }
         if let Some(private) = tracker.private() {
             match fs::remove_dir_all(&private) {
@@ -342,8 +361,11 @@ impl MachinePluginStore {
         })?;
         // The replica must still be exactly the admitted generation: a reply
         // produced across a wipe or a newer sign-in is never returned.
-        let Ok(guard) = tokio::time::timeout(GUARD_WAIT, scoped.native_observation_guard()).await
-        else {
+        let waited = tokio::select! {
+            waited = tokio::time::timeout(GUARD_WAIT, scoped.native_observation_guard()) => waited,
+            () = tracker.cancelled() => return Err(after_start("portable_translation_cancelled")),
+        };
+        let Ok(guard) = waited else {
             // The wait elapsed: an apply or wipe holds the guard.
             return Err(after_start("account_busy"));
         };

@@ -728,3 +728,128 @@ async fn a_serialized_account_is_refused_before_starting() {
     );
     assert!(fixture.copies().is_empty());
 }
+
+/// A pin whose leader was reaped elsewhere (the group ID is no longer ours).
+fn lost_pin() -> crate::plugin_process::GroupPin {
+    let mut command = tokio::process::Command::new("sh");
+    command.args(["-c", "exit 0"]).process_group(0);
+    let child = command.spawn().unwrap();
+    let pid = rustix::process::Pid::from_raw(i32::try_from(child.id().unwrap()).unwrap()).unwrap();
+    rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty()).unwrap();
+    crate::plugin_process::GroupPin::adopt(child).unwrap()
+}
+
+#[tokio::test]
+async fn a_lost_group_is_never_retried_and_the_copy_is_still_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let store = MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".into()).unwrap();
+    let (_tx, rx) = tokio::sync::watch::channel(0_u64);
+    let tracker = RunTracker::new(rx);
+    tracker.keep_unsettled(lost_pin());
+    let copy = root.path().join("private-copy");
+    fs::create_dir_all(copy.join("home")).unwrap();
+    tracker.record_private(&copy);
+    store.settle_translation(&tracker).await.unwrap();
+    assert!(
+        !tracker.has_unsettled_group(),
+        "a lost group is not kept for retry"
+    );
+    assert!(!copy.exists(), "the private copy is still removed");
+}
+
+#[tokio::test]
+async fn a_fenced_account_controlled_account_never_translates() {
+    use crate::provider_account::{AccountFenceAction, AccountFenceRequest};
+    let root = tempfile::tempdir().unwrap();
+    let store = MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".into()).unwrap();
+    let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+    assert!(!store.translation_fenced(&account, "claude-code"));
+    store
+        .account_sandbox_fence(&AccountFenceRequest {
+            operation_id: "fence-translation".into(),
+            provider_id: "claude-code".into(),
+            account_id: account.clone(),
+            action: AccountFenceAction::Stop,
+            revision: Some(1),
+        })
+        .unwrap();
+    assert!(store.translation_fenced(&account, "claude-code"));
+    // Providers without account controls are never fenced.
+    assert!(!store.translation_fenced(&account, "codex"));
+    let mut request: PortableTranslationRequest = serde_json::from_value(serde_json::json!({
+        "account_id": account.as_str(), "plugin_id": "claude-code", "plugin_version": "1",
+        "generation_digest": "sha256:x", "auth_generation": 1, "model": "m", "effort": "low",
+        "target_lang": "zh-CN", "prompt_version": "v1",
+        "blocks": [{"id": "b0", "en_markdown": "x"}],
+        "expires_at_ms": super::super::super::unix_ms() + 60_000,
+    }))
+    .unwrap();
+    request.account_id = account;
+    let failure = store
+        .translate_portable_blocks(invocation(request))
+        .await
+        .unwrap_err();
+    assert!(!failure.started);
+    assert_eq!(failure.error.to_string(), "portable_usage_account_required");
+}
+
+/// The post-run observation fence waits for the lifecycle lock; a cancelled
+/// translation stops waiting at once, every other caller waits as before.
+#[tokio::test]
+async fn the_observation_fence_stops_waiting_when_a_translation_is_cancelled() {
+    let root = tempfile::tempdir().unwrap();
+    let store = MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".into()).unwrap();
+    let held = store.lifecycle.lock().await;
+    let (tx, rx) = tokio::sync::watch::channel(0_u64);
+    let mut admission = HostAdmission::new(Arc::new(AtomicBool::new(true)));
+    admission.tracker = Some(Arc::new(RunTracker::new(rx)));
+    // Not cancelled: it waits for the holder.
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(200),
+            store.validate_host_observation_async(
+                "grok",
+                "sha256:x",
+                Some(1),
+                None,
+                Some(&admission)
+            )
+        )
+        .await
+        .is_err()
+    );
+    // Without a translation admission it waits as before.
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(200),
+            store.validate_host_observation_async("grok", "sha256:x", Some(1), None, None)
+        )
+        .await
+        .is_err()
+    );
+    // Cancelled while waiting: it returns at once, without the lock.
+    let waiting =
+        store.validate_host_observation_async("grok", "sha256:x", Some(1), None, Some(&admission));
+    tokio::pin!(waiting);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut waiting)
+            .await
+            .is_err()
+    );
+    tx.send_modify(|generation| *generation += 1);
+    let failure = tokio::time::timeout(Duration::from_secs(2), waiting)
+        .await
+        .expect("a cancelled fence stops waiting")
+        .unwrap_err();
+    assert_eq!(failure.error.to_string(), "portable_translation_cancelled");
+    // Already cancelled: refused before waiting.
+    let failure = tokio::time::timeout(
+        Duration::from_secs(2),
+        store.validate_host_observation_async("grok", "sha256:x", Some(1), None, Some(&admission)),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(failure.error.to_string(), "portable_translation_cancelled");
+    drop(held);
+}

@@ -1395,6 +1395,7 @@ impl MachinePluginStore {
                 &generation_digest,
                 auth_generation,
                 resolved.installation_revision.clone(),
+                admission,
             )
             .await?;
             tracing::info!(%plugin_id, ?operation, fence_ms = fence_started.elapsed().as_millis(),
@@ -1587,8 +1588,25 @@ impl MachinePluginStore {
         generation_digest: &str,
         auth_generation: Option<u64>,
         revision: Option<crate::machine_protocol::installation_revision::InstallationRevision>,
+        admission: Option<&native_usage::HostAdmission>,
     ) -> std::result::Result<(), PluginHostInvocationFailure> {
-        let owned_lifecycle = self.lock_lifecycle_owned().await;
+        // Only a translation's admission can be cancelled: its owner (a wipe,
+        // fence or removal) must not wait for an unrelated lifecycle holder.
+        // Every other caller waits exactly as before.
+        let cancelled = || PluginHostInvocationFailure {
+            started: true,
+            error: anyhow::anyhow!("portable_translation_cancelled"),
+        };
+        if admission.is_some_and(native_usage::HostAdmission::is_cancelled) {
+            return Err(cancelled());
+        }
+        let owned_lifecycle = match admission {
+            Some(admission) => tokio::select! {
+                locked = self.lock_lifecycle_owned() => locked,
+                () = admission.cancelled() => return Err(cancelled()),
+            },
+            None => self.lock_lifecycle_owned().await,
+        };
         let store = self.clone();
         let pid = plugin_id.to_owned();
         let digest = generation_digest.to_owned();

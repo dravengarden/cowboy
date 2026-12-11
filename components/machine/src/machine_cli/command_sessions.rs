@@ -311,10 +311,17 @@ fn spawn_fence(
                     failures.push(format!("native usage stop: {error:#}"));
                 }
                 // A running document translation is killed and drained before
-                // the fence is confirmed; one that does not exit fails it.
-                if let Err(error) = providers.cancel_and_drain_translation(&account_id).await {
-                    failures.push(format!("document translation stop: {error:#}"));
-                }
+                // the fence is confirmed; one that does not exit fails it. The
+                // drained slot is held until the fence teardown completes, so
+                // no translation starts meanwhile.
+                let _translation_slot =
+                    match providers.cancel_and_drain_translation(&account_id).await {
+                        Ok(slot) => Some(slot),
+                        Err(error) => {
+                            failures.push(format!("document translation stop: {error:#}"));
+                            None
+                        }
+                    };
                 match durable_state
                     .stop_account_sessions(&provider_id, &account_id)
                     .await

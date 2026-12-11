@@ -71,6 +71,13 @@ impl HostAdmission {
         self.tracker.as_ref()
     }
 
+    /// Whether the run's owner asked it to stop (never for other operations).
+    pub(in crate::machine_plugins) fn is_cancelled(&self) -> bool {
+        self.tracker
+            .as_ref()
+            .is_some_and(|tracker| tracker.is_cancelled())
+    }
+
     /// Resolves once the run's owner asked it to stop (never otherwise).
     pub(in crate::machine_plugins) async fn cancelled(&self) {
         match &self.tracker {
@@ -385,16 +392,20 @@ impl MachinePluginStore {
             .context("portable_usage_account_required")?;
         let guard = match guard_wait {
             Some(wait) => {
-                let Ok(guard) = tokio::time::timeout(
+                let wait = tokio::time::timeout(
                     wait.min(admission.remaining()?),
                     scoped.native_observation_guard(),
-                )
-                .await
-                else {
-                    // The wait elapsed: an apply, wipe or read holds the guard.
-                    anyhow::bail!("account_busy");
-                };
-                guard
+                );
+                tokio::select! {
+                    waited = wait => {
+                        let Ok(guard) = waited else {
+                            // The wait elapsed: an apply, wipe or read holds it.
+                            anyhow::bail!("account_busy");
+                        };
+                        guard
+                    }
+                    () = admission.cancelled() => anyhow::bail!("portable_translation_cancelled"),
+                }
             }
             None => tokio::time::timeout(admission.remaining()?, scoped.native_observation_guard())
                 .await

@@ -138,6 +138,10 @@ copy of the sealed credential that the Machine removes on every exit.
 - Verified-by: `test:src/plugin_process/settled.rs::a_run_returns_only_after_its_whole_group_is_gone`
 - Verified-by: `test:src/plugin_process/settled.rs::a_cancelled_run_settles_its_group_before_returning`
 - Verified-by: `test:src/plugin_process/settled.rs::a_settled_pin_never_signals_again`
+- Verified-by: `test:src/plugin_process/settled.rs::a_lost_leader_is_never_signalled`
+- Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::a_lost_group_is_never_retried_and_the_copy_is_still_removed`
+- Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::the_observation_fence_stops_waiting_when_a_translation_is_cancelled`
+- Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::a_fenced_account_controlled_account_never_translates`
 - Verified-by: `test:components/wire/src/machine_protocol/portable_usage.rs::translation_codes_survive_the_closed_classification`
 - Verified-by: `test:components/machine/src/machine_cli/command_sessions.rs::renewal_and_translation_are_refused_on_the_generic_host_route`
 - Verified-by: `test:plugins/collector-sidecars.test.js::Codex translate runs one ephemeral read-only turn that can reach no refresh endpoint`

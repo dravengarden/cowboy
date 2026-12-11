@@ -91,6 +91,25 @@ impl GroupPin {
         self.leader
     }
 
+    /// Whether the leader is still held (not yet reaped or lost).
+    #[must_use]
+    pub fn is_pinned(&self) -> bool {
+        self.child.is_some()
+    }
+
+    /// Adopt a spawned leader of its own process group (`process_group(0)`)
+    /// as a pin. `None` when it has no PID (already reaped by Tokio).
+    #[must_use]
+    pub fn adopt(child: tokio::process::Child) -> Option<Self> {
+        let leader = child.id()?;
+        Some(Self {
+            child: Some(child),
+            leader,
+            cgroup: None,
+            signals: 0,
+        })
+    }
+
     /// Signals sent to the group so far.
     #[must_use]
     pub fn signals(&self) -> u32 {
@@ -134,24 +153,23 @@ impl GroupPin {
         );
         let deadline = tokio::time::Instant::now() + within;
         loop {
+            // The leader is checked before every signal: only while it is
+            // still our waitable child is the group ID pinned.
+            let Some(exited) = leader_exited(self.leader) else {
+                // Someone else reaped it: the ID may already be reused.
+                self.child = None;
+                anyhow::bail!("Plugin process group {} lost its leader", self.leader);
+            };
             let delivered = self.kill();
-            match leader_exited(self.leader) {
-                None => {
-                    // Someone else reaped it: the ID may already be reused.
-                    self.child = None;
-                    anyhow::bail!("Plugin process group {} lost its leader", self.leader);
+            if exited {
+                #[cfg(target_os = "linux")]
+                let settled = !live_members(self.leader);
+                #[cfg(not(target_os = "linux"))]
+                let settled = delivered;
+                let _ = delivered;
+                if settled {
+                    break;
                 }
-                Some(true) => {
-                    #[cfg(target_os = "linux")]
-                    let settled = !live_members(self.leader);
-                    #[cfg(not(target_os = "linux"))]
-                    let settled = delivered;
-                    let _ = delivered;
-                    if settled {
-                        break;
-                    }
-                }
-                Some(false) => {}
             }
             anyhow::ensure!(
                 tokio::time::Instant::now() < deadline,
@@ -175,8 +193,9 @@ impl GroupPin {
 
 impl Drop for GroupPin {
     fn drop(&mut self) {
-        // Still pinned: the group ID cannot have been reused.
-        if self.child.is_some() {
+        // Still pinned (our waitable child): the group ID cannot have been
+        // reused.
+        if self.child.is_some() && leader_exited(self.leader).is_some() {
             self.kill();
         }
     }
@@ -436,6 +455,26 @@ mod tests {
         let failure = result.unwrap_err();
         assert!(failure.started);
         assert_eq!(failure.error.to_string(), "plugin command cancelled");
+    }
+
+    /// A leader reaped elsewhere is never signalled: its group ID may
+    /// already belong to someone else.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_lost_leader_is_never_signalled() {
+        let mut command = tokio::process::Command::new("sh");
+        command.args(["-c", "exit 0"]).process_group(0);
+        let child = command.spawn().unwrap();
+        let pid =
+            rustix::process::Pid::from_raw(i32::try_from(child.id().unwrap()).unwrap()).unwrap();
+        rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty()).unwrap();
+        let mut pin = GroupPin::adopt(child).unwrap();
+        assert!(pin.settle(Duration::from_secs(1)).await.is_err());
+        assert!(!pin.is_pinned());
+        assert_eq!(pin.signals(), 0, "a lost group must not be signalled");
+        assert!(!pin.kill());
+        assert_eq!(pin.signals(), 0);
+        drop(pin);
     }
 
     /// Once settled, a pin never signals again: its leader was reaped and
