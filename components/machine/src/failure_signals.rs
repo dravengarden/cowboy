@@ -1,6 +1,6 @@
 //! Failure observation for already-decided Machine outcomes. These helpers
 //! neither retry an effect nor turn an uncertain result into success.
-use signal_codes::{DiscardReason, SignalCode, discard, io_cause, record_failure};
+use signal_codes::{DiscardReason, SignalCode, io_cause, record_failure};
 
 fn cause(error: &anyhow::Error) -> String {
     if let Some(io) = error.downcast_ref::<std::io::Error>() {
@@ -30,7 +30,7 @@ pub(crate) fn observed<T>(
 pub(crate) fn observe_io<T>(result: std::io::Result<T>, code: SignalCode, phase: &'static str) {
     if let Err(error) = result {
         if error.kind() == std::io::ErrorKind::NotFound {
-            discard::<(), _>(Err(error), DiscardReason::ExpectedAbsence);
+            signal_codes::discard(Err::<(), _>(error), DiscardReason::ExpectedAbsence);
         } else {
             record_failure(code, phase, &io_cause(&error));
         }
