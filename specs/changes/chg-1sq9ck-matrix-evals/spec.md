@@ -77,22 +77,36 @@ Cohen's κ, recall@k, etc.); do not simplify for novices.
 | Cost / accounts | `src/usage.rs` file-cached snapshots, Clio cost estimate | No durable cost or quota-window fact |
 | Offline evals | `model-intel` (methodology, pilots with blind adjudication, `field.ts`), `tools/*_native_baseline.json` | No generic runner, task suite, trial isolation or budget ledger |
 
+| Telemetry lanes | Claude Code request evidence streams Machine → Controller (`src/remote_runtime/cache_events.rs`); Clio diagnostic store keeps 7 days / 128 MiB (`req-v10002`) | Codex/Antigravity request evidence stays in Machine-local Clio; Antigravity has turn-level diagnostics only; Matrix Pi and DeepSeek variants have no request observer (`src/worker/request_observation.rs`) |
+
 ### Constraints
 
-- **Zero agent impact by default** (owner hard rule): collection and
-  projection run off the agent hot path, add no tokens to any prompt, and no
-  new resident MCP tool or schema bytes; evals surfaces are reached through
-  existing `matrix_read`/`matrix_execute` and an on-demand skill.
+- **Zero agent impact by default** (owner hard rule): collection,
+  projection, scoring and analysis run off the agent hot path and add no
+  prompt tokens and no resident MCP tools. The only agent-visible addition is
+  one bounded built-in skill descriptor (`/matrix:evals`, same mechanism as
+  `/matrix:perf`). Today's durable MCP fact write is awaited inside the MCP
+  handler (`experiments_runtime.rs:168`, `actions.rs:781`,
+  `memory_relay.rs:322`); E0 moves it to an asynchronous batcher before
+  widening it to every session.
 - **Privacy**: facts use closed vocabularies; no prompt, document, code or
-  tool-argument content is stored in facts. Content-derived labels (judge,
-  failure clustering) read transcripts in place under budget and store only
-  scores, closed-vocabulary facets and evidence pointers (`session_id`,
-  `seq`).
-- **Clio-native** observability (Victoria hooks removed); both store
-  backends (PostgreSQL and the SQLite mirror) are supported.
-- Session agents (`chg-y04py9`) make the Provider/account behind a session
-  change in place; every evals key that today uses `session_id` must carry
-  `agent_no` so attribution survives agent switches.
+  tool-argument content is stored in facts. Content-reading scorers (judge,
+  optional feedback classifier, failure clustering) run only under the evals
+  budget, through an owner-approved provider boundary, after secret
+  redaction, with per-workspace opt-out, and store only scores,
+  closed-vocabulary facets and evidence pointers (`session_id`, `seq`).
+  Nothing derived from transcripts enters Git without redaction and owner
+  approval.
+- **Clio stays diagnostic** (`req-v10001`/`req-v10002`: 7-day, bounded,
+  "must not become the accounting store"). Evals never backfill from Clio
+  storage; live signals are captured at emission into the fact ledger.
+- Both store backends (PostgreSQL and SQLite) are first-class
+  (`specs/domains/durable-store.md`); SQLite's single writer lock is a
+  binding constraint.
+- Session agents (`chg-y04py9`, S1 shipped in `migrations/0126_session_agents.sql`)
+  change the Provider/account behind a session in place; attribution uses
+  `(session_id, session_created_at_ms, agent_no)`.
+- Interactive turns have priority over eval workloads on shared accounts.
 
 ## Options & Trade-offs
 
@@ -100,555 +114,704 @@ Cohen's κ, recall@k, etc.); do not simplify for novices.
 
 | Option | Summary | Verdict |
 | --- | --- | --- |
-| A. Extend per-feature | Keep adding bespoke tables, MCP reads and panels per concern (cache, MCP, review…) | Rejected: today's fragmentation (6 sources, 5 query styles) is the problem |
-| B. External platform | GrowthBook / Statsig / Eppo for experiments, Langfuse / Phoenix for traces and scores | Rejected as the system of record: assignment must happen inside the session-creation transaction with fork inheritance, ineligibility, fencing and safety halt; units we need (switchback, workspace/account clusters, call-level paired review) are not expressible; governance treats an agent as experiment operator (`draft_and_pause`, `self_promotion_denied`); a second UI and service to operate for a single owner; data egress |
+| A. Extend per-feature | Keep adding bespoke tables, MCP reads and panels per concern | Rejected: today's fragmentation (6 sources, 5 query styles) is the problem |
+| B. External platform | GrowthBook / Statsig / Eppo for experiments, Langfuse / Phoenix for traces and scores | Rejected as the system of record: assignment must happen inside the session-creation transaction with fork inheritance, ineligibility, fencing and safety halt; units we need (switchback, workspace/account clusters, call-level paired review) are not expressible; governance treats an agent as experiment operator (`draft_and_pause`, `self_promotion_denied`); a second UI and service for a single owner; data egress |
 | C. Built-in layered evals platform | One fact ledger, one score model, a declarative metric registry, one analysis engine shared by monitoring, experiments, offline evals and reports | **Chosen** |
 
-Within C, reference implementations are used as **test oracles**, not
-dependencies: GrowthBook's open-source `gbstats` validates CUPED,
-delta-method intervals, sequential and Bayesian outputs on shared vectors;
-Inspect AI's task/sample/epoch/scorer model and log format shape the offline
-runner; OTel GenAI semantic conventions (pinned version) name fact
-attributes so an exporter to Langfuse/Phoenix/DuckDB is a leaf addition.
+Within C, reference implementations are **test oracles**, not dependencies,
+chosen per estimator: GrowthBook `gbstats` (delta method, CUPED,
+fixed-horizon and its sequential test, Bayesian), `clubSandwich`/`sandwich`
+(CR2 small-sample cluster-robust errors), the `confseq` package
+(asymptotic confidence sequences), R `survival`/`cmprsk` (Aalen-Johansen,
+RMST), `ruptures` (PELT), and `scipy.stats` (exact tests). Inspect AI's
+task/sample/epoch/scorer model shapes the offline runner; OTel GenAI
+semantic conventions (pinned version) name fact attributes so an exporter
+to Langfuse/Phoenix/DuckDB is a leaf addition.
 
 ### Storage
 
 | Option | Verdict |
 | --- | --- |
-| Main store (PG + SQLite mirror), facts + hourly/daily rollups | **Chosen**: volume is ~10⁵–10⁶ facts/day, transactional joins with sessions, experiments and accounts, existing backup and migration path |
-| Embedded columnar (DuckDB/Parquet) as system of record | Rejected for now; provided as a read-only export (`evals export`) for ad-hoc analysis. Revisit when raw facts exceed ~50 M rows or rollup queries exceed the query budget |
-| Clio log store as fact source | Rejected: logs remain diagnostic; facts are typed rows with schema versions |
+| Main operational database, unpartitioned `eval_facts` indexed by `(family, observed_at_ms)` with chunked pruning | **Chosen for PostgreSQL**: ~10⁵–10⁶ rows/day fits; no runtime DDL, `store::copy` stays a static table list |
+| PostgreSQL declarative partitions by (family, day) | Rejected: ~1,440 child tables break `store::copy`'s static `BASE TABLE` contract (`copy.rs:321-334`), force partition keys into every unique constraint and need runtime DDL outside `sqlx::migrate!` |
+| SQLite facts in the operational store file | Rejected: high-volume inserts, backfills and pruning would contend with the operational writer lock (`req-v8rdhq`, `req-y10001`) |
+| **Separate SQLite file `evals.sqlite`** for `eval_facts`, rollups and projector state, with its own WAL and writer; scores, reports, budgets, findings and assignments stay in the operational store | **Chosen for SQLite** |
+| Embedded columnar (DuckDB/Parquet) as system of record | Rejected for now; offered as read-only `evals export` with a pinned schema. Revisit above ~50 M raw rows |
+| Clio log store as fact source | Rejected (diagnostic, 7-day bounded) |
 
 ### Outcome labels
 
 | Option | Verdict |
 | --- | --- |
 | Tokens/latency/errors only | Rejected: compares cost, not quality |
-| LLM judge on every session | Rejected: cost, and judge bias without calibration |
-| Layered labels: deterministic signals + implicit human feedback for all sessions, budgeted calibrated judge on a stratified sample, explicit owner labels as gold | **Chosen** |
+| LLM judge on every session | Rejected: cost, egress and uncalibrated bias |
+| Layered: deterministic signals and deterministic implicit feedback for all episodes, budgeted calibrated judge on a stratified sample, explicit owner labels as gold | **Chosen** |
+
+### GUI placement
+
+| Option | Verdict |
+| --- | --- |
+| Fold Experiments (including approvals, Pause, Safety Fence) into a read-only Evals workspace | Rejected: removes the owner's governance and emergency-stop controls (`ExperimentsDetailView.tsx:33-59,302-321`) or duplicates them |
+| **Read-only Evals analytical workspace + existing governance control plane** (Settings → Experiments for proposal approve/reject, Pause, Safety Fence; extended to eval-run approvals and owner labeling) with deep links both ways | **Chosen** |
 
 ## Decision & Invariants
 
 ### Architecture (layers)
 
-**L0 — Fact ledger.** A single append-only `eval_facts` store of typed
-*fact families*. Each family declares: name, `schema_version`, grain, closed
-dimension vocabulary, numeric measures, producer, retention tier and OTel
-mapping. Every fact carries a common envelope:
+**L0 — Fact ledger.** An append-only `eval_facts` store of typed *fact
+families*. Each family declares name, `schema_version`, grain, closed
+dimension vocabulary, numeric measures, ingestion lane, per-Provider
+coverage, retention tier and OTel mapping. Common envelope:
 `fact_id, family, schema_version, observed_at_ms, owner_user_id, session_id,
-agent_no, turn_seq?, provider, provider_version, model, effort, account_id,
-machine_id, execution_mode (native|remote|split), workspace_key,
-task_class?, experiment_exposures[] (exp, revision, arm), release_set
-(controller, machine, web, plugin digests), config_digest (resident prompt,
-MCP profile/surface, skills catalog, capability policy)`.
+session_created_at_ms, agent_no, session_origin (interactive | managed_child
+| automation | eval_trial | system), eval_trial_id?, task_episode_id?,
+turn_seq?, provider, provider_version, model, effort, account_id,
+machine_id, execution_mode (native | remote | split), workspace_key,
+release_set (controller, machine, web, plugin digests), config_digest
+(resident prompt, MCP profile/surface, skills catalog, capability policy)`.
+Experiment exposure is **not** embedded; analyses join the assignment
+tables by unit key and time. Rows have no `ON DELETE CASCADE`; the facts
+store participates in `Store::retained_session_ids()` and expires by
+retention tier, not by session purge.
 
-Initial families (each with a projector; additional families are
-declarations, not migrations of the envelope):
+Three ingestion lanes, each with loss and coverage counters exposed as
+facts of their own:
 
-| Family | Grain | Source |
+1. **Durable-source projectors** (backfillable as far as the source
+   retains): `events` (turn ends, tool calls, user turns), `turn_cache_facts`,
+   `session_cache_events`, `session_agents`/segments, `managed_agent_calls`,
+   `route_receipts`, `runtime_incidents`, `provider_usage_events`,
+   `experiment_mcp_call_facts`. Idempotent, resumable from per-family
+   watermarks (`eval_projector_state`).
+2. **Controller live capture**: Controller-side signals (MCP calls, memory
+   relay, delegation/review/call lifecycle, cache decisions, rollover,
+   capability refusals, post-edit pushes) are copied at emission into a
+   bounded asynchronous channel drained by a batcher; on overflow facts are
+   dropped and counted, never blocking the emitter.
+3. **Machine telemetry frames**: a protocol-gated
+   (`MACHINE_PROTOCOL_VERSION` > 74, full Machine release) batched frame
+   generalizing `src/remote_runtime/cache_events.rs` streams per-request
+   usage, execution events and post-edit observations for every Provider.
+   Request observers are added for Matrix Pi (ACP request log) and DeepSeek
+   variants; Antigravity declares turn-level `llm_request` granularity
+   until it exposes request usage. Older Machines simply report lower
+   coverage.
+
+Initial families:
+
+| Family | Grain | Lane / source |
 | --- | --- | --- |
-| `turn` | turn | `session_turn_completions`, `turn_cache_facts`, worker request observation |
-| `llm_request` | provider request | `cowboy.provider.request_*` (tokens: uncached, cache_read, cache_write (5m/1h), output, reasoning; normalized to OTel inclusive `input_tokens`) |
-| `tool_call` | native or Matrix tool invocation | `events` transcript projection (name class, status, error class, duration, response bytes, retry-of) |
-| `mcp_call` | Matrix / Zion MCP call | `record_mcp_call` for **every** session (supersedes experiment-only persistence) |
-| `skill_load` | skill load / read | `skills.load|get|read` (skill id, digest, bytes) |
-| `memory_op` | recall, injection, put, forget | memory relay + injection path (hits, ids, bytes, tokens) |
-| `delegation` | managed call / delegated session / review | `managed_agent_calls`, `route_receipts`, `delegation.*`, `review.*` (route, preset, tokens, wall time, outcome, refusal class, findings count) |
-| `review_finding` | finding | review result documents (severity, disposition: fixed / dismissed / unknown) |
-| `cache_event` | wake, rollover, keep-warm, heartbeat | `session_cache_events`, `cache_opt.decision`, `context_rollover.*` |
-| `execution_event` | disconnect, reap, backpressure, prompt loss, crash | `cowboy.execution.*`, `cowboy.worker.*`, `runtime_incidents` |
-| `post_edit` | post-edit observation/push | `cowboy.code.post_edit_*` |
-| `account_window` | account × plan window | `src/usage.rs` snapshots (quota used, remaining at reset = expired quota, throttles) |
-| `cost` | request or turn | priced from `llm_request` with a versioned price table (API-equivalent USD) plus plan-quota consumption |
-| `prompt_footprint` | session start / config change | resident prefix bytes and tokens by component (system prompt, MCP schemas, skills index, memory injection, AGENTS.md/CLAUDE.md, environment) |
-| `human_signal` | user turn | implicit feedback classifier output (see L1) |
-| `release_marker` | deploy / config change | component deployments, skill or prompt digest changes, experiment transitions |
+| `turn` | turn | 1: `events` turn ends + `turn_cache_facts` |
+| `llm_request` | provider request (turn for Antigravity) | 3 (Claude Code already via 2-equivalent stream) |
+| `tool_call` | native or Matrix tool invocation | 1: `events` (name class, status, error class, duration, response bytes, retry-of) |
+| `user_turn` | user message | 1: `events` (interrupt, latency since agent turn end, length bucket, repeat hash match) |
+| `task_episode` | user request → closure | 1: segmentation over `user_turn`/`turn` (episode boundaries, `task_class`) |
+| `mcp_call` | Matrix / Zion MCP call | 2, every session |
+| `skill_load` | skill load / read | 2 (adds `skills.load` to the inner-op vocabulary) |
+| `memory_op` | recall, injection, put, forget | 2 (memory ids, hit counts, bytes, tokens) |
+| `delegation` | managed call / delegated session / review | 1 + 2 (route, preset, tokens, wall time, outcome, refusal class, findings count) |
+| `review_finding` | finding | 1: review result documents (severity, location, disposition) |
+| `cache_event` | wake, rollover, keep-warm, heartbeat | 1 + 2 |
+| `execution_event` | disconnect, reap, backpressure, prompt loss, crash | 1 (`runtime_incidents`) + 2 + 3 |
+| `post_edit` | post-edit observation/push | 2 + 3 |
+| `account_window` | account × plan window | new durable snapshot history in `src/usage.rs` (each refresh appends; window reset closes a row with expired quota) |
+| `cost` | request or turn | derived: `llm_request` × versioned price table (`models/prices.toml`) → API-equivalent USD; plus plan-quota consumption |
+| `prompt_footprint` | session start / config change | E0: Matrix-owned components (MCP schemas, skills index, memory injection, Matrix guidance); native prompt and AGENTS.md/CLAUDE.md sizing gated on a later Machine adapter extension |
+| `release_marker` | deploy / config change | 1: component deployments, skill/prompt digest changes, experiment transitions |
+| `lane_health` | lane × window | all lanes: emitted, dropped, lag |
 
-Projectors are idempotent, resumable (`eval_projector_state` watermark per
-family), backfillable over retained raw sources, and run off the hot path in
-the Controller. A projector failure records a registered signal and never
-blocks a turn.
+Projector or batcher failures record registered signals and never block a
+turn. Retention tiers: raw facts 90 days (configurable), hourly rollups 1
+year, daily rollups indefinitely; suite trials and report snapshots kept
+until retired.
 
-Retention tiers: raw facts 90 days (configurable), hourly rollups 1 year,
-daily rollups indefinitely; suite trials and report snapshots are kept until
-explicitly retired.
+**L1 — Labels and scores.** One polymorphic `eval_scores` table attachable
+to `fact`, `turn`, `task_episode`, `session`, `trial`, `delegation` or
+`review_finding`. Each score has `scorer_id@version`, `source`
+(`deterministic | implicit | judge | agent_annotation | owner_label`), value
+type (boolean / [0,1] / categorical / ordinal), confidence, cost, maturity
+(`provisional` until its observation window closes, then `final`) and
+evidence pointers. Scorers are versioned; a new version may re-score history
+within budget. Initial scorers:
 
-**L1 — Labels and scores.** One polymorphic `eval_scores` table attachable to
-any subject (`fact`, `turn`, `session`, `task`, `trial`, `delegation`,
-`review_finding`). Each score has `scorer_id@version`, `source`
-(`deterministic | implicit_human | judge | explicit_human`), value type
-(boolean / numeric [0,1] / categorical / ordinal), confidence, cost, and
-evidence pointers. Scorers are registered with versions; a new version may
-re-score history within budget. Initial scorers:
-
-- *Deterministic outcome*: verify gate passed in turn, commit landed and
-  not reverted within N days, push/deploy receipt, delegation result
-  adopted by parent, review finding later fixed (diff touches the cited
-  location) or dismissed, delivery-closure checklist (pushed, gate run,
-  verified-before-claim, worktree clean — from
-  `docs/examples/superagent-patterns/observed-global.md`).
-- *Implicit human feedback*: per user turn, a cheap closed-vocabulary
-  classifier (`interrupt`, `correction`, `redo_request`, `repeat_request`,
-  `approval`, `new_task`, `neutral`) using interrupts, timing and a small
-  model on the user message; owner-only, stored as labels not text.
+- *Deterministic outcome* (per `task_episode`, applicability declared per
+  `task_class`; inapplicable episodes are `not_applicable`, never failures):
+  verify gate run and passed, commit landed, commit not reverted within a
+  declared maturity window, push/deploy receipt, delegation result adopted
+  by the parent, review finding later fixed (a later diff touches the cited
+  location) or dismissed, and a Matrix-defined delivery-closure checklist
+  (pushed when required, gate run, verification before completion claim,
+  worktree clean) declared in the registry.
+- *Implicit feedback* (deterministic by default): interrupt, time-to-next
+  user turn, repeat-request (normalized-hash match against prior user turns
+  in the episode), redo after revert. An optional small-model classifier
+  (`correction`, `redo_request`, `approval`, …) runs only under the evals
+  budget and the content-scorer boundary. Both are calibrated against owner
+  labels (agreement and confusion matrix reported) before entering an OEC.
 - *Judge*: rubric-scored by a configured model on a stratified sample under
-  the evals budget; judge validity is tracked as agreement (Cohen's κ /
-  Krippendorff's α) with explicit owner labels and implicit signals; a judge
-  whose κ falls below its declared floor is quarantined from primary
-  metrics.
-- *Explicit owner labels*: written through `matrix_execute` (`evals.label`)
-  or the CLI, never through the read-only GUI; they are the gold standard
-  for judge calibration.
+  the evals budget; blinded to Provider, harness and model identity
+  (stripped transcript metadata); per-Provider bias residuals tracked
+  against owner labels; admitted to primary metrics only when Cohen's κ
+  (binary) or Krippendorff's α (ordinal) against owner labels has a 95% CI
+  lower bound above its declared floor on at least 100 labels.
+- *Owner labels* (`owner_label`, the only gold source): written only by
+  authenticated human endpoints (CLI with owner auth, governance UI).
+  Agent-MCP annotations are stored as `agent_annotation`, never used as gold
+  or for calibration.
 
 **L2 — Metric registry (definitions as code).** Metrics are declared in a
-versioned TypeScript/Rust-shared registry (`evals/metrics/*.ts`, compiled to
-a Rust table and checked by a gate). Each declaration has: `id`, version,
-domain, role (`oec | driver | guardrail | diagnostic`), type (proportion,
-ratio-of-sums, mean, quantile, rate per exposure, survival/time-to-event),
-numerator/denominator expressions over fact families and scores, analysis
-unit (`session_agent` default; `workspace`, `account`, `turn`, `call`,
-`timeslot`), direction, default strata, minimum n, CUPED covariate
-candidates, guardrail thresholds, owner, and lifecycle
-(`incubating → active → deprecated → retired`). The GUI, MCP reads,
-experiment scorecards and reports are generated from the registry. Retiring a
-metric is a lifecycle change; facts stay.
+versioned registry (`evals/registry/*.ts`, compiled into a generated Rust
+table checked by `just evals-registry-check`). Each declaration has `id`,
+version, domain, role (`oec | driver | guardrail | diagnostic`), statistic
+(proportion, ratio of sums, mean, quantile, rate per exposure,
+time-to-event with competing risks), numerator/denominator over fact
+families and scores, analysis unit, applicability (task classes,
+providers), maturity window, direction, default strata, minimum n,
+pre-period covariate, guardrail thresholds, owner and lifecycle
+(`incubating → active → deprecated → retired`). GUI, MCP reads, experiment
+scorecards and reports derive from the registry. Retiring a metric is a
+lifecycle change; facts stay. Changing a definition creates a new metric
+version; experiment parity checks compare versions explicitly.
 
-The registry also carries **metric meta-evaluation**: sensitivity (share of
-past experiments where the metric moved significantly), directionality
-agreement with the OEC, variance and minimum detectable effect at current
-traffic, and consumer count. Metrics with no consumers and no sensitivity
-over a configurable horizon are proposed for deprecation in the digest.
+Metric meta-evaluation is reported per metric: sensitivity (share of past
+experiments where it moved significantly), directional agreement with the
+OEC, variance and MDE at current traffic, label coverage and consumers.
+Metrics without consumers or sensitivity over a configurable horizon are
+proposed for deprecation in the digest.
 
-**L3 — Analysis engine.** One Rust library used by monitoring, experiments,
-offline evals and reports:
+**L3 — Analysis engine.** One leaf crate (`components/evals-stats`, no
+dependency on store or server crates) used by monitoring, experiments,
+offline evals and reports; the existing
+`components/store/src/store/experiments/stats.rs` routines move into it.
 
-- Estimators: session-clustered means and ratios via delta method; cluster
-  bootstrap (existing) as fallback; quantile CIs by bootstrap; Kaplan-Meier
-  for time-to-event metrics (time to success, time to first response).
-- Variance reduction: CUPED/CUPAC with pre-period covariates per analysis
-  unit (same workspace or owner history); report the realized ρ².
-- Inference: fixed-horizon and always-valid sequential (mixture SPRT /
-  Howard confidence sequences) — implements the existing `sequential_av`
-  flag; non-inferiority tests for guardrails; Benjamini-Hochberg FDR across
-  secondary metrics; optional Bayesian posterior (normal-normal / beta-
-  binomial) reported alongside, never instead of, frequentist results.
-- Small cells: empirical-Bayes shrinkage (beta-binomial / normal) for
+- *Units and clustering*: the independence unit is the randomization unit
+  (default session incarnation `(session_id, session_created_at_ms)`;
+  `agent_no` is a dimension, not an independent cluster). Estimates are
+  cluster-robust at that unit.
+- *Design-matched inference*:
+  - session units: delta method for ratio metrics (linearized), cluster
+    bootstrap as cross-check;
+  - few clusters (workspace, account; G < 30): CR2 small-sample
+    cluster-robust errors with Satterthwaite df, or randomization
+    inference;
+  - switchback: randomization inference over the slot assignment with
+    pre-declared washout (carryover-robust design after Bojinov,
+    Simchi-Levi and Zhao), plus a carryover diagnostic comparing
+    post-switch to steady-state slots;
+  - paired calls: paired differences (continuous) and McNemar / exact
+    binomial (binary), with randomized presentation order to adjudicators.
+- *Multi-arm*: (k−1)-df SRM (overall and per stratum/cell); Dunnett-type or
+  Holm FWER control across treatment arms on primary metrics and planned
+  cells; Benjamini-Hochberg FDR across secondary metrics. Every arm is
+  analyzed (no `primary_treatment_arm` truncation).
+- *Variance reduction*: CUPED/CUPAC with covariates frozen before
+  assignment (unit's pre-period window ending at experiment start, or
+  creation-time exogenous features); ratio metrics use linearized CUPED;
+  realized ρ² is reported. Covariates never include in-experiment outcomes.
+- *Sequential*: fixed horizon, or always-valid asymptotic confidence
+  sequences (Waudby-Smith et al.) on influence-linearized estimators with a
+  declared burn-in; implements the existing `sequential_av` flag.
+- *Outcomes with infrastructure failures*: the primary estimate is
+  intention-to-treat (infra failures count as the outcome they produced); a
+  validity gate tests infra-failure-rate imbalance between arms; an
+  infra-clean conditional decomposition (excluded from numerator and
+  denominator) is reported as secondary and labeled conditional.
+- *Time-to-event*: competing-risks cumulative incidence (Aalen-Johansen)
+  and RMST; abandonment and failure are competing events, not censoring.
+- *Small cells*: empirical-Bayes shrinkage (beta-binomial / normal) for
   rankings across tools, error codes, skills and routes.
-- Heterogeneity: pre-declared strata (Provider × model × task class ×
-  execution mode × context-size bucket) with per-stratum effects and an
+- *Heterogeneity*: pre-declared strata (Provider × model × task class ×
+  execution mode × context bucket) with per-stratum effects and an
   interaction test; exploratory CATE is labeled exploratory.
-- Design checks: SRM (existing, cohort-stratified), sample-ratio by stratum,
-  exposure balance, pre-period A/A on covariates, power/MDE at registration.
-- Observational: interrupted time series and changepoint detection (e.g.
-  BOCPD / PELT on daily rollups) around `release_marker`s; results are
-  labeled `observational` and can only open a finding or propose an
-  experiment, never declare a causal win.
-- Infra separation: every outcome metric distinguishes infrastructure
-  failures (disconnect, reap, quota exhaustion, Provider outage) from policy
-  failures; infra failures are excluded from policy-effect numerators and
-  reported as their own guardrail.
-- Oracle: CI test vectors cross-checked against `gbstats` and the existing
-  `insitu_v1_vectors.json`; a continuously running A/A experiment checks the
-  realized false-positive rate.
+- *Power*: MDE and expected duration at registration from historical
+  variance; experiments that cannot reach power in their horizon are
+  refused at proposal.
+- *Observational*: interrupted time series and changepoints (PELT on daily
+  rollups) around `release_marker`s; labeled `observational`; can only open
+  findings or draft experiment proposals.
+- *Oracle*: each estimator declares its reference implementation and
+  tolerance; `just evals-stats-oracle` compares on shared vectors (extending
+  `insitu_v1_vectors.json`). A standing A/A experiment reports the realized
+  false-positive rate.
 
-**L4 — Experimentation upgrade.** The existing experiment framework stays the
-system of record and gains:
+**L4 — Experimentation upgrade.** The experiment framework stays the system
+of record and gains:
 
-- A **parameter registry**: any Matrix knob declared as an experiment
-  parameter (typed, with default, allowed range, owning layer, dispatch
-  hook). Arms set parameter values rather than bespoke override structs.
-  The typed `prompt`, `cache_policy` and `mcp_plugin` overrides are wired to
-  dispatch; new layers: `skills` (catalog version, description variants,
-  enablement), `memory` (injection policy, k, budget), `routing`
-  (review/delegate preset tables), `capability` (native-first exposure per
-  Provider × mode), `provider_harness` (e.g. Matrix Pi vs native CLI on the
-  same model).
-- **Randomization units**: `session_agent` (default), `workspace`,
-  `account`, `call` (paired: the same review/delegation input sent to two
-  arms, blind-adjudicated, extending `model-intel` pilots), and `timeslot`
-  (switchback for shared-resource policies — cache keep-warm, account
-  routing, memory write policy — with washout periods and carry-over
-  diagnostics).
-- **Holdouts**: long-running global holdouts (e.g. 5%) per durable feature
-  (memory injection, post-edit push, skills index) to estimate long-run
-  value and detect novelty/primacy decay.
-- **Interference rules**: a layer declares the shared resources it touches
-  (prompt cache prefix, account quota, memory store); the registry rejects a
-  unit that would leak treatment across arms through a declared resource.
-- **Bandits** (later): allowed only for low-risk parameters, with a fixed
-  randomized control share and logged propensities so IPW estimates remain
-  valid.
-- Governance unchanged: live transitions require approved proposals; AI
-  policy `read_only | draft_and_pause`; `self_promotion_denied`.
+- *Parameter registry* (`experiment_parameters`): typed knobs with default,
+  allowed range, owning layer and dispatch hook; arms set parameter values.
+  Existing typed overrides (`prompt`, `cache_policy`, `mcp_plugin`) are wired
+  to dispatch; new layers `skills`, `memory`, `routing`, `capability`,
+  `provider_harness` (e.g. Matrix Pi vs native CLI on the same model).
+  Layer parsing becomes forward-compatible (unknown layers are read as
+  `unknown` and ignored by older releases); the SQLite `CHECK (layer IN …)`
+  constraint is removed by a data-preserving rebuild with fixtures
+  (`req-6d2w4d`).
+- *Units*: a new non-cascading `experiment_unit_assignments` table keyed by
+  `(experiment_id, unit_kind, unit_key)` for `session`, `workspace`,
+  `account`, `call` (paired) and `timeslot` (switchback). Session
+  assignments keep their existing table and transaction; deleting a session
+  never deletes assignment evidence used by SRM.
+- *Holdouts*: long-running global holdouts per durable feature (memory
+  injection, post-edit push, skills index) are **exclusion domains**: held-out
+  units are removed from eligibility of experiments in the same layer, so a
+  holdout coexists with one running experiment per (owner, layer).
+- *Interference rules*: a layer declares the shared resources it touches
+  (prompt-cache prefix, account quota, memory store); the registry rejects a
+  unit that would leak treatment through a declared resource.
+- *Bandits* (later): only for low-risk parameters, with a fixed randomized
+  control share and logged propensities for IPW estimates.
+- *Eval-trial pinning*: offline trials use a dedicated `eval_trial`
+  assignment source carrying an arbitrary parameter configuration; trials
+  are excluded from live randomization, SRM and production rollups by
+  `session_origin = eval_trial`.
+- *Governance*: unchanged (approved proposals, `read_only |
+  draft_and_pause`, transitive `self_promotion_denied`,
+  `fresh_session_widens`), extended to eval runs and reports below.
 
-**L5 — Offline evals.** Matrix-native runner for replayable task suites:
+**L5 — Offline evals.**
 
-- *Suite* (versioned, Git-tracked under `evals/suites/<id>/`): tasks with
+- *Suite* (versioned in Git under `evals/suites/<id>/`): tasks with
   repository snapshot (repo + commit), prompt, environment requirements,
-  graders (deterministic checks first, rubric judge second), task class,
-  human-time estimate (for METR-style horizon), split (`capability |
-  regression | held_out`), provenance (harvested from a production failure
-  cluster, authored, or external).
-- *Run*: configuration under test (Provider, preset, parameter values) ×
-  tasks × k epochs; each trial runs in a fresh Matrix session pinned with
-  `debug_pin`, in an isolated worktree with no access to other trials'
-  history; trials record infra failures separately and may be retried
-  without counting as attempts.
-- *Results*: pass@k and pass^k (unbiased combinatorial estimators), cost per
-  success, tokens and wall time distributions, per-task discrimination
-  (tasks every config passes or fails are flagged as saturated).
-- *Budget ledger*: `eval_budgets` with scopes (`owner`, `agent session`,
-  `suite run`) and windows (run, day, week) in tokens and API-equivalent
-  USD. A run requires a pre-flight estimate within remaining budget,
-  reserves it, meters actual spend, and hard-stops at the cap. Agents may
-  start runs below an owner-configured auto-approve threshold; above it a
-  proposal requires owner approval. Runs prefer accounts whose plan-window
-  quota would otherwise expire (`account_window` forecast).
-- External benchmarks (Terminal-Bench via Harbor) are optional suites whose
-  results feed `model-intel`, not the routing decision path.
+  graders (deterministic first, rubric judge second), task class,
+  human-time estimate, split (`capability | regression | held_out`) and
+  provenance. Tasks harvested from production are redacted and
+  owner-approved before commit.
+- *Run*: configuration under test × tasks × n epochs with **n > k** for any
+  reported pass^k (default n = 2k); each trial is a fresh `eval_trial`
+  session in an isolated worktree with no access to other trials. Trials
+  are fenced: they cannot call `calls.start`, `sessions.delegate`,
+  `review.start` or `evals.*`, unless the suite declares delegation as the
+  behaviour under test, in which case descendant spend is charged to the
+  run. Each trial has turn-count and wall-time watchdogs. Infra failures
+  are retried and not counted as attempts; a task with fewer than k valid
+  epochs is reported as incomplete, never estimated.
+- *Results*: unbiased pass@k and pass^k per task, aggregated over tasks with
+  task-level bootstrap CIs; paired comparisons across configurations on the
+  same tasks; cost per success; tokens and wall-time distributions; per-task
+  discrimination (saturated tasks flagged).
+- External benchmarks (Terminal-Bench via Harbor) are optional suites
+  whose results feed `model-intel`.
 
-**L6 — Findings and trace mining.** A scheduled job (Automations) computes
-the daily digest: guardrail breaches, changepoints aligned to release
-markers, metric drifts beyond control limits, SRM alerts, experiments
-reaching decision boundaries, saturated suites, metrics proposed for
-deprecation. Each finding is a durable row with severity, evidence query and
-exemplar sessions. Failure clustering (Clio/Docent-style facet extraction →
-embedding clustering → cluster description) runs on sampled failing sessions
-under the evals budget, with minimum cluster size, storing only facets and
-pointers; clusters can be promoted to suite tasks.
+**Budget ledger (shared by L1 judges, L5 runs and L6 clustering).**
+`eval_budgets` define scopes (owner, root-session lineage, run) and rolling
+windows (day, week) in tokens and API-equivalent USD.
+
+- Every job reserves a pre-flight estimate under a durable `operation_id`
+  (`req-g10003` pattern) before starting; reservations survive Controller
+  restart and are released only after the job's workers are confirmed
+  exited.
+- Spend is metered per request where the Provider reports it and per turn
+  otherwise; for turn-metered Providers the reservation includes a declared
+  per-turn upper bound, and the turn watchdog stops a trial before the next
+  turn when the remaining reservation cannot cover it.
+- Auto-approve thresholds apply cumulatively across the root-session
+  lineage and the owner's rolling window; above them a proposal needs owner
+  approval in the governance plane.
+- Eval jobs run only on accounts in an owner-declared eval pool, with
+  per-account concurrency limits and a headroom fence that defers eval work
+  when interactive quota is at risk; accounts whose plan-window quota would
+  otherwise expire are preferred.
+
+**L6 — Findings and trace mining.** A deterministic Controller background
+job (not an LLM Automation) computes the daily digest: guardrail breaches,
+changepoints aligned to release markers, drifts beyond control limits, SRM
+alerts, experiments at decision boundaries, saturated suites, lane health,
+metrics proposed for deprecation. Findings are durable rows with severity,
+evidence query and exemplar sessions. Optional LLM work (digest narrative,
+failure clustering: facet extraction → embedding clustering → cluster
+description) runs under the budget and content-scorer boundary, with a
+minimum cluster size, storing only facets and pointers; Automations gain an
+`evals` read scope for these optional runs. Promoting a cluster to a suite
+task requires redaction and owner approval.
 
 **L7 — Surfaces.**
 
-*Agent (primary).* `/matrix:evals` built-in skill (immutable config, size
-under the catalog limit) routes: overview → drill-down → classify (defect
-fix / experiment proposal / routing refresh via `model-intel` / suite run) →
-verify → report. `cache-heartbeat-audit` is absorbed; `model-intel` and
-`matrix-experiments` remain specialist sub-flows. Read actions follow the
-Analytical MCP Query Contract (`window`, `from_ms`/`to_ms`,
-`resolved_query`, CSV filters, inline budgets, cursors):
-`evals.overview`, `evals.metric` (series + strata), `evals.compare`
-(windows, releases, arms, configs), `evals.drilldown` (ranked contributors
-with shrinkage), `evals.exemplars` (sessions/turns with evidence pointers),
-`evals.findings`, `evals.registry` (metrics, scorers, families, parameters),
-`evals.suites`, `evals.runs`, `evals.reports`, `evals.budget`. Write
-actions: `evals.run.start|cancel`, `evals.label`, `evals.report.publish`,
-`evals.finding.ack`. Experiment actions stay under `experiments.*`.
+*Agent (primary).* Built-in `/matrix:evals` skill (immutable config,
+bounded size) routes: overview → drill-down → classify (defect fix /
+experiment proposal / routing refresh via `model-intel` / suite run) →
+verify → report. The `cache-heartbeat-audit` repo skill is absorbed;
+`model-intel` (repo skill) and the Columbus-installed `matrix-experiments`
+operator skill remain specialist sub-flows. Reads follow the Analytical MCP
+Query Contract with a per-tier maximum window (raw facts 90 d, hourly
+rollups 1 y, daily rollups unbounded) routed to the right rollup tier:
+`evals.overview`, `evals.metric`, `evals.compare`, `evals.drilldown`,
+`evals.exemplars`, `evals.findings`, `evals.registry`, `evals.suites`,
+`evals.runs`, `evals.reports`, `evals.budget`, `evals.health`. Writes:
+`evals.run.start|cancel`, `evals.annotate` (agent annotations, never gold),
+`evals.report.publish`, `evals.finding.ack`. Self-promotion rules apply:
+`evals.run.start` obeys `fresh_session_widens` and lineage budgets; a
+report published by a session in the lineage of an experiment's proposer
+cannot be the readout that authorizes that experiment's live transition
+without owner approval (which is required anyway).
 
 *GUI (secondary, read-only, data-scientist grade).* A top-level **Evals**
-workspace with Experiments folded in as a section (Observability remains the
-front-end/runtime surface):
+workspace, sections landing with their backing phase:
 
-1. **Scorecard** — OEC and drivers per domain; each cell shows estimate, CI,
-   n, Δ vs previous window, coverage and data freshness; sparkline with
+1. **Scorecard** (E1 drivers, E2 OEC) — per domain: estimate, CI, n,
+   Δ vs previous window, coverage, freshness, maturity; sparkline with
    release markers.
-2. **Metric explorer** — registry-driven; time series with CI bands and
-   release annotations; small multiples by stratum; distribution views
-   (histogram/ECDF, not only means); Pareto/contribution with EB shrinkage;
-   SPC control limits; switch between raw and CUPED-adjusted.
-3. **Experiments** — per experiment: pre-registration, power/MDE and
-   expected end date, SRM panel (overall and by stratum), forest plot of
-   relative lift with CIs across metrics (FDR-adjusted marks), cumulative
-   effect with confidence-sequence bands, per-stratum heterogeneity,
-   guardrail non-inferiority panel, decision and proposals history.
-4. **Offline evals** — suite × configuration matrix of pass^k with CIs,
-   cost-per-success frontier (Pareto chart), per-task discrimination,
-   trial drill-down to sessions.
-5. **Findings** — digest timeline with severity, linked evidence and
-   exemplars.
-6. **Reports** — immutable report library (below).
-7. **Budget** — ledger by scope and window, reservations, spend by run.
-8. **Data health** — projector lag, coverage per family, schema versions,
-   judge κ, A/A false-positive rate.
+2. **Metric explorer** (E1) — registry-driven time series with CI bands and
+   release annotations; small multiples by stratum; histogram/ECDF;
+   EB-shrunk Pareto/contribution; SPC control limits; raw vs CUPED toggle.
+3. **Experiments analysis** (E3, sequential/power views in E4) —
+   pre-registration, power/MDE and expected end, SRM overall and per
+   stratum, covariate balance and attrition, forest plot of relative lift
+   with FWER/FDR marks, cumulative effect with confidence-sequence bands,
+   heterogeneity, non-inferiority guardrails, switchback carryover,
+   decision history. Approve/Reject/Pause/Safety Fence stay in the
+   governance plane, deep-linked.
+4. **Offline evals** (E5) — suite × configuration pass^k matrix with CIs,
+   cost-per-success Pareto frontier, per-task discrimination, trial
+   drill-down.
+5. **Findings** (E3) — digest timeline with evidence and exemplars.
+6. **Reports** (E3) — immutable report library.
+7. **Budget** (E2) — ledger by scope and window, reservations, spend by job.
+8. **Data health** (E0/E1) — lane coverage and drops, projector lag,
+   schema versions, judge κ/α with CIs, A/A false-positive rate.
 
-Every chart exposes its `resolved_query` (copyable), sample sizes, and a
-stable deep link; tables export CSV; every page has "Copy `/matrix:evals`
-prompt" for agent handoff. There are no write controls: labels, runs and
-report publication go through MCP/CLI.
+Every chart exposes its resolved query, sample sizes and a stable deep
+link; tables export CSV; pages offer "Copy `/matrix:evals` prompt". The
+workspace has no mutating controls; owner labeling and approvals live in
+the governance plane.
 
-*Reports.* An **eval report** is an immutable, versioned document with a
-type (`experiment_readout`, `periodic_digest`, `investigation`,
-`suite_comparison`, `release_impact`), produced by an agent or the
-scheduler. A report is Markdown narrative plus typed blocks (metric table,
-forest plot, time series, distribution, SRM, pass^k matrix, exemplar list)
-each bound to a **frozen query snapshot**: the resolved query, registry and
-engine versions, and the result payload stored with a content hash. Numbers
-in blocks are rendered from snapshots only; narrative may reference block
-values by id, and the publisher rejects numeric claims in narrative that do
-not match a bound value (agents cannot hand-type statistics). Reports are
-superseded, never edited; the GUI shows a "re-run now" diff against current
-data without mutating the report. Experiment decisions (`go`, `no_go`, …)
-must cite an `experiment_readout`.
+*Reports.* An eval report is an immutable, versioned document of a type
+(`experiment_readout`, `periodic_digest`, `investigation`,
+`suite_comparison`, `release_impact`). It is Markdown narrative plus typed
+blocks (metric table, forest plot, time series, distribution, SRM, pass^k
+matrix, exemplars), each bound to a **query snapshot**: resolved query,
+registry, engine and schema versions, `as_of_ms`, lane watermarks and
+coverage, result payload and content hash. Narrative references values only
+through bindings (`{{snap:<block>.<path>}}`, rendered with declared
+formatting); the publish lint rejects statistical tokens in free text
+(percentages, p-values, CIs, effect sizes, "n=") that are not bindings,
+while dates, versions, hashes and identifiers are allowed by grammar.
+Reports are superseded, never edited; "re-run now" shows a diff against
+current data, citing both watermarks. An `experiment_readout` embeds the
+experiment's `experiment_decision_snapshots` row (single source of
+decision truth) and is required for any `go`/`no_go` transition once E3
+ships.
 
 ### Initial metric catalog (registry v1; extensible)
 
-Unit is `session_agent` unless stated. Roles: **O** OEC, **D** driver,
-**G** guardrail, **Δ** diagnostic.
+Unit is the session incarnation unless stated; outcome metrics are
+evaluated per `task_episode` and clustered by session. Roles: **O** OEC,
+**D** driver, **G** guardrail, **Δ** diagnostic. Metrics marked *(inc)*
+start `incubating` until their instrumentation is validated.
 
 | Domain | Metric | Definition | Role |
 | --- | --- | --- | --- |
-| Outcome | `task_success_rate` | Sessions whose tasks end with deterministic success signals and no negative implicit feedback | O |
-| Outcome | `cost_per_success_usd` | API-equivalent USD / successful tasks (ratio of sums) | O |
-| Outcome | `false_completion_rate` | Completion claimed while closure checks fail or user correction follows | G |
+| Outcome | `episode_success_rate` | Applicable episodes with final deterministic success and no negative implicit feedback / applicable episodes (task-class aware, matured) | O |
+| Outcome | `cost_per_success_usd` | API-equivalent USD / successful applicable episodes (ratio of sums) | O |
+| Outcome | `false_completion_rate` | Completion claimed while closure checks fail or a calibrated correction follows | G |
 | Outcome | `delivery_closure_rate` | All applicable closure checks satisfied | D |
-| Outcome | `correction_rate`, `interrupt_rate`, `redo_rate` | Implicit feedback per user turn | D |
-| Outcome | `time_to_success` | Wall time to first success signal (KM) | D |
-| Outcome | `judge_quality_score` | Calibrated rubric mean on sampled sessions | D |
-| Cost | `tokens_per_success`, `usd_per_session` p50/p95 | — | D/G |
-| Accounts | `quota_utilization`, `quota_expired_share` | Used / available; expired-unused / available per plan window (unit: account × window) | D |
-| Accounts | `throttle_rate`, `routing_spend_share` | — | Δ |
+| Outcome | `interrupt_rate`, `repeat_request_rate`, `correction_rate` *(inc)* | Implicit feedback per user turn | D |
+| Outcome | `time_to_success` | Cumulative incidence of success with abandonment/failure as competing risks; RMST | D |
+| Outcome | `judge_quality_score` | Calibrated, blinded rubric mean on sampled episodes | D |
+| Cost | `tokens_per_success`, `usd_per_episode` p50/p95 | — | D/G |
+| Accounts | `quota_utilization`, `quota_expired_share` | Used / available; expired-unused / available (unit: account × window) | D |
+| Accounts | `throttle_rate`, `routing_spend_share`, `eval_spend_share` | — | Δ/G |
 | Cache | `cache_hit_ratio` | read / (read + write + uncached) | D |
 | Cache | `excess_uncached_tokens` | Uncached beyond Provider × idle-gap warm baseline | D |
-| Cache | `wasted_cache_write_share` | Writes not read within TTL | D |
-| Cache | `cold_resume_cost`, `keep_warm_roi` | Cost of cold resumes; saved minus spent for keep-warm | D |
+| Cache | `wasted_cache_write_share` | Known-TTL writes not read within TTL / known-TTL writes (unknown TTL excluded per `req-y10004`) | D |
+| Cache | `cold_resume_cost`, `keep_warm_roi` | Cold-resume cost; saved minus spent for keep-warm | D |
 | Cache | `first_request_attribution_coverage` | Non-ambiguous wake attribution share | Δ |
-| Tools | `tool_error_rate` by error class (invalid_args, permission, infra, timeout, too_large) | Per call, clustered | D |
-| Tools | `error_retry_loop_rate` | ≥2 consecutive failing calls of the same tool | D |
+| Tools | `tool_error_rate` by class (invalid_args, permission, infra, timeout, too_large) | Per call, clustered | D |
+| Tools | `error_retry_loop_rate` | ≥3 consecutive failing calls of the same tool (aligned with `no_mcp_error_loop_rate`) | D |
 | Tools | `native_vs_matrix_share`, `tool_latency_p95`, `tool_response_bytes_p95` | — | Δ/G |
-| MCP | `mcp_error_rate`, `repeat_help_rate`, `pagination_rate`, `result_too_large_rate`, `mcp_latency_p95` | Existing experiment metrics generalized | D/G |
-| Footprint | `resident_prefix_tokens` by component | From `prompt_footprint` | D |
-| Footprint | `loaded_never_used_tool_share` | Resident tools never called in session | D |
-| Memory | `recall_used_rate` | Recalled/injected memories referenced in later actions | D |
-| Memory | `injection_tokens_per_used_memory` | Injection cost efficiency | D |
-| Memory | `memory_correction_rate`, `empty_recall_rate` | — | Δ |
-| Skills | `skill_load_rate`, `skill_adherence_rate` | Loaded and the skill's declared flow followed (e.g. no raw-log fallback after `/matrix:perf`) | D |
-| Skills | `skill_bytes`, post-load error/success delta | — | Δ |
-| Delegation | `delegation_pass_k`, `delegation_adoption_rate` | Offline pass^k; adopted by parent | O/D |
+| MCP | `mcp_error_rate`, `repeat_help_rate`, `pagination_rate`, `result_too_large_rate`, `mcp_latency_p95` | Existing experiment metrics, same definitions | D/G |
+| Footprint | `resident_prefix_tokens` by component | `prompt_footprint` (Matrix-owned components in E0) | D |
+| Footprint | `loaded_never_used_tool_share` | Resident Matrix tools never called in session | D |
+| Memory | `recall_used_rate` *(inc)* | Recalled/injected memory ids later passed to `memory_get`, cited in a `memory_put` source, or matched by the content scorer on samples | D |
+| Memory | `injection_tokens_per_used_memory` *(inc)*, `memory_correction_rate`, `empty_recall_rate` | — | D/Δ |
+| Skills | `skill_load_rate`, `skill_bytes` | — | Δ |
+| Skills | `skill_adherence_rate` *(inc)* | Per-skill declared deterministic adherence predicate over subsequent facts (e.g. `/matrix:perf` followed by `diagnostics.observability_overview`, no raw-log fallback) | D |
+| Delegation | `delegation_pass_k` (offline), `delegation_adoption_rate` | — | O/D |
 | Delegation | `tokens_per_delegation`, `wall_time_per_delegation`, `refusal_rate`, `structured_output_invalid_rate`, `escalation_rate` | — | D/G |
 | Delegation | `executor_cold_resume_rate` | Delegate-mode executor wakes that were cold | Δ |
-| Review | `finding_acceptance_rate` | Findings later fixed / findings with known disposition (precision proxy) | D |
+| Review | `finding_acceptance_rate` | Fixed / all findings on reviews whose branch merged (unknown counts in the denominator; sensitivity bounds reported) | D |
+| Review | `seeded_defect_recall` (offline) | Seeded-defect suites: detected / seeded | D |
 | Review | `findings_per_review`, `approve_rate`, `tokens_per_accepted_finding` | — | Δ/D |
-| Runtime | `infra_failure_rate` (reap, disconnect, backpressure, prompt loss, crash) | Per session and per turn | G |
+| Runtime | `infra_failure_rate` (reap, disconnect, backpressure, prompt loss, crash, quota) | Per session and per turn | G |
 | Runtime | `tool_overhead_ms` by Provider × execution mode | — | Δ |
 | Post-edit | `post_edit_signal_rate` | Injected / pushed | D |
 | UX | `time_to_first_response`, `attention_wait_time` | — | G |
-| Evals health | `projector_lag`, `fact_coverage`, `judge_kappa`, `aa_false_positive_rate`, `budget_burn` | — | G |
+| Evals health | `lane_drop_rate`, `projector_lag`, `label_coverage`, `judge_agreement`, `aa_false_positive_rate`, `budget_burn` | — | G |
 
 ### Invariants
 
-1. Evals add no tokens, resident tools or latency to agent turns; all
-   collection and analysis are off the hot path and failure-isolated.
+1. Evals add no prompt tokens, no resident MCP tools and no synchronous
+   work to agent turns; the only agent-visible addition is one bounded
+   built-in skill descriptor. Fact capture never blocks an emitter.
 2. Facts are append-only, typed, schema-versioned and content-free; every
-   fact carries `session_id` + `agent_no` and the release/config digests in
-   force.
+   fact carries the session incarnation, `agent_no`, `session_origin` and
+   the release/config digests in force. Facts survive session purge until
+   their retention tier expires.
 3. Every reported number is reproducible from a resolved query against
-   versioned registry and engine code; report numbers come only from frozen
-   snapshots.
+   versioned registry, engine and schema; report numbers come only from
+   snapshot bindings.
 4. Causal claims come only from randomized designs with passing SRM and
-   design checks; observational analyses are labeled and can only open
-   findings or propose experiments.
-5. Infrastructure failures are separated from policy outcomes.
-6. Agent-initiated spend is bounded by the budget ledger; hard caps are
-   enforced by the Controller, not by the agent.
-7. The GUI is read-only; all mutations go through governed MCP/CLI actions.
-8. Adding a fact family, metric, scorer, parameter or report block is a
-   declaration plus projector/implementation; retiring one never deletes
-   historical facts.
-9. Statistical routines are covered by oracle vectors shared with an
-   external reference implementation.
+   design checks, analyzed with design-matched inference; observational
+   analyses are labeled and only open findings or draft proposals.
+5. Primary outcome estimates are intention-to-treat; infrastructure
+   failures are reported separately and gate validity.
+6. Eval-trial, system and automation sessions never enter production
+   rollups or live experiment analyses unless a metric declares them.
+7. Agent-initiated spend is bounded by Controller-enforced, restart-safe
+   reservations; trials cannot spawn unbilled work.
+8. Only authenticated human endpoints write gold labels or approve runs,
+   experiments and decisions.
+9. The Evals workspace is read-only; governance controls live in the
+   governance plane.
+10. Adding a fact family, metric, scorer, parameter or report block is a
+    declaration plus implementation; retiring one never deletes facts.
+11. Every estimator is covered by oracle vectors against a declared
+    reference implementation and tolerance.
 
 ### Phases
 
-Each phase is its own change specification with design review, written
-against the code slice it touches.
+Each phase is its own change specification with design review against the
+code slice it touches.
 
-| Phase | Scope | Exit criterion |
-| --- | --- | --- |
-| **E0 Fact ledger** | Envelope, families `turn`, `llm_request`, `mcp_call` (all sessions), `tool_call`, `skill_load`, `delegation`, `cache_event`, `execution_event`, `post_edit`, `release_marker`, `prompt_footprint`; projectors with watermarks and backfill; rollups; retention; price table and `cost`; `account_window` | 30-day backfill on Hawk; projector lag < 5 min; no turn-latency regression (A/A on `time_to_first_response`) |
-| **E1 Registry + engine** | Metric registry, analysis library (delta method, CUPED, CS, FDR, EB, SRM, power/MDE, ITS/changepoint), `gbstats` oracle gate, `evals.*` read actions | Oracle gate green; `evals.overview` serves registry v1 within query budgets |
-| **E2 Labels** | `eval_scores`, deterministic outcome scorers, implicit-feedback classifier, `review_finding` dispositions, judge with κ tracking, `evals.label` | Outcome coverage ≥ 80% of owner sessions; judge κ measured on ≥ 100 owner labels |
-| **E3 GUI + reports + skill** | Evals workspace (8 sections), report model and publisher, `/matrix:evals`, digest job and findings | Weekly digest report published automatically; readout required for experiment decisions |
-| **E4 Experiments upgrade** | Parameter registry, wired layers, new units (workspace, account, call-paired, timeslot), holdouts, interference rules, sequential AV, continuous A/A | Switchback experiment on a cache policy and a paired review-routing experiment reach a readout |
-| **E5 Offline evals** | Suites, runner, trial isolation, pass^k, budget ledger with approvals, spare-quota scheduling, cluster-to-task promotion | A regression suite of ≥ 30 harvested tasks runs nightly within budget |
-| **E6 Trace mining** | Failure clustering under budget, privacy thresholds, cluster → suite promotion | Clusters reviewed against owner labels; precision reported |
+| Phase | Scope | Release boundary | Exit criterion |
+| --- | --- | --- | --- |
+| **E0 Fact ledger** | Envelope; lanes 1–3; async MCP batcher; families in the table above; `evals.sqlite`; rollups; retention; price table and `cost`; `account_window` history; `lane_health`; `skills.load` inner op | Controller + full Machine release with protocol > 74 | Durable-source families backfilled as far as sources retain; live lanes running ≥ 7 days with drop rate < 0.1% and projector lag < 5 min; A/A on `time_to_first_response` shows no regression |
+| **E1 Engine + registry (drivers)** | `components/evals-stats`, oracle gate, registry with non-outcome metrics, `evals.*` reads with tier routing, GUI Scorecard (drivers), Metric explorer, Data health | Controller + Web | Oracle gate green; `evals.overview` within query budgets; analytical query max window parameterized |
+| **E2 Labels + budget** | `task_episode`, `eval_scores`, deterministic scorers, implicit feedback, owner labels and governance-plane labeling, budget ledger and eval account pool, judge with blinding and agreement, OEC metrics, GUI Budget | Controller + Web | Outcome coverage ≥ 80% of applicable episodes; judge agreement measured on ≥ 100 owner labels; budget hard-stop and restart tests green |
+| **E3 Reports + findings + skill** | Report model, snapshots, binding lint, deterministic digest job, findings, `/matrix:evals` (amends `req-g10009` five-skill catalog), Experiments analysis section, Reports, Findings | Controller + Web | Weekly digest report published automatically; readouts required for live experiment decisions |
+| **E4 Experiments upgrade** | Parameter registry, wired and new layers, forward-compatible layers + SQLite rebuild, `experiment_unit_assignments`, holdouts as exclusion domains, interference rules, multi-arm inference, sequential CS, design-matched inference, standing A/A | Controller + Web; Machine protocol bump for layers that need Machine dispatch | A switchback cache-policy experiment and a paired review-routing experiment each reach a readout |
+| **E5 Offline evals** | Suites, runner, `eval_trial` pinning, trial fencing and watchdogs, pass^k, GUI Offline evals | Controller + Web | A ≥ 30-task regression suite runs nightly within budget |
+| **E6 Trace mining** | Failure clustering under budget and content boundary, cluster → suite promotion with approval | Controller | Cluster precision reported against owner labels |
 
-Order: E0 → E1 → (E2 ∥ E3) → E4 → E5 → E6. E0 depends on `chg-y04py9` S1
-only for `agent_no` (fallback `agent_no = 1` until S1 ships).
+Order: E0 → E1 → E2 → E3 → E4 → E5 → E6 (E4 may start after E1 once its
+inference needs are met; E5 requires E2's budget ledger and E4's
+`eval_trial` source).
 
-### Open questions (for design review and owner)
+### Open questions (for owner)
 
-1. Judge sampling rate and daily judge budget defaults (proposal: 5% of
-   owner sessions, stratified by Provider and task class, capped daily).
-2. Auto-approve threshold for agent-initiated suite runs and the account pool
-   they may use.
-3. Whether raw `tool_call` facts should also cover subagent and swarm
-   transcripts in E0 or E2.
-4. Price table ownership (manual versioned file in `models/` vs fetched).
+1. Judge sampling rate and daily judge budget (proposal: 5% of applicable
+   episodes, stratified by Provider and task class).
+2. Auto-approve thresholds and which accounts form the eval pool.
+3. Approved provider boundary for content-reading scorers (local/owned
+   accounts only, or also third-party APIs).
+4. Whether `tool_call` facts cover subagent and swarm transcripts in E0 or
+   later.
 
 ## Migration / Compatibility
 
-- Additive schema in both backends; new tables `eval_facts` (partitioned by
-  family and day in PG; indexed by `(family, observed_at_ms)` in SQLite),
-  `eval_projector_state`, `eval_rollups_hourly|daily`, `eval_scores`,
-  `eval_findings`, `eval_reports`, `eval_report_snapshots`,
-  `eval_suites` (index only; content in Git), `eval_runs`, `eval_trials`,
-  `eval_budgets`, `eval_budget_ledger`, `experiment_parameters`.
-- `experiment_mcp_call_facts` keeps being written until `mcp_call` facts
-  are authoritative; experiment metrics then read `eval_facts`, and the old
-  table is dropped one release later after a parity check.
-- `cache-heartbeat-audit` skill retires when `/matrix:evals` ships;
-  `model-intel` consumes `delegation`/`review_finding` facts instead of
-  `field.ts` ledger scans when E2 ships.
-- Experiment wire stays at Machine protocol ≥ 62; new layers that need
-  Machine dispatch gate on a new capability and fail closed on older
-  Machines (existing pattern).
-- Rollback: every phase is rollback-safe to the previous release; projectors
-  resume from watermarks; readers tolerate unknown families and newer
-  schema versions by skipping them.
+- New tables: PostgreSQL `eval_facts` (unpartitioned), `eval_projector_state`,
+  `eval_rollups_hourly|daily` in the operational database, registered in
+  `store::copy`; on SQLite these live in `evals.sqlite`. Both backends:
+  `eval_scores`, `eval_findings`, `eval_reports`, `eval_report_snapshots`,
+  `eval_runs`, `eval_trials`, `eval_budgets`, `eval_budget_reservations`,
+  `eval_budget_ledger`, `experiment_parameters`,
+  `experiment_unit_assignments`, `usage_account_window_snapshots`. Suite
+  content lives in Git.
+- `experiment_mcp_call_facts` cutover over three releases: N switches
+  experiment reads to `mcp_call` facts with a parity check while still
+  writing; N+1 removes all writes and pruning; N+2 drops the table. Every
+  step is rollback-safe to its predecessor (`req-6d2w4b`).
+- Existing experiment metrics keep their definitions (e.g. error-loop
+  threshold 3); any definition change is a new metric version.
+- Machine protocol: E0 introduces the telemetry frame at a new protocol
+  version above 74 with a full Machine release; Controllers keep accepting
+  older Machines, which report reduced lane coverage. E4 layers needing
+  Machine dispatch add their own protocol version and fail closed on older
+  Machines.
+- `cache-heartbeat-audit` retires when `/matrix:evals` ships; `model-intel`
+  consumes `delegation`/`review_finding` facts instead of `field.ts`
+  ledger scans after E2.
+- Rollback: projectors resume from watermarks; readers skip unknown
+  families and newer schema versions; the governance plane keeps working if
+  Evals reads are disabled.
 
 ## Delta
 
 ### ADDED req-ev0fct: Evals facts are typed, content-free and cover every session
 
-Matrix records evaluation facts for every owner session agent, not only
+Matrix records evaluation facts for every session incarnation, not only
 experiment-assigned sessions, as append-only rows of declared fact families
-with a common envelope (session, agent number, turn, Provider, model,
-account, Machine, execution mode, experiment exposures, release and
-configuration digests) and closed-vocabulary dimensions. Facts contain no
-prompt, document, code or tool-argument content. Projection runs off the
-agent hot path, is idempotent and resumable from per-family watermarks, and
-a projection failure records a registered signal without affecting turns.
+with a common envelope (session id and creation time, agent number, session
+origin, optional trial and episode ids, turn, Provider, model, account,
+Machine, execution mode, release and configuration digests) and
+closed-vocabulary dimensions. Facts contain no prompt, document, code or
+tool-argument content, are not removed by session purge, and expire by
+retention tier. Facts are produced by durable-source projectors resumable
+from per-family watermarks, by a non-blocking Controller capture channel,
+and by protocol-gated Machine telemetry frames; each lane reports emitted,
+dropped and lag counts.
 
 - Verified-by: manual:planned for E0 — test:components/store/src/store/eval_facts/tests.rs::every_family_rejects_unknown_dimension_values
 - Verified-by: manual:planned for E0 — test:components/server-runtime/src/server/evals/projectors.rs::projector_resumes_from_watermark_without_duplicates
-- Verified-by: manual:planned for E0 — test:components/server-runtime/src/server/evals/projectors.rs::mcp_call_facts_persist_without_experiment_assignment
+- Verified-by: manual:planned for E0 — test:components/server-runtime/src/server/evals/capture.rs::mcp_call_facts_persist_for_unassigned_sessions_without_blocking
 
-### ADDED req-ev1zer: Evals never add tokens, tools or latency to agent turns
+### ADDED req-ev1zer: Evals add no tokens, resident tools or synchronous work to agent turns
 
 Evals collection, projection, scoring, analysis and reporting add no prompt
-tokens, resident MCP tools or schema bytes, and no synchronous work to an
-agent turn. Evals capabilities are reached through existing Matrix MCP
-read/execute actions and an on-demand built-in skill.
+tokens, no resident MCP tools and no synchronous work to agent turns; fact
+capture drops and counts rather than blocking when its channel is full. The
+only agent-visible addition is one bounded built-in `/matrix:evals` skill
+descriptor.
 
-- Verified-by: manual:planned for E0 — test:components/server-runtime/src/server/evals/projectors.rs::projection_is_not_on_the_turn_path
+- Verified-by: manual:planned for E0 — test:components/server-runtime/src/server/evals/capture.rs::full_capture_channel_drops_and_counts_without_blocking
 - Verified-by: manual:planned for E3 — test:src/cowboy_skills_catalog.rs::evals_skill_is_on_demand_and_within_size_limit
 
 ### ADDED req-ev2met: Metrics are declared in a versioned registry with lifecycle
 
 Every evals metric is declared once in a versioned registry with domain,
-role (OEC, driver, guardrail, diagnostic), statistic type, numerator and
-denominator over fact families and scores, analysis unit, direction, default
-strata, minimum sample size and lifecycle (incubating, active, deprecated,
-retired). MCP reads, GUI views, experiment scorecards and reports are
-derived from the registry. Retiring a metric never deletes facts. The
-registry reports each metric's sensitivity, minimum detectable effect at
-current traffic and consumers.
+role (OEC, driver, guardrail, diagnostic), statistic, numerator and
+denominator over fact families and scores, analysis unit, applicability,
+maturity window, direction, default strata, minimum sample size, pre-period
+covariate and lifecycle (incubating, active, deprecated, retired). MCP
+reads, GUI views, experiment scorecards and reports derive from the
+registry. A definition change creates a new metric version; retiring a
+metric never deletes facts. The registry reports each metric's sensitivity,
+minimum detectable effect at current traffic, label coverage and consumers.
 
 - Verified-by: manual:planned for E1 — check:evals-registry-check
 - Verified-by: manual:planned for E1 — test:components/server-runtime/src/server/evals/registry.rs::retired_metrics_are_hidden_but_history_is_queryable
 
-### ADDED req-ev3sta: One analysis engine implements standard estimators validated by an oracle
+### ADDED req-ev3sta: One analysis engine applies design-matched estimators validated by oracles
 
 Monitoring, experiments, offline evals and reports use one analysis engine
-providing session-clustered delta-method intervals, cluster bootstrap,
-CUPED with reported variance reduction, fixed-horizon and always-valid
-sequential inference, non-inferiority tests, Benjamini-Hochberg FDR,
-empirical-Bayes shrinkage for rankings, stratified effects, SRM and power
-analysis. Its outputs match an external reference implementation on shared
-test vectors within declared tolerances.
+in a leaf crate. It clusters at the randomization unit; uses the delta
+method for session units, small-sample cluster-robust or randomization
+inference for few clusters, randomization inference with washout for
+switchbacks, and paired tests for paired calls; computes (k−1)-df SRM and
+controls family-wise error across arms and false discovery across
+secondary metrics; applies CUPED only with covariates fixed before
+assignment and reports the realized variance reduction; offers fixed-horizon
+and always-valid asymptotic sequential inference; and estimates
+time-to-event metrics with competing risks. Each estimator matches a
+declared reference implementation on shared vectors within a declared
+tolerance.
 
 - Verified-by: manual:planned for E1 — check:evals-stats-oracle
-- Verified-by: manual:planned for E1 — test:components/store/src/store/experiments/stats.rs::sequential_av_confidence_sequence_covers_at_nominal_rate
+- Verified-by: manual:planned for E4 — test:components/evals-stats/src/sequential.rs::asymptotic_confidence_sequence_covers_at_nominal_rate
+- Verified-by: manual:planned for E4 — test:components/evals-stats/src/srm.rs::srm_uses_all_arms
 
 ### ADDED req-ev4cas: Causal claims require randomized evidence; observational results only open findings
 
 A result is reported as a causal effect only when it comes from a
-randomized design whose SRM and design checks pass. Before/after,
+randomized design whose SRM, balance and design checks pass. Before/after,
 changepoint and cross-Provider comparisons are labeled observational, are
 stratified by declared confounders, and may only open findings or draft
 experiment proposals.
 
 - Verified-by: manual:planned for E1 — test:components/server-runtime/src/server/evals/compare.rs::observational_comparisons_are_labeled_and_cannot_set_a_decision
 
-### ADDED req-ev5nfr: Infrastructure failures are separated from policy outcomes
+### ADDED req-ev5nfr: Outcomes are intention-to-treat with infrastructure failures reported separately
 
-Outcome metrics classify infrastructure failures (worker reap, disconnect,
-backpressure, prompt loss, crash, quota exhaustion, Provider outage)
-separately from policy failures; infrastructure failures are excluded from
-policy-effect numerators and reported as their own guardrail.
+Primary outcome estimates count every assigned unit with the outcome it
+produced, including infrastructure failures (worker reap, disconnect,
+backpressure, prompt loss, crash, quota exhaustion, Provider outage). An
+imbalance test on infrastructure-failure rates gates result validity, and
+an infrastructure-clean conditional estimate that excludes such units from
+numerator and denominator is reported as secondary and labeled conditional.
 
-- Verified-by: manual:planned for E1 — test:components/server-runtime/src/server/evals/outcomes.rs::infra_failures_do_not_count_as_policy_failures
+- Verified-by: manual:planned for E1 — test:components/server-runtime/src/server/evals/outcomes.rs::infra_failures_count_in_itt_and_gate_validity
 
-### ADDED req-ev6scr: Outcome labels are layered, versioned and calibrated
+### ADDED req-ev6scr: Outcome labels are layered, versioned, calibrated and only humans write gold
 
-Session, turn, delegation and finding outcomes are scored by versioned
-scorers with a declared source (deterministic, implicit human feedback,
-judge, explicit owner label). Judge scorers run only on budgeted samples;
-their agreement with owner labels is tracked and a judge below its declared
-agreement floor is excluded from primary metrics. Scores store values and
-evidence pointers, not content.
+Episode, turn, delegation and finding outcomes are scored by versioned
+scorers with a declared source (deterministic, implicit, judge, agent
+annotation, owner label) and maturity. Outcomes are task-class aware:
+inapplicable episodes are not applicable rather than failures. Owner labels
+are written only through authenticated human endpoints; agent annotations
+are never gold. Judges run only on budgeted, Provider-blinded samples and
+enter primary metrics only when their agreement with owner labels has a 95%
+lower confidence bound above the declared floor on at least 100 labels.
+Scores store values and evidence pointers, not content.
 
-- Verified-by: manual:planned for E2 — test:components/server-runtime/src/server/evals/scorers.rs::judge_below_kappa_floor_is_quarantined
+- Verified-by: manual:planned for E2 — test:components/server-runtime/src/server/evals/scorers.rs::judge_below_agreement_floor_is_quarantined
+- Verified-by: manual:planned for E2 — test:components/server-agent-api/src/server/agent_api/evals_actions.rs::agent_annotations_never_become_owner_labels
 - Verified-by: manual:planned for E2 — test:components/server-runtime/src/server/evals/scorers.rs::review_finding_disposition_tracks_later_fix
 
 ### ADDED req-ev7exp: Experiments set declared parameters with interference-safe units
 
 Experiment arms set values of declared parameters owned by layers that
-dispatch them, including prompt, cache policy, MCP plugin, skills, memory,
-routing, capability exposure and Provider harness layers. An experiment
-chooses a randomization unit (session agent, workspace, account, paired
-call or switchback time slot); the registry rejects a unit that would leak
-treatment through a shared resource the layer declares. Long-running
-holdouts are supported. Governance (approved proposals, AI control policy,
+dispatch them. An experiment chooses a randomization unit (session,
+workspace, account, paired call or switchback time slot) recorded in a
+non-cascading unit assignment table; the registry rejects a unit that would
+leak treatment through a shared resource the layer declares. Long-running
+holdouts are exclusion domains that coexist with one running experiment
+per owner and layer. Unknown layers are ignored by older releases.
+Governance (approved proposals, AI control policy, transitive
 self-promotion denial) is unchanged.
 
 - Verified-by: manual:planned for E4 — test:components/store/src/store/experiments/parameters.rs::unit_leaking_a_declared_shared_resource_is_rejected
 - Verified-by: manual:planned for E4 — test:components/server-runtime/src/server/experiments_api.rs::switchback_assigns_by_timeslot_with_washout
+- Verified-by: manual:planned for E4 — test:components/store/src/store/experiments/queries.rs::holdout_units_are_ineligible_for_same_layer_experiments
 
-### ADDED req-ev8trk: Offline suites report pass^k and cost per success from isolated trials
+### ADDED req-ev8trk: Offline suites report pass^k and cost per success from isolated, fenced trials
 
-Offline suites are versioned in Git. Each trial runs in a fresh pinned
-session and isolated worktree with no access to other trials. Runs report
-pass@k and pass^k with unbiased estimators, cost per success and per-task
-discrimination; infrastructure failures are recorded separately and are not
-counted as attempts.
+Offline suites are versioned in Git. Each trial runs in a fresh
+`eval_trial` session and isolated worktree with no access to other trials,
+cannot start delegations, reviews or eval jobs unless the suite declares
+them (then charged to the run), and has turn and wall-time watchdogs. Runs
+report unbiased pass@k and pass^k only for tasks with more than k valid
+epochs, with task-level confidence intervals and paired comparisons, plus
+cost per success and per-task discrimination. Infrastructure failures are
+retried and not counted as attempts. Trial sessions are excluded from
+production rollups and live experiments.
 
-- Verified-by: manual:planned for E5 — test:components/server-runtime/src/server/evals/runner.rs::trials_are_isolated_and_infra_failures_are_not_attempts
-- Verified-by: manual:planned for E5 — test:components/server-runtime/src/server/evals/stats.rs::pass_hat_k_matches_combinatorial_estimator
+- Verified-by: manual:planned for E5 — test:components/server-runtime/src/server/evals/runner.rs::trials_are_isolated_fenced_and_excluded_from_production
+- Verified-by: manual:planned for E5 — test:components/evals-stats/src/pass_k.rs::pass_hat_k_requires_more_than_k_valid_epochs
 
-### ADDED req-ev9bdg: Agent-initiated eval spend is bounded by a Controller-enforced budget
+### ADDED req-ev9bdg: Eval spend is bounded by restart-safe, Controller-enforced budgets
 
-Every evals run and judge or clustering job reserves an estimated token and
-API-equivalent USD cost against budget scopes (owner, session, run) and
-windows before starting, meters actual spend, and is stopped by the
-Controller at the cap. Runs above the owner's auto-approve threshold
-require an approved proposal.
+Every judge, classifier, clustering job and offline run reserves an
+estimated token and API-equivalent USD cost under a durable operation id
+against budget scopes (owner, root-session lineage, run) and rolling
+windows before starting. Reservations survive Controller restart and are
+released only after the job's workers have exited. Spend is metered per
+request or per turn with a declared per-turn bound, and the Controller
+stops a job before it can exceed its reservation. Auto-approve thresholds
+apply cumulatively across lineage and window; above them owner approval is
+required. Eval jobs run only on the owner's eval account pool, with
+per-account concurrency limits and an interactive-headroom fence.
 
-- Verified-by: manual:planned for E5 — test:components/server-runtime/src/server/evals/budget.rs::run_is_hard_stopped_at_cap
-- Verified-by: manual:planned for E5 — test:components/server-runtime/src/server/evals/budget.rs::run_above_threshold_requires_approval
+- Verified-by: manual:planned for E2 — test:components/server-runtime/src/server/evals/budget.rs::job_is_stopped_before_exceeding_reservation
+- Verified-by: manual:planned for E2 — test:components/server-runtime/src/server/evals/budget.rs::reservations_survive_restart_and_release_after_worker_exit
+- Verified-by: manual:planned for E2 — test:components/server-runtime/src/server/evals/budget.rs::split_runs_cannot_bypass_cumulative_threshold
 
-### ADDED req-evarep: Eval reports are immutable and bound to frozen query snapshots
+### ADDED req-evarep: Eval reports are immutable and bound to query snapshots
 
-An eval report is an immutable, typed document whose data blocks are bound
-to stored query snapshots (resolved query, registry and engine versions,
-result payload and content hash). Rendered numbers come only from
-snapshots; publishing rejects narrative numeric claims that do not match a
-bound value. Reports are superseded, never edited. Experiment decisions
-cite an experiment readout report.
+An eval report is an immutable, typed document whose data blocks bind to
+stored query snapshots (resolved query, registry, engine and schema
+versions, as-of time, lane watermarks and coverage, result payload and
+content hash). Narrative references values only through snapshot bindings;
+publishing rejects statistical tokens in free text that are not bindings.
+Reports are superseded, never edited. An experiment readout embeds the
+experiment's decision snapshot and is required for live go or no-go
+transitions.
 
-- Verified-by: manual:planned for E3 — test:components/server-runtime/src/server/evals/reports.rs::publish_rejects_unbound_numeric_claims
+- Verified-by: manual:planned for E3 — test:components/server-runtime/src/server/evals/reports.rs::publish_rejects_unbound_statistical_tokens
 - Verified-by: manual:planned for E3 — test:components/server-runtime/src/server/evals/reports.rs::report_snapshots_are_content_addressed_and_immutable
 
-### ADDED req-evbgx1: The Evals GUI is read-only and shows statistical context everywhere
+### ADDED req-evbgx1: The Evals workspace is read-only and shows statistical context everywhere
 
-The Evals workspace (scorecard, metric explorer, experiments, offline evals,
-findings, reports, budget, data health) has no mutating controls. Every
-estimate is shown with its interval, sample size, coverage and freshness;
-every chart exposes its resolved query and a stable deep link; experiment
-views include power and MDE, SRM, forest plots with multiplicity-adjusted
-marks and sequential bands.
+The Evals workspace (scorecard, metric explorer, experiments analysis,
+offline evals, findings, reports, budget, data health) has no mutating
+controls; approvals, emergency stops and owner labeling remain in the
+governance plane with deep links. Every estimate is shown with its
+interval, sample size, coverage, freshness and maturity; every chart
+exposes its resolved query and a stable deep link; experiment views include
+power and MDE, SRM, balance, multiplicity-adjusted forest plots and
+sequential bands.
 
-- Verified-by: manual:planned for E3 — story:web/src/evals/EvalsWorkspace.stories.tsx::Scorecard
-- Verified-by: manual:planned for E3 — story:web/src/evals/ExperimentReadout.stories.tsx::Readout
+- Verified-by: manual:planned for E1 — story:storybook/src/stories/Cowboy/EvalsWorkspace.stories.tsx::Scorecard
+- Verified-by: manual:planned for E3 — story:storybook/src/stories/Cowboy/EvalsExperimentReadout.stories.tsx::Readout
 
 ### ADDED req-evcmcp: Agents read evals through the analytical query contract
 
 `evals.*` read actions follow the Analytical MCP Query Contract (relative
 windows or absolute ranges, resolved query echo, multi-value filters,
-inline budgets, cursors, busy refusal). Write actions (`evals.run.*`,
-`evals.label`, `evals.report.publish`, `evals.finding.ack`) are governed
-and audited.
+inline budgets, cursors, busy refusal) with a per-tier maximum window
+routed to the matching rollup tier. Write actions (`evals.run.*`,
+`evals.annotate`, `evals.report.publish`, `evals.finding.ack`) are
+governed, budgeted where they spend, and audited.
 
-- Verified-by: manual:planned for E1 — test:components/server-agent-api/src/server/agent_api/evals_reads.rs::reads_echo_resolved_query_and_respect_inline_budget
+- Verified-by: manual:planned for E1 — test:components/server-agent-api/src/server/agent_api/evals_reads.rs::reads_echo_resolved_query_and_route_by_tier
 
 ## Verification
 
