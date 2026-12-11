@@ -44,7 +44,7 @@ In `plugins/claude-code/runtime`:
 4. `src/acp_v2/keeper_tasks.rs` counts `stopping` as active; the
    Controller projects an active worker-task row, so the UI spins forever.
 
-Two adjacent stuck-forever paths share the same state machine:
+Adjacent stuck-forever paths share the same state machine:
 
 5. `tools.mjs` `settleUnknownCancellation` returns early for any job with
    `mirror`. When the executor no longer knows the target process
@@ -56,6 +56,13 @@ Two adjacent stuck-forever paths share the same state machine:
    `collect` window leaves `taskMirrorState` at `cancel_requested` when
    `stopMirror` runs once; it returns without native `TaskStop`. The row
    stays `stopping` until a human presses Stop.
+7. `collectOutput`'s cursor save rewrites the record from a snapshot taken
+   before a read of up to 120 s, erasing concurrently persisted
+   `terminationCause`/`targetExitConfirmed`/acknowledgement (review
+   finding; can strand any stopped mirror in `stopping`).
+8. A restarted runtime reports any persisted stopped mirror with
+   `fresh: false` forever (`verifyKeeperTask` fails on the new
+   `ownerEpoch`), so a reload keeps the pin instead of healing it.
 
 Provider audit (read-only, 2026-12-11):
 
@@ -80,63 +87,104 @@ Provider audit (read-only, 2026-12-11):
 
 ## Fix & Regression Guard
 
-All changes are inside the claude-code runtime; Matrix's Rust keeper
-projection and its fail-closed pin rules are unchanged (no time-based
-release of an unproven pin).
+All changes are inside `plugins/claude-code/runtime` (shared by
+claude-code ACP v2 and claude-deepseek ACP v1); the vendored
+`claude-agent-acp` patches and Matrix's Rust keeper projection, with its
+fail-closed pin rules, are unchanged (no time-based release of an
+unproven pin).
 
-**A. Native-ended deadline stops acknowledge themselves.**
-`/task-deadline` calls a new `tools.stopAtNativeDeadline(id)` that, in the
-same persisted save that records cancel intent, marks the mirrored job
-`nativeEnded: "deadline"`. A native-ended job needs no native `TaskStop`:
-whenever its target exit becomes confirmed (in `cancelTasks`'s immediate
-reconcile, in a later `reconcileCancellation`, or already confirmed),
-the same save that sets `targetExitConfirmed` also sets
-`nativeStopAcknowledged: true`. Until the target confirms exit the row
-stays `stopping` (the remote process may still run). For native-ended jobs
-`keeperTaskList` reports `can_cancel_terminal: false` and `stopKeeperTask`
-refuses ("This task already ended"), so no `query.stopTask` is ever sent
-for a native task native already killed. Jobs that were not mirrored or
-already ended naturally are unchanged.
+**0. Cursor saves never clobber lifecycle fields.** `collectOutput`
+(`tools.mjs`) snapshots the job before awaiting `process/read` (up to
+120 s) and then writes `{ ...snapshot }`, preserving only
+`cancelRequested`/`stopped`/`ended`/`cwdFile`. A concurrent deadline,
+reconcile, keeper-lifetime loss or acknowledgement is erased
+(`terminationCause`, `targetExitConfirmed`, `nativeStopAcknowledged`,
+`nativeEnded`, `unknownSince`). The save instead returns if the record
+is gone and merges only the cursor fields `collectOutput` owns
+(`afterSeq`, `utf8Pending`, `endHeld`, `endLines`, `exited`, `closed`,
+`exitCode`, `endRead`, and deleting `command` once closed) onto the
+current record. Its existing rule that a closed unmirrored job clears
+`cancelRequested` is kept.
+
+**A. Native-ended deadline stops acknowledge themselves.** `/task-deadline`
+calls a new `tools.stopAtNativeDeadline(id)`. For a mirrored job, in one
+save it records `nativeEnded: "deadline"` and then:
+
+- not stopped, keeper lifetime already lost → `finishKeeperLifetime`
+  (settles `interrupted`);
+- not stopped, already `closed`/`ended` with no `terminationCause` →
+  `terminationCause: "natural_exit"` (reports `done` without querying a
+  process the executor may forget);
+- otherwise → the normal `cancelTasks` intent (`stopped`,
+  `owner_cancelled`).
+
+A native-ended job needs no native stop: every save that sets
+`targetExitConfirmed` on it — `reconcileCancellation`,
+`settleUnknownCancellation` (B) and `finishKeeperLifetime` — also sets
+`nativeStopAcknowledged: true`, and an already-confirmed job is
+acknowledged immediately. Until the target exit is confirmed the row stays
+`stopping`. Native-ended jobs report `can_cancel_terminal: false`, and
+`stopKeeperTask` refuses them, so no native stop is ever sent for a task
+native already ended.
 
 **B. Unknown mirrored targets settle with the same proof as unmirrored ones.**
 `settleUnknownCancellation` no longer returns early for mirrored jobs.
 After `UNKNOWN_PROCESS_SETTLED_MS` (15 min) of continuous unknown process
-identity, a mirrored job is not deleted; it keeps its mirror and records
-`cancelRequested: false, targetExitConfirmed: true` (and, if
-`nativeEnded`, `nativeStopAcknowledged: true` per A). The same
-"executor forgot it beyond its retention" proof already settles
-unmirrored jobs.
+identity a mirrored job is not deleted; it keeps its mirror and records
+`cancelRequested: false, targetExitConfirmed: true` (plus acknowledgement
+per A when native-ended).
 
-**C. A confirmed owner cancellation completes its native stop.**
-When a mirrored `owner_cancelled` job reaches `confirmed_cancelled`
-without acknowledgement and is not native-ended, the runtime completes
-the native half itself instead of waiting for a human Stop: the keeper
-observer in the v2 session (patch 0002 `observeKeeperTasks` publisher)
-single-flights `stopKeeperTask` for each such row it reports with
-`can_cancel_terminal: true`, at most once per (task, generation) per
-connection, with exponential backoff (2 s → 60 s cap) on failure. A
-failure leaves the row `stopping` (still honest), never `stopped`.
+**C. A confirmed owner cancellation completes its native stop, in
+`launch.mjs`.** When tools confirms target exit for a mirrored
+`owner_cancelled` job that is neither native-ended nor acknowledged,
+`launch.mjs` sends Claude an internal
+`control_request { subtype: "stop_task", task_id: nativeTaskId }` on the
+child's stdin (the existing `cowboy-internal-*` mechanism) and, on
+`success`, calls `acknowledgeTaskMirrorStop`. One single-flight per
+`nativeTaskId` is shared by this auto-stop, the model's `TaskStop`
+(`stopMirror` is replaced by it), and an external keeper `stop_task`;
+whichever runs first owns the stop and the others await its outcome. A
+failure keeps the row `stopping` and retries from a `launch.mjs` timer
+with backoff (2 s doubling to a 60 s cap) while the job remains
+`confirmed_cancelled`. This works for ACP v1 and v2 alike.
 
-**Existing stuck rows.** A runtime restart (session reload, hibernate or
-worker replacement) gives a new incarnation; `verifyKeeperTask` fails and
-the Controller projects the row `interrupted`, releasing the pin. No
-persisted-state migration is added; already-stuck sessions are healed by
-reload after deploy.
+**D. A restarted runtime settles rows its predecessor left.**
+`keeperTaskList` reports an acknowledged job `stopped` without calling
+`verifyKeeperTask` (like `done`/`interrupted`). On load, a persisted
+`stopped && !nativeStopAcknowledged` mirror from a previous
+`ownerEpoch` belongs to a Claude process that no longer exists, so its
+native task is gone. It is settled to `interrupted`
+(`terminationCause: "lifetime_lost"`) once its target exit is
+confirmed by the normal reconcile, and stays `stopping` until then, so a
+reload does not leave a permanently stale `fresh: false` report.
 
-**Regression tests** (`plugins/claude-code/runtime/tools.test.mjs`,
-`context-mod` tests, `src/acp_v2/tests.rs` as needed):
+**Existing stuck rows.** After deploy, D lets a reload settle rows like
+`sess-4ba5q9zk`'s. Before deploy, a reload does **not** heal them (the
+runtime resumes the same `state.json` with a new incarnation, and the
+stale report keeps the pin); only hibernate or worker exit lets the
+Controller project `interrupted`.
 
-- deadline-killed mirrored job → target confirms → `stopped`, pin 0, no
-  native `stopTask` call;
-- deadline-killed job whose target confirms only on a later reconcile →
-  `stopping` then `stopped`;
-- deadline-killed job whose target never confirms → stays `stopping`;
-- mirrored cancel with unknown process for < 15 min → `stopping`;
-  ≥ 15 min → `targetExitConfirmed`, mirror retained;
-- model `TaskStop` with late target confirmation → observer completes
-  native stop once → `stopped`; a failing native stop backs off and stays
+**Regression tests** (`plugins/claude-code/runtime/*.test.mjs`):
+
+- deadline during an in-flight `collectOutput` keeps `nativeEnded` and
+  confirmation; reconcile during a `TaskStop` collect keeps
+  `targetExitConfirmed`;
+- deadline-killed mirrored job → target confirms (now or on a later
+  reconcile) → `stopped`, no native `stop_task`; never confirms → stays
   `stopping`;
-- naturally exited and non-mirrored jobs keep their current statuses.
+- deadline with keeper lifetime lost, before and after the deadline →
+  settles without a native stop;
+- deadline on an already-closed job without `terminationCause` → `done`;
+- mirrored cancel with unknown process < 15 min → `stopping`; ≥ 15 min →
+  confirmed, mirror retained;
+- model `TaskStop` with late confirmation → exactly one internal
+  `stop_task` → `stopped`; concurrent model `TaskStop`, auto-stop and
+  keeper Stop send one native stop; failure backs off and stays
+  `stopping`;
+- runtime restart with a persisted unacknowledged stopped mirror →
+  `interrupted` once the target confirms; acknowledged rows stay `stopped`
+  with `fresh: true`;
+- naturally exited and unmirrored jobs keep their current statuses.
 
 ## Follow-up (not in this change)
 
@@ -159,4 +207,4 @@ provider already ended must never be sent another native stop.
 ## Verification
 
 - Verified-by: check:check
-- Verified-by: manual:after deploy, reload sess-4ba5q9zk and confirm background_tasks 0; observe sess-jftwhnkk's deadline-killed loop settle to stopped
+- Verified-by: manual:after deploy, reload sess-4ba5q9zk and confirm background_tasks 0; observe a deadline-killed wait loop settle to stopped
