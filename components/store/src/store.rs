@@ -55,6 +55,7 @@ mod core_security;
 pub mod doc_translation_cache;
 pub use doc_translation_cache::{DocTranslationCacheEntry, DocTranslationCacheStats};
 pub mod draft_documents;
+pub mod eval_facts;
 pub mod experiments;
 pub mod in_flight_prompts;
 pub use in_flight_prompts::{
@@ -491,7 +492,7 @@ pub struct LoadedSession {
 pub struct Store {
     backend: StorageBackend,
     passkey_storage: std::sync::Arc<crate::core_passkeys::PasskeyBinding>,
-    observed_storage_metrics: std::sync::Arc<tokio::sync::Mutex<Option<ObservedStorageMetrics>>>,
+    observed_storage_metrics: std::sync::Arc<eval_facts::StoreObservation>,
 }
 
 /// How long a storage gauge observation is reused. Counting every event row
@@ -1324,11 +1325,7 @@ impl Store {
         } else {
             anyhow::bail!("unsupported database URL scheme")
         };
-        Ok(Self {
-            backend,
-            passkey_storage: std::sync::Arc::default(),
-            observed_storage_metrics: std::sync::Arc::default(),
-        })
+        Self::with_eval_ledger(backend).await
     }
 
     pub async fn attach_passkey_storage(
@@ -1347,6 +1344,7 @@ impl Store {
 
     pub async fn migrate(&self) -> Result<()> {
         dispatch_storage!(self, migrate())?;
+        self.migrate_eval_ledger().await?;
         self.reconcile_session_agents().await?;
         memory_settings_migration::run(self).await
     }
@@ -1902,7 +1900,7 @@ impl Store {
     /// `storage_metrics` for monitoring gauges: concurrent callers share one
     /// observation that is at most `STORAGE_METRICS_MAX_AGE` old.
     pub async fn observed_storage_metrics(&self) -> Result<(i64, i64, i64)> {
-        let mut observed = self.observed_storage_metrics.lock().await;
+        let mut observed = self.observed_storage_metrics.metrics.lock().await;
         if let Some(cached) = *observed
             && cached.at.elapsed() < STORAGE_METRICS_MAX_AGE
         {

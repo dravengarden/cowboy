@@ -1596,13 +1596,8 @@ impl SqliteStorage {
         // A file Store partitions the existing twelve slots: ten main,
         // one control and one foreground content. Pending writers can
         // exhaust the main pool but cannot consume either reserve.
-        let (name, parameters) = url.split_once('?').unwrap_or((url, ""));
-        let in_memory = matches!(name, "sqlite::memory:" | "sqlite://:memory:")
-            || options.get_filename() == std::path::Path::new(":memory:")
-            || url::form_urlencoded::parse(parameters.as_bytes())
-                .any(|(key, value)| key == "mode" && value == "memory");
-        let max_connections = if in_memory { 1 } else { 10 };
-        let database_path = (!in_memory).then(|| options.get_filename().to_owned());
+        let database_path = super::eval_facts::durable_sqlite_path(url, &options)?;
+        let max_connections = if database_path.is_none() { 1 } else { 10 };
         let namespace = options
             .get_filename()
             .file_stem()

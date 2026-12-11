@@ -41,6 +41,18 @@ fn start_ui_logs(data_dir: &std::path::Path) -> crate::ui_logs::UiLogWriter {
     }
 }
 
+fn service_configuration(
+    data_dir: &std::path::Path,
+) -> anyhow::Result<(PathBuf, crate::config::Handle, tokio::task::JoinHandle<()>)> {
+    // An invalid Service configuration refuses startup before any state is
+    // touched, so a rolling update keeps the previous instance serving.
+    let scope = crate::config::Scope::Service;
+    let path = scope.path_in(data_dir);
+    let config = crate::config::Handle::new(crate::config::load(scope, &path)?);
+    let watcher = config.watch(scope, path.clone());
+    Ok((path, config, watcher))
+}
+
 /// Start the HTTP/WebSocket server and the agent supervisor.
 pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
     if !args.check_plugin_catalog {
@@ -71,16 +83,8 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         args.product_auth_enabled,
         "Device authentication is mandatory; authentication cannot be disabled"
     );
-    // An invalid Service configuration refuses startup before any state is
-    // touched, so a rolling update keeps the previous instance serving.
-    let service_config_path = crate::config::Scope::Service.path_in(&args.data_dir);
-    let service_config = crate::config::Handle::new(crate::config::load(
-        crate::config::Scope::Service,
-        &service_config_path,
-    )?);
-    // Lives for the whole process; it only reads the file and swaps values.
-    let _service_config_watch =
-        service_config.watch(crate::config::Scope::Service, service_config_path.clone());
+    let (service_config_path, service_config, _service_config_watch) =
+        service_configuration(&args.data_dir)?;
     plugin_catalog.initialize()?;
     let plugin_dir =
         crate::plugin_dir::PluginDir::open(&args.data_dir).context("opening plugin directory")?;
@@ -328,6 +332,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         product_authentication,
         agent_api: Arc::new(agent_api::Bridge),
     });
+    let capture_task = evals::install(&state, store_shutdown_rx)?;
     crate::register_active_app_state(&state);
     let web_push_task = spawn_notifications(&state);
     let automations_task = automations::engine::spawn(&state);
@@ -367,6 +372,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
     }
     .shutdown()
     .await;
+    evals::join_capture(capture_task).await;
     log_guard.finish(result)
 }
 
@@ -461,7 +467,11 @@ async fn serve_axum(
     // Start retention only once the HTTP/WS listener exists. Its first sweep
     // waits out the Machine/client reconnect grace instead of competing with
     // auth snapshots, Machine presence and bootstrap on startup's SQLite pool.
-    let purge_task = spawn_purge_sweeper(state.store.as_ref(), &state.runtime_health);
+    let purge_task = spawn_purge_sweeper(
+        state.store.as_ref(),
+        &state.runtime_health,
+        state.service_config.clone(),
+    );
 
     // Converge signed automatic components and keep the Service-side Plugin
     // document fresh for as long as the Controller serves. A Controller with
@@ -553,4 +563,6 @@ fn spawn_background_tasks(
             ),
         ),
     ]
+    .into_iter()
+    .chain(evals::start(state))
 }
