@@ -803,8 +803,13 @@ pub async fn options(State(state): State<Arc<AppState>>, Path(session): Path<Str
     let Some(info) = state.hub.session_info(&session) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    // Capability flags remain useful while idle (e.g. Settings). Only
+    // advertise a live target when the session has a current turn.
+    let target = (info.meta.status == Status::Busy)
+        .then(|| state.supervisor.delivery_target(&session))
+        .flatten();
     Json(serde_json::json!({
-        "target": state.supervisor.delivery_target(&session),
+        "target": target,
         "controls": state.supervisor.delivery_controls(&session),
         "steer": info.meta.supports_current_turn,
         "wrap_up_steering": info.meta.wrap_up_steering,
@@ -876,6 +881,141 @@ mod tests {
         .await
         .unwrap();
         (runtime, peer)
+    }
+
+    #[tokio::test]
+    async fn steer_refused_at_turn_boundary_has_a_durable_not_delivered_receipt() {
+        let fixture = fixture().await;
+        let id = "ending-turn";
+        // A synthetic provider avoids legacy default-account retirement in
+        // this transport test; steering depends on negotiated worker support.
+        fixture.add(id, "test-native", false).await;
+        let mut snapshot = worker(id, "busy");
+        snapshot.current_turn_id = Some("turn-1".into());
+        snapshot.supports_current_turn = true;
+        snapshot.delivery_controls.version = 1;
+        let (runtime, mut peer) = connect_workers(&fixture, vec![snapshot]).await;
+        let state = &fixture.state;
+        let target = state.supervisor.delivery_target(id).unwrap();
+        let request = json!({
+            "text": "keep this message",
+            "delivery": "current_turn",
+            "operation": "boundary-steer",
+            "target": target,
+        });
+        let send = submit(
+            state.clone(),
+            id.into(),
+            crate::prompt_origin::RequestCaller::Person,
+            serde_json::from_value(request.clone()).unwrap(),
+        );
+        let refuse = async {
+            let command_id = tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    let frame = read_frame(&mut peer).await.unwrap().unwrap();
+                    if let Frame::CoreCommand {
+                        command:
+                            crate::runtime_wire::CoreCommand::Steer {
+                                command_id,
+                                worker_epoch,
+                                turn_id,
+                                cmid,
+                                ..
+                            },
+                    } = frame
+                    {
+                        assert_eq!(worker_epoch, target.worker_epoch);
+                        assert_eq!(turn_id, target.turn_id);
+                        assert_eq!(cmid, "boundary-steer");
+                        break command_id;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            // The Machine checks the real worker at handoff, not the
+            // Controller's earlier projection used to pick the target.
+            write_frame(
+                &mut peer,
+                &Frame::CommandAck {
+                    session_id: id.into(),
+                    command_id,
+                    accepted: false,
+                    reason: Some("current turn is unavailable".into()),
+                    busy: None,
+                },
+            )
+            .await
+            .unwrap();
+        };
+        let (_, ()) = tokio::join!(send, refuse);
+        let body = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let response = receipt(
+                    State(state.clone()),
+                    Path((id.into(), "boundary-steer".into())),
+                )
+                .await;
+                let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024)
+                    .await
+                    .unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                if body["status"] != "pending" {
+                    break body;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(body["status"], "not_delivered");
+        // Same operation is observation only, never a second injection.
+        let response = submit(
+            state.clone(),
+            id.into(),
+            crate::prompt_origin::RequestCaller::Person,
+            serde_json::from_value(request).unwrap(),
+        )
+        .await;
+        let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+            body
+        );
+        assert!(runtime.pending_for_test().is_empty());
+        runtime.disconnect();
+    }
+
+    #[tokio::test]
+    async fn current_turn_options_keep_idle_capabilities_without_a_live_target() {
+        let fixture = fixture().await;
+        let id = "between-turns";
+        fixture.add(id, "claude-code", false).await;
+        let mut snapshot = worker(id, "busy");
+        snapshot.current_turn_id = Some("turn-ending".into());
+        snapshot.supports_current_turn = true;
+        snapshot.delivery_controls = DeliveryControls {
+            version: 1,
+            next_checkpoint: true,
+        };
+        let (runtime, _peer) = connect_workers(&fixture, vec![snapshot]).await;
+        // The worker observation and Hub status can cross at a turn boundary.
+        // A capability is not a live turn. Legacy settlement still needs the
+        // exact worker observation, even when options no longer offers it.
+        fixture.state.hub.set_status(id, Status::Running, None);
+        assert!(fixture.state.supervisor.delivery_target(id).is_some());
+        let response = options(State(fixture.state.clone()), Path(id.into())).await;
+        let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(body["target"].is_null());
+        assert_eq!(body["steer"], true);
+        assert_eq!(body["controls"]["next_checkpoint"], true);
+        assert_eq!(body["controls"]["version"], 1);
+        runtime.disconnect();
     }
 
     #[tokio::test]

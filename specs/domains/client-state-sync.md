@@ -96,6 +96,9 @@ authoritative.
 - Verified-by: `test:web/src/durableDelivery.integration.test.ts::failed durable mutation keeps the source editor authoritative`
 - Verified-by: `test:web/src/stateSyncLifecycle.test.ts::durable-confirm failure does not resurrect a concurrently acknowledged mutation`
 - Verified-by: `test:web/src/stateSyncLifecycle.test.ts::failed final persistence remains needs_reconcile with a stable failure promise`
+- Verified-by: `test:web/src/store/queueDelivery.test.ts::return to drafts preserves a legacy held steer with attachments without replaying it`
+- Verified-by: `test:web/src/store/queueDelivery.test.ts::failed recovery draft persistence retains the original native delivery outbox`
+- Verified-by: `test:web/src/store/queueDelivery.test.ts::a restored unknown steer is observed once and its terminal receipt stops repeated checks`
 
 ### req-6d3c5e: Hydration is single-flight and lossless
 

@@ -1,4 +1,4 @@
-// Vendored from dravengarden/matrix-pi@05e39c4 (just bundle): packages/acp-adapter/src/main.ts.
+// Vendored from dravengarden/matrix-pi@c9a91b8 (just bundle): packages/acp-adapter/src/main.ts.
 // Do not edit here; change matrix-pi and re-vendor.
 
 // packages/acp-adapter/src/main.ts
@@ -127,6 +127,9 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync as mkdirSync2, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname as dirname2, join as join2 } from "node:path";
+import {
+  RequestError
+} from "@agentclientprotocol/sdk";
 import { RpcClient } from "@earendil-works/pi-coding-agent";
 
 // packages/protocol/src/config.ts
@@ -632,8 +635,14 @@ var PiSession = class _PiSession {
   #nativeSessionId = "";
   #model = "";
   #effort = "";
-  /** Model and effort freeze once the native session has history (invariant 9). */
+  /** The model freezes once the native session has history (invariant 9). */
   #frozen = false;
+  /**
+   * Whether the current model takes a reasoning-effort change mid-conversation without breaking
+   * the cached prefix (Pi's `compat.supportsMidConvoEffort`, e.g. OpenAI GPT-6.x). Only then may
+   * the effort change after the session has history.
+   */
+  #midConversationEffort = false;
   constructor(cwd, client, channel, catalog) {
     this.cwd = cwd;
     this.#client = client;
@@ -707,9 +716,15 @@ var PiSession = class _PiSession {
   get busy() {
     return this.#turn !== void 0;
   }
-  /** ACP config options: model and reasoning effort. */
+  /**
+   * ACP config options: model and reasoning effort. Once the session has history the model is
+   * fixed and only its current value is offered; the effort stays selectable only when the model
+   * changes it without breaking the cached prefix (chg-ty9hns, amending invariant 9).
+   */
   configOptions() {
     const model = this.#catalog.find((entry) => entry.value === this.#model);
+    const models = this.#frozen ? this.#catalog.filter((entry) => entry.value === this.#model) : this.#catalog;
+    const efforts = this.#frozen && !this.#midConversationEffort ? [this.#effort] : model?.thinking ?? [this.#effort];
     return [
       {
         type: "select",
@@ -717,7 +732,9 @@ var PiSession = class _PiSession {
         name: "Model",
         category: "model",
         currentValue: this.#model,
-        options: this.#catalog.map((entry) => ({ value: entry.value, name: entry.name }))
+        options: (models.length > 0 ? models : [{ value: this.#model, name: this.#model }]).map(
+          (entry) => ({ value: entry.value, name: entry.name })
+        )
       },
       {
         type: "select",
@@ -725,21 +742,33 @@ var PiSession = class _PiSession {
         name: "Reasoning effort",
         category: "thought_level",
         currentValue: this.#effort,
-        options: (model?.thinking ?? [this.#effort]).map((level) => ({
+        options: efforts.map((level) => ({
           value: level,
           name: level
         }))
       }
     ];
   }
-  /** Applies a config option. Changing model or effort after the first prompt is refused. */
+  /**
+   * Applies a config option. After the first prompt the model is refused; the effort is accepted
+   * only when the model changes it without breaking the cached prefix.
+   */
   async configure(configId, value) {
     const current = configId === "model" ? this.#model : configId === "reasoning_effort" ? this.#effort : void 0;
     if (current === void 0) throw new Error(`matrix-pi: unknown config option ${configId}`);
     if (value === current) return this.configOptions();
-    if (this.#frozen || this.#turn !== void 0) {
-      throw new Error(
-        `matrix-pi: ${configId} is fixed once a session has history; start a new session instead`
+    const effortChangeKeepsCache = configId === "reasoning_effort" && this.#midConversationEffort;
+    const label = configId === "model" ? "model" : "reasoning effort";
+    if (this.#turn !== void 0) {
+      throw RequestError.invalidParams(
+        { configId, current, requested: value },
+        `The ${label} cannot change while a turn is running; try again when it ends.`
+      );
+    }
+    if (this.#frozen && !effortChangeKeepsCache) {
+      throw RequestError.invalidParams(
+        { configId, current, requested: value },
+        `The ${label} of this session is fixed at ${current} once it has history. Start a new session to use ${value}.`
       );
     }
     if (configId === "model") {
@@ -770,6 +799,8 @@ var PiSession = class _PiSession {
   }
   #readState(state) {
     this.#model = state.model === void 0 ? "" : `${state.model.provider}/${state.model.id}`;
+    const compat = state.model?.compat;
+    this.#midConversationEffort = compat?.supportsMidConvoEffort === true;
     this.#effort = state.thinkingLevel;
   }
   async prompt(blocks, notify) {
@@ -786,7 +817,10 @@ var PiSession = class _PiSession {
       settled: settle
     };
     this.#turn = turn;
-    this.#frozen = true;
+    if (!this.#frozen) {
+      this.#frozen = true;
+      notify({ sessionUpdate: "config_option_update", configOptions: this.configOptions() });
+    }
     try {
       await this.#deliverContext(input);
       const disposition = await this.#client.prompt(input.text, input.images);
@@ -868,7 +902,7 @@ function stopReason(aborted, last) {
 
 // packages/acp-adapter/src/agent.ts
 var ADAPTER_NAME = "matrix-pi-acp";
-var ADAPTER_VERSION = "0.2.0";
+var ADAPTER_VERSION = "0.2.1";
 function parseSteering(raw) {
   const params = raw ?? {};
   if (typeof params.sessionId !== "string" || !Array.isArray(params.prompt)) {

@@ -1048,6 +1048,23 @@ failure-signals-check:
 failure-signals-diff BASE:
     bun tools/check-failure-signals.ts --base "{{BASE}}" --enforce-approval
 
+# A candidate must not rely on a manually remembered diff check. Compare
+# with the locally verified integration base, never an unreviewed moving
+# fetch during the gate. Local-only repositories compare their parent.
+failure-signals-approval-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if git rev-parse --verify refs/remotes/origin/main^{commit} >/dev/null 2>&1; then
+      base="$(git rev-parse refs/remotes/origin/main^{commit})"
+    elif git remote get-url origin >/dev/null 2>&1; then
+      echo "failure-signals approval base origin/main is unavailable" >&2
+      exit 1
+    else
+      base="$(git rev-parse HEAD^1)"
+    fi
+    echo "failure-signals approval base: $base"
+    just failure-signals-diff "$base"
+
 # Release packages compile hand-listed source closures which a full-checkout
 # cargo run never sees. Type-check inside the exact filtered trees with the
 # package features, including the Plugin SDK's test targets (and their embedded
@@ -1262,7 +1279,7 @@ check-gate: toolchain-check
     background claude-remote-relay "$cargo_js"
     # Antigravity's native facade relay and PreToolUse hook live in their own workspace too.
     background antigravity-remote-relay "$cargo_js"
-    just retained-worker-interface-check failure-signals-check fmt structure-check docs-index-check protocol-contract-check typecheck model-intel-audit
+    just retained-worker-interface-check failure-signals-check failure-signals-approval-check fmt structure-check docs-index-check protocol-contract-check typecheck model-intel-audit
     reap
     just idb-conformance-check site-check native-shell-check lint-plugins plugin-check
     reap

@@ -111,6 +111,13 @@ test ! -e "{sibling}/secret.txt"
 grep -q "OWN_WORKTREE_OK" "{own}/allowed.txt"
 # 6. NoNewPrivs=1.
 grep -q "NoNewPrivs:[[:space:]]*1" /proc/self/status
+# 7. No supervisor diagnostic descriptor survives exec into the task.
+for fd in /proc/$$/fd/*; do
+  case "${{fd##*/}}" in
+    0|1|2) ;;
+    *) test ! -p "$fd" || {{ echo "unexpected inherited pipe"; exit 1; }} ;;
+  esac
+done
 echo "ALL_CONTAINMENT_CHECKS_PASSED"
 "#,
         host_pid = host_pid,
@@ -309,4 +316,68 @@ echo "SHELL_EXITING_CLEANLY"
         started.elapsed() < std::time::Duration::from_secs(5),
         "grandchild sleep should have been torn down with PID namespace"
     );
+}
+
+#[test]
+fn standalone_runner_result_failure_reaches_machine_log_store() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let state_dir = root.join("state");
+    fs::create_dir(&state_dir).unwrap();
+    let logs = state_dir.join("logs");
+    let store = cowboy_machine::logs::storage::SqliteStore::open(logs.clone(), true).unwrap();
+    let gate = root.join("not-a-directory");
+    fs::write(&gate, b"fixture").unwrap();
+    let spec = RunnerSpecV1 {
+        schema: SCHEMA_VERSION,
+        command_id: "bg-evidence-fixture".into(),
+        session_id: "fixture".into(),
+        account_id: String::new(),
+        workspace_root: root.to_path_buf(),
+        source_path: None,
+        cwd: root.to_path_buf(),
+        shell: resolve_shell(),
+        command: "false".into(),
+        environment: BTreeMap::new(),
+        deadline_ms: unix_ms() + 5000,
+        state_dir,
+        machine_tmpdir: root.to_path_buf(),
+        gate_slots_dir: gate,
+        external_sockets: vec![],
+        output_path: root.join("out"),
+        result_path: root.join("missing-parent/result.json"),
+        test_cgroup_root: None,
+        extra_ro_mounts: vec![],
+        argv_override: None,
+        lease_file: None,
+    };
+    let spec_path = root.join("spec.json");
+    write_atomic_json(&spec_path, &spec).unwrap();
+    let output = Command::new(cowboy_machine_bin())
+        .args([BG_RUNNER_SUBCOMMAND, "--protocol", "1", "--spec"])
+        .arg(spec_path)
+        .env_remove("COWBOY_LOGS_DIR")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let query = serde_json::from_value(serde_json::json!({
+        "from_ms":unix_ms()-60000,"to_ms":unix_ms()+60000,"limit":10,
+        "service":"cowboy-machine","event":"cowboy.background_command.persistence_failed"
+    }))
+    .unwrap();
+    let page = store.query(&query).unwrap();
+    assert!(page.items.iter().any(|entry| {
+        entry
+            .attributes
+            .get("cowboy.phase")
+            .and_then(serde_json::Value::as_str)
+            == Some("runner_result")
+    }));
+    assert!(page.items.iter().any(|entry| {
+        entry
+            .attributes
+            .get("error.type")
+            .and_then(serde_json::Value::as_str)
+            == Some("io_NotFound")
+    }));
 }

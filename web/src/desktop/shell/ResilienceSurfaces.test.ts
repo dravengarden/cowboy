@@ -5,7 +5,7 @@ import { renderToStaticMarkup as render } from "react-dom/server";
 import { DesktopShellResilienceHost } from "../DesktopShellResilienceHost";
 import { DesktopTabStripView } from "../DesktopTabStripMenus";
 import { ConnectionNoticeStrip } from "../ConnectionNoticeStrip";
-import { DesktopPriorSendModal, DesktopUncertainEffectModal } from "./ResilienceSurfaces";
+import { DesktopHoldUnconfirmedNotice, DesktopPriorSendModal, DesktopUncertainEffectModal } from "./ResilienceSurfaces";
 import {
   desktopConnectionPresentation,
   shellConnectionNotice,
@@ -82,6 +82,23 @@ test("all recovery kinds show truthful actions", () => {
     assert.ok(html.includes("Manage"));
     assert.equal(html.includes("Acknowledge"), kind === "uncertain");
   }
+});
+
+test("held native delivery distinguishes receipt observation, refusal and saved-source ownership", () => {
+  const paint = (message: Parameters<typeof DesktopHoldUnconfirmedNotice>[0]["message"]) =>
+    render(h(DesktopHoldUnconfirmedNotice, { message, reason: "stalled", retry: noop, draft: noop, discard: noop }));
+  const legacy = paint({ ...messages[0]!, currentTurn: true });
+  assert.ok(legacy.includes("Check receipt"));
+  assert.ok(!legacy.includes("Retry send"));
+  assert.ok(legacy.includes("check the transcript before sending it again"));
+  const refused = paint({ ...messages[0]!, currentTurn: true, nativeReceipt: "not_delivered" });
+  assert.ok(refused.includes("NOT DELIVERED"));
+  assert.ok(refused.includes("choose Next turn"));
+  assert.ok(!refused.includes("Check receipt"));
+  const source = paint({ ...messages[0]!, currentTurn: true, nativeReceipt: "unknown", nativeConsumeSource: {kind: "queued", id: "q1"} });
+  assert.ok(!source.includes("Return to drafts"));
+  assert.ok(!source.includes("Check receipt"));
+  assert.ok(source.includes("server-owned"));
 });
 test("prior-send modal bounds previews, reports errors, and locks dismissal while saving", () => {
   const paint = (saving: boolean) =>

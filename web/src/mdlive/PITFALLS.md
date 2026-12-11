@@ -2477,6 +2477,13 @@ Desktop Vim + IME checks:
     or automatically sending against the cancellation intent.
     This is a delivery-state repair shared by Desktop and Mobile;
     native editor, touch, focus, selection, and IME ownership remain unchanged.
+    For current-turn delivery, one HTTP receipt owner spans the queued wait and
+    the active read. A terminal refusal offers explicit draft recovery instead
+    of a new native send; unknown receipts never replay. Returning a held
+    composer message preserves its bytes before retiring its outbox entry.
+    Steers from an existing saved row keep that row's server reservation.
+    These are delivery-state and action-label changes only; no editor
+    extension, caret, IME, selection, or touch workaround is changed.
 
 102. **A Mobile Queue/Draft card's primary delivery arrow needs the same
     stationary-touch fallback as the main Composer Send action.** These cards

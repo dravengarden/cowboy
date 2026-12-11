@@ -162,7 +162,7 @@ export function useHeldPromptRows(sessionId: string) {
   const rows = held.sessions.some((session) => session.id === sessionId)
     ? heldDeliveryDetails(sessionId).filter(
         (row) =>
-          row.canSaveDraft &&
+          (row.canSaveDraft || row.currentTurn) &&
           !queue.some(
             (item) =>
               item.status === "failed" &&

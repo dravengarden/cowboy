@@ -11,6 +11,7 @@ import {
   type SyncStatus,
 } from "../../syncStatus";
 import type { GlyphStatus } from "../../ui/primitives/StatusGlyph";
+import type { NativeDeliveryState } from "../../nativeDeliveryState";
 export type UpdatePhase =
   | "downloading"
   | "countdown"
@@ -95,7 +96,7 @@ export function sameEffect(a: UncertainEffect, b: UncertainEffect | null): boole
     b !== null && a.session === b.session && a.method === b.method && a.sequence === b.sequence
   );
 }
-export interface HeldMessage {
+export interface HeldMessage extends NativeDeliveryState {
   id: string;
   text: string;
   attachments?: number;

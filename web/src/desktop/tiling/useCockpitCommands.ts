@@ -439,7 +439,7 @@ function shellCommands(
       ".",
       () => {
         const row = document.activeElement?.closest("[data-cockpit-held-row]");
-        const button = row?.querySelector<HTMLButtonElement>("button");
+        const button = row?.querySelector<HTMLButtonElement>("[data-held-retry]:not(:disabled)");
         if (button && !shell().fenced) {
           button.click();
           return;
@@ -447,7 +447,7 @@ function shellCommands(
         runShellAction(shell(), "␣.", () => click("[data-desktop-sync-retry]"));
       },
       () =>
-        !!document.activeElement?.closest("[data-cockpit-held-row]") ||
+        !!document.activeElement?.closest("[data-cockpit-held-row]")?.querySelector("[data-held-retry]:not(:disabled)") ||
         resolveShellAction(shell(), "␣.").owned ||
         !!document.querySelector("[data-desktop-sync-retry]"),
     ),

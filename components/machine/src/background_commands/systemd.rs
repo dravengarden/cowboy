@@ -128,6 +128,15 @@ fn is_finite_systemd_limit(raw: &str) -> bool {
 /// Launch `unit` inside `cowboy-background.slice`.
 pub async fn start_unit(binary: &Path, unit: &str, spec_path: &Path) -> Result<String> {
     let unit = unit.to_owned();
+    // Preserve the Machine process's existing log wiring, not an unrelated
+    // environment inherited from the user service manager.
+    let logs = if let Some(directory) = std::env::var_os("COWBOY_LOGS_DIR") {
+        let mut assignment = std::ffi::OsString::from("--setenv=COWBOY_LOGS_DIR=");
+        assignment.push(directory);
+        assignment
+    } else {
+        std::ffi::OsString::from("--property=UnsetEnvironment=COWBOY_LOGS_DIR")
+    };
     let status = tokio::time::timeout(
         Duration::from_secs(10),
         Command::new("systemd-run")
@@ -149,6 +158,7 @@ pub async fn start_unit(binary: &Path, unit: &str, spec_path: &Path) -> Result<S
                 &format!("--property=CPUWeight={UNIT_CPU_WEIGHT}"),
                 &format!("--unit={unit}"),
             ])
+            .arg(logs)
             .arg(binary)
             .args([
                 BG_RUNNER_SUBCOMMAND,

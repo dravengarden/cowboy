@@ -21,8 +21,8 @@ use std::collections::{BTreeMap, BTreeSet};
 mod anomaly;
 mod dedup;
 mod signal_rollup;
+mod writer;
 use anomaly::project_anomaly;
-use dedup::UiDedup;
 pub use signal_rollup::{
     DailySignals, SignalCount, SignalKey, read_daily_signals, signal_owner_key,
 };
@@ -36,6 +36,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
+pub use writer::{UiLogHealth, UiLogWriter};
 
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
 pub const MAX_EVENTS_PER_BATCH: usize = 64;
@@ -71,61 +72,6 @@ impl Default for UiLogPolicy {
     }
 }
 
-#[derive(Debug, Default)]
-pub struct UiLogHealth {
-    started_at_ms: Option<i64>,
-    accepted_batches: AtomicU64,
-    duplicate_batches: AtomicU64,
-    accepted_events: AtomicU64,
-    refused_batches: AtomicU64,
-    dropped_batches: AtomicU64,
-    write_failures: AtomicU64,
-    maintenance_runs: AtomicU64,
-    maintenance_failures: AtomicU64,
-    evicted_segments: AtomicU64,
-    eviction_observation_failures: AtomicU64,
-    pending_bytes: AtomicUsize,
-}
-
-impl UiLogHealth {
-    pub fn started_at_ms(&self) -> Option<i64> {
-        self.started_at_ms
-    }
-    pub fn accepted_batches(&self) -> u64 {
-        self.accepted_batches.load(Ordering::Relaxed)
-    }
-    pub fn duplicate_batches(&self) -> u64 {
-        self.duplicate_batches.load(Ordering::Relaxed)
-    }
-    pub fn accepted_events(&self) -> u64 {
-        self.accepted_events.load(Ordering::Relaxed)
-    }
-    pub fn refused_batches(&self) -> u64 {
-        self.refused_batches.load(Ordering::Relaxed)
-    }
-    pub fn dropped_batches(&self) -> u64 {
-        self.dropped_batches.load(Ordering::Relaxed)
-    }
-    pub fn write_failures(&self) -> u64 {
-        self.write_failures.load(Ordering::Relaxed)
-    }
-    pub fn maintenance_runs(&self) -> u64 {
-        self.maintenance_runs.load(Ordering::Relaxed)
-    }
-    pub fn maintenance_failures(&self) -> u64 {
-        self.maintenance_failures.load(Ordering::Relaxed)
-    }
-    pub fn evicted_segments(&self) -> u64 {
-        self.evicted_segments.load(Ordering::Relaxed)
-    }
-    pub fn eviction_observation_failures(&self) -> u64 {
-        self.eviction_observation_failures.load(Ordering::Relaxed)
-    }
-    pub fn pending_bytes(&self) -> usize {
-        self.pending_bytes.load(Ordering::Relaxed)
-    }
-}
-
 #[derive(Debug, Deserialize, Serialize)]
 pub struct UiLogBatch {
     /// Old clients omit these fields. A new spool binds its immutable batch
@@ -150,6 +96,8 @@ pub struct UiLogEvent {
     #[serde(default)]
     pub level: Option<String>,
     pub code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_only: Option<bool>,
     #[serde(default)]
     pub trace_id: Option<String>,
     #[serde(default)]
@@ -163,180 +111,6 @@ pub enum UiLogAdmission {
     Accepted(usize),
     Duplicate,
     Dropped,
-}
-
-#[derive(Clone)]
-pub struct UiLogWriter {
-    tx: Option<mpsc::Sender<Vec<u8>>>,
-    dir: Option<PathBuf>,
-    policy: UiLogPolicy,
-    health: Arc<UiLogHealth>,
-    shutdown: Arc<watch::Sender<bool>>,
-    done: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
-    seq: Arc<AtomicU64>,
-    dedup: Arc<parking_lot::Mutex<UiDedup>>,
-}
-
-impl UiLogWriter {
-    /// No-op writer for tests or configurations without a data directory.
-    pub fn disabled() -> Self {
-        let (shutdown, _) = watch::channel(false);
-        Self {
-            tx: None,
-            dir: None,
-            policy: UiLogPolicy::default(),
-            health: Arc::new(UiLogHealth::default()),
-            shutdown: Arc::new(shutdown),
-            done: Arc::new(tokio::sync::Mutex::new(None)),
-            seq: Arc::new(AtomicU64::new(1)),
-            dedup: Arc::new(parking_lot::Mutex::new(UiDedup::default())),
-        }
-    }
-
-    /// Start the dedicated background writer for `<dir>/active.jsonl`.
-    pub fn start(dir: PathBuf, policy: UiLogPolicy) -> Result<Self> {
-        ensure_dir(&dir)?;
-        write_policy_if_missing(&dir, &policy)?;
-        let (tx, rx) = mpsc::channel(MAX_PENDING_BATCHES);
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let health = Arc::new(UiLogHealth {
-            started_at_ms: Some(chrono::Utc::now().timestamp_millis()),
-            ..UiLogHealth::default()
-        });
-        let handle = tokio::spawn(run_writer(
-            dir.clone(),
-            policy.clone(),
-            rx,
-            Arc::clone(&health),
-            shutdown_rx,
-        ));
-        Ok(Self {
-            tx: Some(tx),
-            dir: Some(dir),
-            policy,
-            health,
-            shutdown: Arc::new(shutdown_tx),
-            done: Arc::new(tokio::sync::Mutex::new(Some(handle))),
-            seq: Arc::new(AtomicU64::new(1)),
-            dedup: Arc::new(parking_lot::Mutex::new(UiDedup::default())),
-        })
-    }
-
-    pub fn dir(&self) -> Option<&Path> {
-        self.dir.as_deref()
-    }
-
-    pub fn policy(&self) -> &UiLogPolicy {
-        &self.policy
-    }
-
-    pub fn health(&self) -> &Arc<UiLogHealth> {
-        &self.health
-    }
-
-    /// Validate, sanitize, serialize as Clio `record-v1` NDJSON, and enqueue
-    /// without blocking. Returns `Err` only for malformed payloads; full queues
-    /// quietly drop and return `Ok(UiLogAdmission::Dropped)`.
-    pub fn submit(
-        &self,
-        principal: &str,
-        batch: UiLogBatch,
-    ) -> std::result::Result<UiLogAdmission, &'static str> {
-        if batch.events.is_empty() || batch.events.len() > MAX_EVENTS_PER_BATCH {
-            self.health.refused_batches.fetch_add(1, Ordering::Relaxed);
-            return Err("invalid UI log batch size");
-        }
-        if batch
-            .principal
-            .as_deref()
-            .is_some_and(|owner| owner != principal)
-        {
-            self.health.refused_batches.fetch_add(1, Ordering::Relaxed);
-            return Err("UI batch principal changed");
-        }
-        let mut dedup = self.dedup.lock();
-        let identity = dedup.check(principal, &batch)?;
-        if matches!(identity, dedup::Admission::Duplicate) {
-            self.health
-                .duplicate_batches
-                .fetch_add(1, Ordering::Relaxed);
-            return Ok(UiLogAdmission::Duplicate);
-        }
-        let Some(tx) = self.tx.as_ref() else {
-            self.health.dropped_batches.fetch_add(1, Ordering::Relaxed);
-            return Ok(UiLogAdmission::Dropped);
-        };
-
-        let now_ms = chrono::Utc::now().timestamp_millis();
-        let owner_hash = owner_short_hash(principal);
-        let platform = normalize_platform(batch.platform.as_deref());
-        let surface = normalize_surface(batch.surface.as_deref());
-        let build = batch
-            .build
-            .as_deref()
-            .map(|b| truncate_utf8(&redact_message(b), 128).to_owned())
-            .filter(|b| !b.is_empty())
-            .unwrap_or_else(|| "unknown".into());
-
-        let mut payload = Vec::with_capacity(batch.events.len() * 256);
-        let mut accepted = 0usize;
-        for event in batch.events {
-            let Some(line) = format_record_v1(
-                &event,
-                now_ms,
-                &owner_hash,
-                platform,
-                surface,
-                &build,
-                self.seq.fetch_add(1, Ordering::Relaxed),
-            ) else {
-                continue;
-            };
-            payload.extend_from_slice(line.as_bytes());
-            payload.push(b'\n');
-            accepted += 1;
-        }
-        if accepted == 0 {
-            self.health.refused_batches.fetch_add(1, Ordering::Relaxed);
-            return Err("no valid UI log events in batch");
-        }
-        let bytes = payload.len();
-        match tx.try_reserve() {
-            Ok(permit)
-                if self
-                    .health
-                    .pending_bytes
-                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |pending| {
-                        let total = pending + bytes;
-                        (total <= MAX_PENDING_BYTES).then_some(total)
-                    })
-                    .is_ok() =>
-            {
-                permit.send(payload);
-                if let dedup::Admission::New(key, digest) = identity {
-                    dedup.admit(key, digest);
-                }
-                self.health.accepted_batches.fetch_add(1, Ordering::Relaxed);
-                self.health
-                    .accepted_events
-                    .fetch_add(accepted as u64, Ordering::Relaxed);
-                Ok(UiLogAdmission::Accepted(accepted))
-            }
-            _ => {
-                self.health.dropped_batches.fetch_add(1, Ordering::Relaxed);
-                Ok(UiLogAdmission::Dropped)
-            }
-        }
-    }
-
-    /// Flush queued UI logs on graceful shutdown (bounded wait).
-    pub async fn drain(&self) {
-        let _ = self.shutdown.send(true);
-        let handle = self.done.lock().await.take();
-        if let Some(handle) = handle {
-            let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
-        }
-    }
 }
 
 fn ensure_dir(dir: &Path) -> Result<()> {
@@ -372,91 +146,6 @@ fn write_policy_if_missing(dir: &Path, policy: &UiLogPolicy) -> Result<()> {
     Ok(())
 }
 
-async fn run_writer(
-    dir: PathBuf,
-    policy: UiLogPolicy,
-    mut rx: mpsc::Receiver<Vec<u8>>,
-    health: Arc<UiLogHealth>,
-    mut shutdown: watch::Receiver<bool>,
-) {
-    let active_path = dir.join("active.jsonl");
-    let mut closing = false;
-    let mut maintenance = tokio::time::interval(MAINTENANCE_INTERVAL);
-    maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    // Skip the immediate startup tick; wait a full interval unless active grows.
-    maintenance.tick().await;
-    let mut active_bytes = fs::metadata(&active_path).map(|m| m.len()).unwrap_or(0);
-
-    loop {
-        let payload = tokio::select! {
-            biased;
-            _ = shutdown.changed(), if !closing => {
-                closing = true;
-                rx.close();
-                continue;
-            }
-            _ = maintenance.tick(), if !closing => {
-                run_maintenance(&dir, &policy, &health).await;
-                active_bytes = fs::metadata(&active_path).map(|m| m.len()).unwrap_or(0);
-                continue;
-            }
-            item = rx.recv() => item,
-        };
-        let Some(bytes) = payload else {
-            break;
-        };
-        let len = bytes.len();
-        let path = active_path.clone();
-        let written = tokio::task::spawn_blocking(move || append_ndjson(&path, &bytes))
-            .await
-            .unwrap_or(Err(std::io::Error::other("ui log writer task panicked")));
-        health.pending_bytes.fetch_sub(len, Ordering::Relaxed);
-        match written {
-            Ok(()) => {
-                active_bytes = active_bytes.saturating_add(len as u64);
-                if !closing && active_bytes >= policy.segment_bytes {
-                    run_maintenance(&dir, &policy, &health).await;
-                    active_bytes = fs::metadata(&active_path).map(|m| m.len()).unwrap_or(0);
-                }
-            }
-            Err(_) => {
-                health.write_failures.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-    }
-}
-
-async fn run_maintenance(dir: &Path, policy: &UiLogPolicy, health: &UiLogHealth) {
-    let dir = dir.to_owned();
-    let policy = policy.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        let before = retained_segment_names(&dir);
-        let ok = maintain_store(&dir, &policy);
-        let evictions = before
-            .ok()
-            .zip(retained_segment_names(&dir).ok())
-            .map(|(before, after)| before.difference(&after).count() as u64);
-        (ok, evictions)
-    })
-    .await;
-    health.maintenance_runs.fetch_add(1, Ordering::Relaxed);
-    if !matches!(&result, Ok((true, _))) {
-        health.maintenance_failures.fetch_add(1, Ordering::Relaxed);
-    }
-    match result {
-        Ok((_, Some(evictions))) => {
-            health
-                .evicted_segments
-                .fetch_add(evictions, Ordering::Relaxed);
-        }
-        _ => {
-            health
-                .eviction_observation_failures
-                .fetch_add(1, Ordering::Relaxed);
-        }
-    }
-}
-
 // Count removal of retained closed segments (not rotation/compression).
 // The fallback's fixed-name backup must distinguish replaced inodes.
 fn retained_segment_names(dir: &Path) -> Result<BTreeSet<String>> {
@@ -480,16 +169,6 @@ fn retained_segment_names(dir: &Path) -> Result<BTreeSet<String>> {
         }
     }
     Ok(names)
-}
-
-fn append_ndjson(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut opts = OpenOptions::new();
-    opts.create(true).append(true);
-    #[cfg(unix)]
-    opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    let mut file: File = opts.open(path)?;
-    file.write_all(bytes)?;
-    Ok(())
 }
 
 /// Run Clio `maintain` for native zstd rotation and age/byte pruning.
@@ -578,14 +257,20 @@ fn normalize_surface(raw: Option<&str>) -> &'static str {
     }
 }
 
-fn normalize_level(raw: Option<&str>) -> &'static str {
+fn normalize_level(raw: Option<&str>, default: signal_codes::Level) -> &'static str {
     match raw.map(str::to_ascii_lowercase).as_deref() {
         Some("trace") => "trace",
         Some("debug") => "debug",
+        Some("info") => "info",
         Some("warn" | "warning") => "warning",
         Some("error") => "error",
         Some("critical" | "fatal") => "critical",
-        _ => "info",
+        _ => match default {
+            signal_codes::Level::Debug => "debug",
+            signal_codes::Level::Info => "info",
+            signal_codes::Level::Warning => "warning",
+            signal_codes::Level::Error => "error",
+        },
     }
 }
 
@@ -659,10 +344,11 @@ fn format_record_v1(
         .unwrap_or(now_ms)
         .clamp(now_ms - MAX_PAST_SKEW_MS, now_ms + MAX_FUTURE_SKEW_MS);
     let ts_ms_u64 = u64::try_from(ts_ms.max(0)).unwrap_or(0);
-    let level = if known.is_some() {
-        normalize_level(event.level.as_deref())
-    } else {
+    let unknown = definition.code == SignalCode::SignalsUnknownCode;
+    let level = if unknown {
         "warning"
+    } else {
+        normalize_level(event.level.as_deref(), definition.level)
     };
     let trace_id = event
         .trace_id
@@ -679,10 +365,17 @@ fn format_record_v1(
     fields.insert("owner".into(), Value::String(owner_hash.into()));
     fields.insert("observed_ms".into(), now_ms.into());
 
-    if known.is_none() {
+    if unknown {
+        let submitted = if known.is_none() {
+            event.code.as_str()
+        } else {
+            event.fields["submitted_code"]
+                .as_str()
+                .unwrap_or("invalid_syntax")
+        };
         fields.insert(
             "submitted_code".into(),
-            Value::String(signal_codes::bounded_submitted_code(&event.code)),
+            Value::String(signal_codes::bounded_submitted_code(submitted)),
         );
     } else if let Some(obj) = event.fields.as_object() {
         let mut added = 0usize;
@@ -724,6 +417,11 @@ fn format_record_v1(
     record.insert("level".into(), Value::String(level.into()));
     record.insert("service".into(), Value::String(SERVICE_NAME.into()));
     record.insert("code".into(), Value::String(definition.name.into()));
+    if event.context_only == Some(true) || fields.get("breadcrumb") == Some(&Value::Bool(true)) {
+        // Envelope metadata, not a browser-provided arbitrary field. Keep
+        // the record-v1 outer shape unchanged for older Clio readers.
+        fields.insert("context_only".into(), Value::Bool(true));
+    }
     if let Some(tid) = trace_id {
         record.insert("trace_id".into(), Value::String(tid));
     }
@@ -1351,9 +1049,8 @@ impl Read for DeadlinePipe {
 /// Clio's timestamped segment names carry min/max record timestamps.
 /// Unknown layouts retain a conservative mtime upper bound, never an
 /// invented lower bound. Sort by upper bound before stopping at older files.
-fn segment_bounds(name: &str, meta: &fs::Metadata) -> (i64, i64) {
-    let named = name
-        .strip_prefix("seg-")
+fn named_segment_event_bounds(name: &str) -> Option<(i64, i64)> {
+    name.strip_prefix("seg-")
         .and_then(|rest| {
             rest.strip_suffix(".jsonl.zst")
                 .or_else(|| rest.strip_suffix(".jsonl"))
@@ -1369,8 +1066,11 @@ fn segment_bounds(name: &str, meta: &fs::Metadata) -> (i64, i64) {
                 && seq.bytes().all(|b| b.is_ascii_digit())
                 && parts.next().is_none())
             .then_some((start, end))
-        });
-    if let Some((start, end)) = named {
+        })
+}
+
+fn segment_bounds(name: &str, meta: &fs::Metadata) -> (i64, i64) {
+    if let Some((start, end)) = named_segment_event_bounds(name) {
         return (start.saturating_sub(MAX_PAST_SKEW_MS), end);
     }
     let newest = meta
@@ -1907,6 +1607,7 @@ mod tests {
             build: Some("main-abc123.js".into()),
             events: vec![
                 UiLogEvent {
+                    context_only: None,
                     ts_ms: Some(chrono::Utc::now().timestamp_millis()),
                     level: Some("warn".into()),
                     code: "transcript.scroll.anomaly.unexpected_jump".into(),
@@ -1923,6 +1624,7 @@ mod tests {
                     }),
                 },
                 UiLogEvent {
+                    context_only: None,
                     ts_ms: None,
                     level: Some("info".into()),
                     code: "arbitrary.disallowed".into(),
@@ -1931,6 +1633,7 @@ mod tests {
                     fields: json!({}),
                 },
                 UiLogEvent {
+                    context_only: None,
                     ts_ms: Some(1), // far in the past -> clamped
                     level: Some("debug".into()),
                     code: "richtext.host_swap".into(),
@@ -1953,6 +1656,7 @@ mod tests {
             "network.load.bootstrap",
         ] {
             batch.events.push(UiLogEvent {
+                context_only: None,
                 ts_ms: None,
                 level: Some("info".into()),
                 code: code.into(),
@@ -1961,7 +1665,7 @@ mod tests {
                 fields: json!({ "doc_len": 12, "prompt": "private", "token": "private" }),
             });
         }
-        let admitted = writer.submit("user-principal-1", batch).unwrap();
+        let admitted = writer.submit("user-principal-1", batch).await.unwrap();
         assert_eq!(admitted, UiLogAdmission::Accepted(7));
         writer.drain().await;
         assert_eq!(writer.health().pending_bytes(), 0);
@@ -2025,22 +1729,34 @@ mod tests {
             "batch_id":"immutable-retry","principal":"owner-a",
             "events":[{"code":"network.future_failure","msg":"private error body","fields":{"token":"private"}}]
         });
-        let submit = |principal: &str, body: &Value| {
-            writer.submit(principal, serde_json::from_value(body.clone()).unwrap())
-        };
+        async fn submit(
+            writer: &UiLogWriter,
+            principal: &str,
+            body: &Value,
+        ) -> std::result::Result<UiLogAdmission, &'static str> {
+            writer
+                .submit(principal, serde_json::from_value(body.clone()).unwrap())
+                .await
+        }
         assert_eq!(
-            submit("owner-a", &raw).unwrap(),
+            submit(&writer, "owner-a", &raw).await.unwrap(),
             UiLogAdmission::Accepted(1)
         );
-        assert_eq!(submit("owner-a", &raw).unwrap(), UiLogAdmission::Duplicate);
+        assert_eq!(
+            submit(&writer, "owner-a", &raw).await.unwrap(),
+            UiLogAdmission::Duplicate
+        );
         let mut changed = raw.clone();
         changed["events"][0]["code"] = "network.other".into();
-        assert!(submit("owner-a", &changed).is_err());
-        assert_eq!(submit("owner-b", &raw), Err("UI batch principal changed"));
+        assert!(submit(&writer, "owner-a", &changed).await.is_err());
+        assert_eq!(
+            submit(&writer, "owner-b", &raw).await,
+            Err("UI batch principal changed")
+        );
         let mut other = raw.clone();
         other["principal"] = "owner-b".into();
         assert_eq!(
-            submit("owner-b", &other).unwrap(),
+            submit(&writer, "owner-b", &other).await.unwrap(),
             UiLogAdmission::Accepted(1)
         );
         writer.drain().await;
@@ -2054,6 +1770,95 @@ mod tests {
             assert_eq!(row["fields"]["submitted_code"], "network.future_failure");
             assert_eq!(row["level"], "warning");
         }
+    }
+
+    #[tokio::test]
+    async fn ui_batch_receipt_survives_writer_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let batch = json!({
+            "batch_id":"retry-after-restart","principal":"owner-a",
+            "events":[{"code":"network.http_failed","fields":{"kind":"http"}}]
+        });
+        let writer = UiLogWriter::start(dir.path().into(), UiLogPolicy::default()).unwrap();
+        assert_eq!(
+            writer
+                .submit("owner-a", serde_json::from_value(batch.clone()).unwrap())
+                .await
+                .unwrap(),
+            UiLogAdmission::Accepted(1)
+        );
+        writer.drain().await;
+        drop(writer);
+        let writer = UiLogWriter::start(dir.path().into(), UiLogPolicy::default()).unwrap();
+        assert_eq!(
+            writer
+                .submit("owner-a", serde_json::from_value(batch).unwrap())
+                .await
+                .unwrap(),
+            UiLogAdmission::Duplicate
+        );
+        writer.drain().await;
+        assert_eq!(
+            fs::read_to_string(dir.path().join("active.jsonl"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn ui_writer_does_not_acknowledge_failed_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = UiLogWriter::start(dir.path().into(), UiLogPolicy::default()).unwrap();
+        fs::create_dir(dir.path().join("active.jsonl")).unwrap();
+        let batch = serde_json::from_value(json!({
+            "batch_id":"failed-append","events":[{"code":"network.http_failed"}]
+        }))
+        .unwrap();
+        assert_eq!(
+            writer.submit("owner-a", batch).await.unwrap(),
+            UiLogAdmission::Dropped
+        );
+        writer.drain().await;
+        assert_eq!(writer.health().write_failures(), 1);
+    }
+
+    #[test]
+    fn ui_ingestion_uses_registry_defaults_and_normalizes_explicit_unknowns() {
+        let format = |event: Value| {
+            let event = serde_json::from_value(event).unwrap();
+            serde_json::from_str::<Value>(
+                &format_record_v1(
+                    &event,
+                    1000,
+                    "0000000000000000",
+                    "web",
+                    "desktop",
+                    "fixture",
+                    1,
+                )
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            format(json!({"code":"network.http_failed"}))["level"],
+            "warning"
+        );
+        assert_eq!(
+            format(json!({"code":"network.http_failed","level":"info"}))["level"],
+            "info"
+        );
+        let unknown = format(json!({
+            "code":"signals.unknown_code","level":"info",
+            "fields":{"submitted_code":"not a code"}
+        }));
+        assert_eq!(unknown["level"], "warning");
+        assert_eq!(unknown["fields"]["submitted_code"], "invalid_syntax");
+        let context = format(json!({"code":"network.http_failed","context_only":true}));
+        assert_eq!(context["fields"]["context_only"], true);
+        assert!(context.get("context_only").is_none());
     }
 
     #[test]
@@ -2081,8 +1886,8 @@ mod tests {
         assert!(!backup.exists());
     }
 
-    #[test]
-    fn disabled_writer_drops_silently() {
+    #[tokio::test]
+    async fn disabled_writer_drops_silently() {
         let writer = UiLogWriter::disabled();
         let batch = UiLogBatch {
             batch_id: None,
@@ -2091,6 +1896,7 @@ mod tests {
             surface: None,
             build: None,
             events: vec![UiLogEvent {
+                context_only: None,
                 ts_ms: None,
                 level: None,
                 code: "transcript.scroll.gesture".into(),
@@ -2100,14 +1906,14 @@ mod tests {
             }],
         };
         assert_eq!(
-            writer.submit("user-1", batch).unwrap(),
+            writer.submit("user-1", batch).await.unwrap(),
             UiLogAdmission::Dropped
         );
         assert_eq!(writer.health().dropped_batches(), 1);
     }
 
-    #[test]
-    fn rejects_empty_or_oversized_batches() {
+    #[tokio::test]
+    async fn rejects_empty_or_oversized_batches() {
         let writer = UiLogWriter::disabled();
         let empty = UiLogBatch {
             batch_id: None,
@@ -2117,7 +1923,7 @@ mod tests {
             build: None,
             events: vec![],
         };
-        assert!(writer.submit("user-1", empty).is_err());
+        assert!(writer.submit("user-1", empty).await.is_err());
 
         let too_many = UiLogBatch {
             batch_id: None,
@@ -2127,6 +1933,7 @@ mod tests {
             build: None,
             events: (0..=MAX_EVENTS_PER_BATCH)
                 .map(|_| UiLogEvent {
+                    context_only: None,
                     ts_ms: None,
                     level: None,
                     code: "richtext.edit".into(),
@@ -2136,6 +1943,6 @@ mod tests {
                 })
                 .collect(),
         };
-        assert!(writer.submit("user-1", too_many).is_err());
+        assert!(writer.submit("user-1", too_many).await.is_err());
     }
 }

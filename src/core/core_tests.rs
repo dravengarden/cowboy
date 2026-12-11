@@ -2448,6 +2448,42 @@ fn client_recovery_add(hub: &Hub, session: &str, original: &str) {
     );
 }
 
+#[test]
+fn client_recovery_drafts_require_explicit_individual_delivery() {
+    let sid = "manual-recovery";
+    let hub = hub_with_session(sid);
+    hub.set_status(sid, Status::Busy, None);
+    let caller = crate::prompt_origin::RequestCaller::Person;
+    client_recovery_add(&hub, sid, "native-op");
+    let (_, drafts) = hub.queue_and_drafts(sid, |_| true).unwrap();
+    let id = drafts[0].id.clone();
+    assert!(id.starts_with("recovery-"));
+    // Older Controllers assigned ordinary q IDs to the same recovery cmid.
+    // They must not be bulk sent or scheduled either.
+    hub.inner.sessions.lock().get_mut(sid).unwrap().drafts[0].id = "q-legacy".into();
+    hub.schedule_draft(
+        sid,
+        Some("q-legacy".into()),
+        Some("schedule-op".into()),
+        String::new(),
+        vec![],
+        i64::MAX,
+        Delivery::Back,
+        &caller,
+    );
+    hub.activate_all_drafts(sid, &caller);
+    let (queue, drafts) = hub.queue_and_drafts(sid, |_| true).unwrap();
+    assert!(queue.is_empty());
+    assert_eq!(drafts.len(), 1);
+    assert!(drafts[0].schedule.is_none());
+    hub.inner.sessions.lock().get_mut(sid).unwrap().drafts[0].id = id.clone();
+    hub.activate_draft(sid, &id, Some("new-explicit-op".into()), &caller);
+    let (queue, drafts) = hub.queue_and_drafts(sid, |_| true).unwrap();
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].cmid.as_deref(), Some("new-explicit-op"));
+    assert!(drafts.is_empty());
+}
+
 fn runtime_recovery_park(hub: &Hub, session: &str, original: &str) {
     hub.park_recovery_draft(
         session,

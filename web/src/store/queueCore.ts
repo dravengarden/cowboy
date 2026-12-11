@@ -3,6 +3,7 @@ import { actionErrorMessage } from "../actionErrorMessage";
 import { cachedDeliveryOptions } from "../deliveryPolicy";
 import { durableDeliveryAttempt, sendAfterDurableSnapshot } from "../durableDelivery.ts";
 import { type DeliveryStatus, FROZEN_TIMER_SLACK_MS, UNCONFIRMED_DELIVERY_REASON, deliveryDeadlineDeferred, deliveryStallMs, retryDeliveryAttempt } from "../localFirstDelivery.ts";
+import { nativeDeliveryReason } from "../nativeDeliveryState";
 import { reportClientLog } from "../observability";
 import { productSyncDatabase as syncDatabase } from "../productSyncDatabase";
 import { type Inbound } from "../protocol";
@@ -12,29 +13,35 @@ import { rememberSendImagePreviews } from "../sendImagePreviews";
 import { sessionActionSnapshot } from "../sessionActionWait";
 import { type ArgsOf, type ReplicatedStore, replicatedStore, snapshotPatch } from "@cowboy/state-sync";
 import { DELIVERY_RECHECK_MS, type QValue, type QueuedMessage, SEND_CHECK_MS, SEND_TIMEOUT_MS, contentOf, qMut } from "./types";
-import { clearOptTimers, currentTurns, draftDispatches, holdStorePresentation, isConnected, notify, optTimers, qClients, qFailure, qRestores, qStatus, queuePreviews, rt, setInteractiveState, stallTimers, suppressedInFlight, syncBase } from "./state";
+import { clearOptTimers, currentTurnRequests, currentTurns, draftDispatches, holdStorePresentation, isConnected, notify, optTimers, qClients, qFailure, qNativeReceipts, qRestores, qStatus, queuePreviews, rt, setInteractiveState, stallTimers, suppressedInFlight, syncBase } from "./state";
 import { forgetSettledHeld, persistHeld, queueOutboxPersistence, reportSyncStorageFailure, restoreHeld } from "./replica";
 import { hydrateSession } from "./history";
 import { parkUnconfirmedSend } from "./queueParking";
 
 export function forgetDeliveryFailure(...ids: readonly (string | undefined)[]): void {
   for (const id of ids) {
-    if (id !== undefined) qFailure.delete(id);
+    if (id !== undefined) {
+      qFailure.delete(id);
+      qNativeReceipts.delete(id);
+    }
   }
 }
 
 /** Status belongs to an unresolved operation, not the row it happened to
  * annotate. Rebased edits can carry a stale local status inside their row. */
 export function withDelivery(row: QueuedMessage, status: DeliveryStatus | undefined, id = row.cmid): QueuedMessage {
+  const nativeReceipt = row.currentTurn && status === "failed" && id !== undefined ? qNativeReceipts.get(id) : undefined;
   const failure = status === "failed"
-    ? (id === undefined ? undefined : qFailure.get(id)) ?? UNCONFIRMED_DELIVERY_REASON
+    ? (id === undefined ? undefined : qFailure.get(id)) ??
+      nativeDeliveryReason({ ...row, ...(nativeReceipt !== undefined ? { nativeReceipt } : {}) }) ?? UNCONFIRMED_DELIVERY_REASON
     : undefined;
-  if (row.status === status && row.failure === failure) return row;
-  const { status: _status, failure: _failure, ...content } = row;
+  if (row.status === status && row.failure === failure && row.nativeReceipt === nativeReceipt) return row;
+  const { status: _status, failure: _failure, nativeReceipt: _receipt, ...content } = row;
   return {
     ...content,
     ...(status !== undefined ? { status } : {}),
     ...(failure !== undefined ? { failure } : {}),
+    ...(nativeReceipt !== undefined ? { nativeReceipt } : {}),
   };
 }
 
@@ -429,8 +436,8 @@ export function failDelivery(sessionId: string, statusIds: readonly string[]): v
   for (const { id, row } of failed) {
     qStatus.set(id, "failed");
     if (row?.currentTurn) {
-      if (!qFailure.has(id)) qFailure.set(id, "Delivery unknown. Retry checks the receipt without resending.");
-      currentTurns.finish(id, "unknown");
+      if (!qFailure.has(id)) qFailure.set(id, nativeDeliveryReason(row) ?? UNCONFIRMED_DELIVERY_REASON);
+      if (!currentTurnRequests.has(id)) currentTurns.finish(id, "unknown");
     }
   }
   deliveryDiagnostic("delivery", sessionId, "anomaly.failed", { entry_count: failed.length }, "anomaly");
@@ -539,7 +546,7 @@ function retireDeliveryStatuses(sessionId: string, owned: ReadonlySet<string>): 
   for (const id of deliveryOwners.get(sessionId) ?? []) {
     if (owned.has(id)) continue;
     qStatus.delete(id);
-    qFailure.delete(id);
+    forgetDeliveryFailure(id);
   }
   if (owned.size) deliveryOwners.set(sessionId, owned);
   else deliveryOwners.delete(sessionId);
@@ -559,6 +566,10 @@ function reconcileStallWatchdogs(sessionId: string, active = activeDeliveries(se
       const { id, row, phase } = delivery;
       owned.add(id);
       if (row?.cmid !== undefined) ownedRows.add(row.cmid);
+      // The exact operation owns its bounded HTTP receipt poll, including
+      // time queued behind the preceding native send. WS probes/watchdogs
+      // cannot re-drive or expire the same operation.
+      if (row?.currentTurn && currentTurnRequests.has(id)) continue;
       const delay = deliveryStallMs(phase, connected);
       if (delay === null) continue;
       if (phase === "sending") {

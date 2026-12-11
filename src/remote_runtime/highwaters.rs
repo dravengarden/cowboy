@@ -18,8 +18,8 @@ use tokio::io::AsyncWrite;
 
 use super::{
     Frame, RuntimeEvent, Shared, WorkerState, fail_config_startup, foreign_session,
-    idle_snapshot_guard, native_admission, notice_recovery, reject_foreign_frame,
-    resolve_steering_update, snapshot, sync_config_for_worker, turn_end, write_broker_frame,
+    idle_snapshot_guard, native_admission, notice_recovery, reject_foreign_frame, snapshot,
+    sync_config_for_worker, turn_end, write_broker_frame,
 };
 use crate::runtime_trace::SpanRecord;
 
@@ -280,7 +280,7 @@ fn project_admitted_worker_event(
         super::cache_events::observe(&shared.hub, session_id, worker_epoch, event);
         let auto_permission = snapshot::codex_full_access_permission(shared, session_id, event);
         let is_config_options = matches!(event, RuntimeEvent::ConfigOptions { .. });
-        resolve_steering_update(shared, session_id, event);
+        notice_recovery::resolve_steering_update(shared, session_id, event);
         update_snapshot_from_event(shared, session_id, runtime_seq, event);
         if let RuntimeEvent::Status {
             state: WorkerState::Crashed | WorkerState::Exited,

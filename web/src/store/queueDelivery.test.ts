@@ -9,7 +9,7 @@ import {
   CONNECTED_PENDING_STALL_MS,
   SENDING_STALL_MS,
 } from "../localFirstDelivery";
-import type { Inbound } from "../protocol";
+import type { Envelope, Inbound } from "../protocol";
 import type { ReplicaDelivery } from "../replica";
 import { addDraft, queuedToDraft } from "./queueActions";
 import { handle } from "./inbound";
@@ -20,14 +20,20 @@ import {
   mutateQueueDurably,
   reconcileStallWatchdogsForEverySession,
   restoreQueue,
+  retireEchoedRecoveryDrafts,
 } from "./queueCore";
 import { applyQueuePatch, discardQueued, patchMessage, retryQueued } from "./queueRecovery";
+import { saveHeldDeliveryAsDraft } from "./replica";
 import {
   clearOptTimers,
+  currentTurnRequests,
+  currentTurns,
   optTimers,
   qClients,
   qFailure,
   qLiveGeneration,
+  qNativeReceipts,
+  parkedSends,
   qRestores,
   qStatus,
   queuePreviews,
@@ -185,6 +191,8 @@ afterEach(() => {
   commitQueue(sessionId);
   qStatus.delete(cmid);
   qFailure.delete(cmid);
+  qNativeReceipts.delete(cmid);
+  parkedSends.delete(cmid);
   suppressedInFlight.delete(cmid);
   restoreFixture();
 });
@@ -204,6 +212,224 @@ function queue(local?: LocalPersistence<ClientSnapshot<QValue>>) {
 
 const draft = (): QueuedMessage | undefined => rt.state.drafts.get(sessionId)?.[0];
 const emptyPatch = (version: number): void => applyQueuePatch(sessionId, version, empty, [], true);
+
+const deliveryTarget = { worker_epoch: "epoch-1", turn_id: "turn-1" };
+function nativeRow(id = cmid): QueuedMessage {
+  return { id: `opt-${id}`, cmid: id, text: "native message", attachments: [image], currentTurn: true };
+}
+
+function nativeHttpFixture() {
+  const original = globalThis.fetch;
+  const requests: { url: string; method: string; body?: unknown; reply: ReturnType<typeof Promise.withResolvers<Response>> }[] = [];
+  const arrivals = new Map<number, ReturnType<typeof Promise.withResolvers<void>>>();
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (!url.includes(`/api/sessions/${sessionId}/`) || !(/\/prompt$|\/delivery\//.test(url))) return new Response("", { status: 404 });
+    const reply = Promise.withResolvers<Response>();
+    requests.push({ url, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : undefined, reply });
+    arrivals.get(requests.length)?.resolve();
+    return reply.promise;
+  }) as typeof fetch;
+  return {
+    requests,
+    async arrival(count: number) {
+      if (requests.length >= count) return;
+      const next = Promise.withResolvers<void>();
+      arrivals.set(count, next);
+      await next.promise;
+    },
+    restore() { globalThis.fetch = original; },
+  };
+}
+
+test("native receipt operations coalesce before dispatch and own their deadlines across socket reconnect", async () => {
+  const client = queue();
+  const http = nativeHttpFixture();
+  const second = "native-second";
+  try {
+    currentTurns.stage(cmid, deliveryTarget, false);
+    await mutateQueueDurably(sessionId, "addQueue", { row: nativeRow() }, cmid);
+    await http.arrival(1);
+    const firstWork = currentTurnRequests.get(cmid)!;
+    currentTurns.stage(second, deliveryTarget, true);
+    await mutateQueueDurably(sessionId, "addQueue", { row: nativeRow(second) }, second);
+    const secondWork = currentTurnRequests.get(second)!;
+    for (let i = 0; i < 10; i++) {
+      client.resend();
+      retryQueued(sessionId, cmid);
+      retryQueued(sessionId, second);
+    }
+    // No generic websocket probe or timeout can expire the serialized
+    // HTTP owner, including the operation waiting behind the first.
+    clock.advance(SENDING_STALL_MS * 2);
+    expect(probes).toEqual([]);
+    expect(qStatus.get(cmid)).toBe("sending");
+    expect(qStatus.get(second)).toBe("sending");
+    expect(http.requests).toHaveLength(1);
+    expect(currentTurnRequests.get(second)).toBe(secondWork);
+    connected(false);
+    http.requests[0]!.reply.resolve(Response.json({ status: "not_delivered" }));
+    await firstWork;
+    await http.arrival(2);
+    expect(http.requests.map((r) => r.method)).toEqual(["POST", "POST"]);
+    expect(http.requests[1]!.body).toEqual(expect.objectContaining({
+      operation: second, target: deliveryTarget, delivery: "next_checkpoint",
+    }));
+    http.requests[1]!.reply.resolve(Response.json({ status: "not_delivered" }));
+    await secondWork;
+    connected(true);
+    for (let i = 0; i < 10; i++) {
+      client.resend();
+      retryQueued(sessionId, cmid);
+      retryQueued(sessionId, second);
+    }
+    expect(http.requests).toHaveLength(2);
+    expect(held?.nativeReceipts).toEqual({ [cmid]: "not_delivered", [second]: "not_delivered" });
+    expect(sent).toEqual([]);
+  } finally {
+    http.restore();
+  }
+});
+
+test("a restored unknown steer is observed once and its terminal receipt stops repeated checks", async () => {
+  const row = nativeRow();
+  held = { held: [cmid] };
+  const client = queue({
+    load: () => Promise.resolve({ base: { version: 0, value: empty }, pending: [{ id: cmid, client: sessionId, name: "addQueue", args: { row } }] }),
+    save: () => Promise.resolve(),
+  });
+  const http = nativeHttpFixture();
+  try {
+    await restoreQueue(sessionId);
+    expect(http.requests).toHaveLength(0);
+    for (let i = 0; i < 10; i++) retryQueued(sessionId, cmid);
+    const work = currentTurnRequests.get(cmid)!;
+    await http.arrival(1);
+    expect(http.requests[0]!.method).toBe("GET");
+    http.requests[0]!.reply.resolve(Response.json({ status: "unknown" }));
+    await work;
+    for (let i = 0; i < 10; i++) {
+      retryQueued(sessionId, cmid);
+      client.resend();
+    }
+    expect(http.requests).toHaveLength(1);
+    expect(held?.nativeReceipts).toEqual({ [cmid]: "unknown" });
+    expect(rt.state.queues.get(sessionId)?.[0]?.nativeReceipt).toBe("unknown");
+    expect(sent).toEqual([]);
+  } finally {
+    http.restore();
+  }
+});
+
+for (const outcome of ["not_delivered", "unknown"] as const) {
+  test(`a ${outcome} source-bound steer never removes or clones the source`, async () => {
+    const client = queue();
+    const http = nativeHttpFixture();
+    try {
+      applyQueuePatch(sessionId, 1, { queue: [{ id: "q-source", text: "native message", content: [image.block] }], drafts: [] }, [], true);
+      const consume = { kind: "queued", id: "q-source" } as const;
+      const settled = currentTurns.stage(cmid, deliveryTarget, false, consume)!;
+      await mutateQueueDurably(sessionId, "addQueue", { row: { ...nativeRow(), nativeConsumeSource: consume } }, cmid);
+      const work = currentTurnRequests.get(cmid)!;
+      await http.arrival(1);
+      expect(http.requests[0]!.body).toEqual(expect.objectContaining({ consume_source: consume }));
+      http.requests[0]!.reply.resolve(Response.json({ status: outcome }));
+      await work;
+      expect(await settled).toBe(outcome);
+      expect(client.baseValue().queue.map((r) => r.id)).toEqual(["q-source"]);
+      if (outcome === "not_delivered") expect(client.pending()).toEqual([]);
+      else {
+        await expect(saveHeldDeliveryAsDraft(sessionId, cmid)).rejects.toThrow();
+        expect(client.pending().map((m) => m.id)).toEqual([cmid]);
+      }
+      expect(sent).toEqual([]);
+      expect(draft()).toBeUndefined();
+    } finally {
+      http.restore();
+    }
+  });
+}
+
+async function checkNativeDraftRecovery(fails: boolean): Promise<void> {
+  const row: QueuedMessage = {
+    id: `opt-${cmid}`,
+    cmid,
+    text: "Keep this held steer",
+    attachments: [image],
+    currentTurn: true,
+    nativeDelivery: "current_turn",
+  };
+  const recovery = `recovery-${cmid}`;
+  held = { held: [cmid] };
+  const client = queue({
+    load: () => Promise.resolve({
+      base: { version: 0, value: empty },
+      pending: [{ id: cmid, client: sessionId, name: "addQueue", args: { row } }],
+    }),
+    save: (snapshot) => fails && snapshot.pending.some((m) => m.id === recovery)
+      ? Promise.reject(new Error("write failed"))
+      : Promise.resolve(),
+  });
+  await restoreQueue(sessionId);
+  expect(rt.state.queues.get(sessionId)?.[0]?.status).toBe("failed");
+  expect(sent).toEqual([]);
+  if (fails) {
+    await expect(saveHeldDeliveryAsDraft(sessionId, cmid)).rejects.toThrow();
+    expect(client.pending().map((m) => m.id)).toEqual([cmid]);
+    expect(rt.state.queues.get(sessionId)?.[0]?.attachments).toEqual([image]);
+    expect(sent).toEqual([]);
+    return;
+  }
+  await saveHeldDeliveryAsDraft(sessionId, cmid);
+  expect(client.pending().map((m) => m.id)).toEqual([recovery]);
+  expect(rt.state.queues.get(sessionId)).toBeUndefined();
+  expect(draft()).toEqual(expect.objectContaining({ cmid: recovery, text: row.text, attachments: [image] }));
+  expect(sent).toEqual([expect.objectContaining({
+    type: "add_draft",
+    cmid: recovery,
+    content: [image.block, { type: "text", text: row.text }],
+  })]);
+  // A reconnect and another Return to drafts cannot submit the old steer.
+  await saveHeldDeliveryAsDraft(sessionId, cmid);
+  client.resend();
+  expect(sent.every((frame) => frame.type === "add_draft" && frame.cmid === recovery)).toBe(true);
+}
+
+test("return to drafts preserves a legacy held steer with attachments without replaying it", () => checkNativeDraftRecovery(false));
+
+test("failed recovery draft persistence retains the original native delivery outbox", () => checkNativeDraftRecovery(true));
+
+for (const edited of [false, true]) {
+  test(`late native echo waits for a server draft id and ${edited ? "retains edited attachment bytes" : "retires the unchanged copy"}`, async () => {
+    const row = nativeRow();
+    const recovery = `recovery-${cmid}`;
+    held = { held: [cmid] };
+    queue({
+      load: () => Promise.resolve({
+        base: { version: 0, value: empty },
+        pending: [{ id: cmid, client: sessionId, name: "addQueue", args: { row } }],
+      }),
+      save: () => Promise.resolve(),
+    });
+    const removals: string[] = [];
+    rt.ops.removeDraft = async (_session: string, id: string) => { removals.push(id); };
+    await restoreQueue(sessionId);
+    await saveHeldDeliveryAsDraft(sessionId, cmid);
+    const echo: Envelope = { session_id: sessionId, seq: 1, cmid, kind: "update", update: {
+      sessionUpdate: "user_message_chunk", content: image.block,
+    } };
+    expect(draft()?.id).toBe(`opt-${recovery}`);
+    retireEchoedRecoveryDrafts(sessionId, [echo]);
+    expect(removals).toEqual([]);
+    expect(parkedSends.has(cmid)).toBe(true);
+    applyQueuePatch(sessionId, 2, { queue: [], drafts: [{
+      id: "recovery-q1", cmid: recovery, text: row.text,
+      content: [edited ? { ...image.block, data: "ZGVm" } : image.block, { type: "text", text: row.text }],
+    }] }, [recovery], true);
+    retireEchoedRecoveryDrafts(sessionId, [echo]);
+    expect(removals).toEqual(edited ? [] : ["recovery-q1"]);
+  });
+}
 
 test("an unacknowledged image draft reaches failed, retries by the same id, and settles on its row receipt", async () => {
   const client = queue();

@@ -1,4 +1,4 @@
-import { apiFetch, apiParseJson } from "../api/httpClient";
+import { apiFetch, apiFetchText, apiParseJson } from "../api/httpClient";
 import { AuthApiError } from "../auth/authApi";
 
 export type AutomationApprovalAction = "approve" | "reject" | "resume_circuit" | "archive";
@@ -149,7 +149,7 @@ async function fetchAutomationJson<T>(path: string, init?: RequestInit): Promise
       ...init?.headers,
     },
   });
-  const text = await response.text();
+  const text = await apiFetchText(response, true);
   if (!response.ok) {
     let code: string | undefined;
     let message = response.statusText || "Request failed";

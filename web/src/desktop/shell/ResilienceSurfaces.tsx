@@ -7,6 +7,7 @@ import { ModalLayer, Overlay } from "../../ui/workbench";
 import { ToastSurface, type ToastAction } from "../../ui/toast";
 import { desktopShortcutCaps } from "../commands/DesktopKeycap";
 import { useUiTokens } from "../../ui/primitives/useUiTokens";
+import { canCheckDelivery, nativeDeliveryReason, priorSendPreservation } from "../../nativeDeliveryState";
 import {
   type ShellUpdate,
   type UncertainEffect,
@@ -144,15 +145,21 @@ export function DesktopHoldUnconfirmedNotice({
   draft: () => void;
   discard: () => void;
 }) {
+  const advice = nativeDeliveryReason(message);
+  const checkable = canCheckDelivery(message);
   return (
-    <Notice tone={reason === "timeout" ? "warning" : "error"} title="HOLD UNCONFIRMED">
+    <Notice tone={reason === "timeout" ? "warning" : "error"}
+      title={message.nativeReceipt === "not_delivered" ? "NOT DELIVERED" : "HOLD UNCONFIRMED"}>
       <Stack gap={uiSize(6)}>
         <MessageCard message={message} />
+        {advice && <Box sx={{ fontSize: UI_TYPE.sm }}>{advice}</Box>}
         <Stack direction="row" flexWrap="wrap" gap={uiSize(4)}>
-          <Action variant="primary" shortcut="␣." onClick={retry}>
-            Retry send
-          </Action>
-          <Action onClick={draft}>Return to drafts</Action>
+          {checkable && (
+            <Action variant="primary" shortcut="␣." dataAttributes={{ "data-held-retry": "true" }} onClick={retry}>
+              {message.currentTurn ? "Check receipt" : "Retry send"}
+            </Action>
+          )}
+          {!message.nativeConsumeSource && <Action variant={checkable ? "secondary" : "primary"} onClick={draft}>Return to drafts</Action>}
           <Action variant="danger" onClick={discard}>
             Discard ›
           </Action>
@@ -177,20 +184,24 @@ export function DesktopPriorSendModal({
   retry,
   ignore,
 }: PriorSendProps) {
-  const keys = useResilienceModalKeys(ignore, retry, !saving);
+  const checkable = rows.filter(canCheckDelivery);
+  const hasNative = rows.some((row) => row.currentTurn);
+  const keys = useResilienceModalKeys(ignore, () => { if (checkable.length) retry(); }, !saving);
   return (
     <ModalLayer onDismiss={saving ? () => {} : dismiss} closeOnEscape={!saving}>
       <Overlay
         intent="confirm"
         size="compact"
         title={rows.length === 1 ? "Previous message unconfirmed" : "Previous messages unconfirmed"}
-        subtitle="Ignored messages are preserved in Drafts"
+        subtitle={priorSendPreservation(rows)}
         onClose={saving ? undefined : dismiss}
         footer={
           <>
-            <Action variant="secondary" shortcut="R" disabled={saving} onClick={retry}>
-              Retry old
-            </Action>
+            {checkable.length > 0 && (
+              <Action variant="secondary" shortcut="R" disabled={saving} onClick={retry}>
+                {hasNative ? (checkable.every((row) => row.currentTurn) ? "Check receipt" : "Retry / check") : "Retry old"}
+              </Action>
+            )}
             <Action
               variant="primary"
               shortcut="⌘↵"

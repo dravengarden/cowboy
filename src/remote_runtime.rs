@@ -2617,25 +2617,6 @@ fn worker_status(state: WorkerState) -> Status {
     }
 }
 
-fn resolve_steering_update(shared: &Shared, session_id: &str, event: &RuntimeEvent) {
-    if let RuntimeEvent::Update { update, .. } = event
-        && update
-            .get("sessionUpdate")
-            .and_then(serde_json::Value::as_str)
-            == Some(crate::runtime_wire::STEERING_RESULT_UPDATE)
-        && let (Some(cmid), Some(outcome)) = (
-            update.get("cmid").and_then(serde_json::Value::as_str),
-            update.get("outcome").and_then(serde_json::Value::as_str),
-        )
-        && let Some(waiter) = shared
-            .steering
-            .lock()
-            .remove(&(session_id.to_owned(), cmid.to_owned()))
-    {
-        let _ = waiter.send(outcome.to_owned());
-    }
-}
-
 fn recoverable_live_worker_error(
     hub: &Hub,
     session_id: &str,

@@ -2,6 +2,7 @@ import type { ArgsOf } from "@cowboy/state-sync";
 import { type Attachment, buildContentBlocks } from "../attachments";
 import { type DeliveryOrigin, type DeliveryStatus, SENDING_STALL_MS } from "../localFirstDelivery.ts";
 import { type MobileReviewState, mobileReviewMutators } from "../mobileReviewState";
+import type { NativeDeliveryState } from "../nativeDeliveryState";
 import { type ClientCapacity, type ConfigOption, type ContentBlock, type DraftSchedule, type Envelope, type MachineSummary, type SessionMeta, type WireDeliveryOrigin } from "../protocol";
 import { type DraftActivation, type QueueValue, type QueuedSendArgs, queueMutators } from "../queueMutators.ts";
 import { type OrderList, type TitleMap } from "../sessionDerivation";
@@ -30,9 +31,8 @@ export interface ErrorNotice {
 /// commands; it never drains or serializes locally. `id` is assigned by the
 /// daemon; `attachments` are reconstructed from the wire content blocks for
 /// display / re-edit.
-export interface QueuedMessage extends WrapUpOutboxFields {
+export interface QueuedMessage extends WrapUpOutboxFields, NativeDeliveryState {
   /** Local-only native delivery intent; restored outboxes only read its receipt. */
-  currentTurn?: boolean;
   nativeDelivery?: "current_turn" | "next_checkpoint" | "interrupt";
   id: string;
   text: string;

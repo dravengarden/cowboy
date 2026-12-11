@@ -9,6 +9,7 @@ import { deliveryCaption, requestPromptDelivery, usePromptDestination } from "./
 import { loadRecoveredDraft } from "../../documents/loadRecoveredDraft";
 import { useEffect, useRef, useState } from "react";
 import type { DeliveryTarget } from "../../currentTurnDelivery";
+import { canCheckDelivery } from "../../nativeDeliveryState";
 import { rt } from "../../store/state";
 import { sameQueuedContent } from "../../store/types";
 
@@ -324,7 +325,7 @@ function useListCommands(
       ...pendingRowCommands(kind),
       {
         id: `pending.${kind}.retryHeld`,
-        title: "Retry held message",
+        title: "Retry or check held message",
         group: "Pending messages",
         contexts: ["prompt"],
         regions: [region],
@@ -563,6 +564,25 @@ function useListDelivery(
   };
 }
 
+function requestPendingRetry(destination: ReturnType<typeof usePromptDestination>, sessionId: string, row: QueuedMessage, id: string): void {
+  if (row.currentTurn) {
+    retryQueued(sessionId, id);
+    return;
+  }
+  if (!row.schedule)
+    requestPromptDelivery(destination, {
+      sessionId,
+      text: row.text,
+      attachmentCount: row.attachments.length,
+      mode: deliveryCaption("retry"),
+      valid: () =>
+        (rt.state.queues.get(sessionId) ?? []).some(
+          (live) => live.id === row.id && sameQueuedContent(live, row),
+        ),
+      send: () => retryQueued(sessionId, id),
+    });
+}
+
 export function usePendingListController(props: PendingListProps) {
   const { sessionId, kind, items } = props;
   const queued = kind === "queued";
@@ -601,31 +621,22 @@ export function usePendingListController(props: PendingListProps) {
   });
   const drain = useQueueDrainControls(props, connected, manual);
   const destination = usePromptDestination();
-  const requestRetry = (row: QueuedMessage, id: string): void => {
-    if (!row.schedule)
-      requestPromptDelivery(destination, {
-        sessionId,
-        text: row.text,
-        attachmentCount: row.attachments.length,
-        mode: deliveryCaption("retry"),
-        valid: () =>
-          (rt.state.queues.get(sessionId) ?? []).some(
-            (live) => live.id === row.id && sameQueuedContent(live, row),
-          ),
-        send: () => retryQueued(sessionId, id),
-      });
-  };
+  const requestRetry = (row: QueuedMessage, id: string) => requestPendingRetry(destination, sessionId, row, id);
   const retry = (row: QueuedMessage): void => {
     if (row.cmid && !row.schedule) requestRetry(row, row.cmid);
   };
   const remove = (row: QueuedMessage): void => setConfirmation({ row, action: "remove" });
   const delivery = useListDelivery(props, listRef, manual);
   const returnToDrafts = (row: QueuedMessage): void => {
+    if (row.currentTurn) {
+      if (row.status === "failed" && row.cmid && !row.nativeConsumeSource)
+        run(() => saveHeldDeliveryAsDraft(sessionId, row.cmid!));
+      return;
+    }
     if (
       !queued ||
       desktopCompositionActive() ||
       row.schedule ||
-      row.currentTurn ||
       row.id === props.activeEditId ||
       (getRemoteQueueEditing(sessionId) === row.id && manual.manual.current !== row.id)
     )
@@ -676,9 +687,13 @@ export function usePendingListController(props: PendingListProps) {
     drain.togglePause,
     () => {
       const row = focusedFailed();
-      if (row && !row.currentTurn) resolveShellAction({ hold: holdNotice(row) }, "␣.").action?.();
+      if (row?.currentTurn && canCheckDelivery(row)) retry(row);
+      else if (row && !row.currentTurn) resolveShellAction({ hold: holdNotice(row) }, "␣.").action?.();
     },
-    () => props.open && !!focusedFailed(),
+    () => {
+      const row = focusedFailed();
+      return props.open && row !== undefined && canCheckDelivery(row);
+    },
     connected,
   );
   const confirm = (): void => {

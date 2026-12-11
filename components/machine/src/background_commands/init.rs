@@ -5,8 +5,8 @@
 //! PID 2, forwards `SIGTERM`/`SIGINT`/`SIGHUP`, reaps zombies, and reports
 //! exact exit status over a status pipe.
 
-use crate::failure_signals::observe_standalone;
-use signal_codes::SignalCode;
+#[cfg(target_os = "linux")]
+use super::evidence::{InitPhase, observe_init};
 use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
@@ -17,15 +17,6 @@ use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::storage::{RunnerSpecV1, SCHEMA_VERSION};
-
-#[cfg(target_os = "linux")]
-fn observe_init_report(result: std::io::Result<()>, phase: &'static str) {
-    observe_standalone(
-        result.map_err(Into::into),
-        SignalCode::CowboyBackgroundCommandPersistenceFailed,
-        phase,
-    );
-}
 
 /// Internal hidden subcommand executed by `--bg-runner`.
 pub const BG_INIT_SUBCOMMAND: &str = "__bg-init";
@@ -139,6 +130,7 @@ fn run_inner(args: &[std::ffi::OsString]) -> Result<i32> {
     let mut ready_fd: Option<RawFd> = None;
     let mut go_fd: Option<RawFd> = None;
     let mut status_fd: Option<RawFd> = None;
+    let mut evidence_fd: Option<RawFd> = None;
 
     let mut idx = 0;
     while idx < args.len() {
@@ -156,6 +148,7 @@ fn run_inner(args: &[std::ffi::OsString]) -> Result<i32> {
             "--ready-fd" => ready_fd = Some(next()?.to_string_lossy().parse()?),
             "--go-fd" => go_fd = Some(next()?.to_string_lossy().parse()?),
             "--status-fd" => status_fd = Some(next()?.to_string_lossy().parse()?),
+            "--evidence-fd" => evidence_fd = Some(next()?.to_string_lossy().parse()?),
             other => anyhow::bail!("unknown __bg-init flag {other}"),
         }
         idx += 1;
@@ -167,6 +160,17 @@ fn run_inner(args: &[std::ffi::OsString]) -> Result<i32> {
     let ready_fd = ready_fd.context("missing --ready-fd")?;
     let go_fd = go_fd.context("missing --go-fd")?;
     let status_fd = status_fd.context("missing --status-fd")?;
+    let mut evidence = if let Some(fd) = evidence_fd {
+        ensure!(
+            fd > 2 && ![pid_fd, ready_fd, go_fd, status_fd].contains(&fd),
+            "invalid init evidence descriptor"
+        );
+        let file = own_fd(fd);
+        rustix::io::fcntl_setfd(&file, rustix::io::FdFlags::CLOEXEC)?;
+        Some(file)
+    } else {
+        None
+    };
 
     let spec_bytes = fs::read(&spec_path).context("reading RunnerSpecV1")?;
     let spec: RunnerSpecV1 = serde_json::from_slice(&spec_bytes).context("parsing RunnerSpecV1")?;
@@ -199,7 +203,12 @@ fn run_inner(args: &[std::ffi::OsString]) -> Result<i32> {
             // Report PID 1's host PID to `--bg-runner`, then close inherited
             // child pipe ends so EOF reflects PID 1's lifetime.
             let mut pid_file = own_fd(pid_fd);
-            observe_init_report(pid_file.write_all(&pid1.to_le_bytes()), "init_pid");
+            observe_init(
+                pid_file.write_all(&pid1.to_le_bytes()),
+                InitPhase::Pid,
+                &mut evidence,
+            );
+            drop(evidence);
             drop(pid_file);
             drop(own_fd(ready_fd));
             drop(own_fd(go_fd));
@@ -210,7 +219,15 @@ fn run_inner(args: &[std::ffi::OsString]) -> Result<i32> {
         raw::Fork::Child => {
             // We are PID 1 inside the new PID namespace.
             drop(own_fd(pid_fd));
-            if let Err(err) = run_pid1(&spec, &scratch_tmp, uid, ready_fd, go_fd, status_fd) {
+            if let Err(err) = run_pid1(
+                &spec,
+                &scratch_tmp,
+                uid,
+                ready_fd,
+                go_fd,
+                status_fd,
+                evidence,
+            ) {
                 let _ = writeln!(std::io::stderr(), "cowboy __bg-init pid1 failed: {err:#}");
                 raw::exit_immediate(126);
             }
@@ -282,6 +299,7 @@ fn run_pid1(
     ready_fd: RawFd,
     go_fd: RawFd,
     status_fd: RawFd,
+    mut evidence: Option<File>,
 ) -> Result<()> {
     use super::raw;
 
@@ -328,7 +346,11 @@ fn run_pid1(
     mask_external_sockets(spec, &run_user)?;
 
     // Strictly post-mask: close extra FDs, chdir into verified cwd, set NoNewPrivs.
-    raw::close_fds_except(&[0, 1, 2, ready_fd, go_fd, status_fd]).context("closing extra fds")?;
+    let mut keep = vec![0, 1, 2, ready_fd, go_fd, status_fd];
+    if let Some(file) = &evidence {
+        keep.push(file.as_raw_fd());
+    }
+    raw::close_fds_except(&keep).context("closing extra fds")?;
     std::env::set_current_dir(&spec.cwd)
         .with_context(|| format!("chdir {}", spec.cwd.display()))?;
     raw::prctl_set_no_new_privs().context("PR_SET_NO_NEW_PRIVS")?;
@@ -354,27 +376,7 @@ fn run_pid1(
     raw::block_signals(&tracked).context("blocking PID-1 signals")?;
     let sigfd = raw::signalfd_create(&tracked).context("creating PID-1 signalfd")?;
 
-    // Prepare execve arguments before fork so child does zero allocations.
-    let shell_c = raw::path_cstring(&spec.shell)?;
-    let argv: Vec<CString> = if let Some(override_argv) = &spec.argv_override {
-        ensure!(!override_argv.is_empty(), "argv_override cannot be empty");
-        override_argv
-            .iter()
-            .map(|arg| CString::new(arg.as_str()).map_err(anyhow::Error::from))
-            .collect::<Result<Vec<_>>>()?
-    } else {
-        vec![
-            shell_c.clone(),
-            CString::new("-c")?,
-            CString::new(spec.command.as_str())?,
-        ]
-    };
-    let mut envp = Vec::with_capacity(spec.environment.len());
-    for (k, v) in &spec.environment {
-        if !k.contains('\0') && !v.contains('\0') {
-            envp.push(CString::new(format!("{k}={v}"))?);
-        }
-    }
+    let (shell_c, argv, envp) = command_arguments(spec)?;
 
     let pid2 = match raw::fork().context("forking PID-2 shell")? {
         raw::Fork::Child => {
@@ -382,6 +384,7 @@ fn run_pid1(
             let _ = raw::setpgid_self();
             drop(sigfd);
             drop(own_fd(status_fd));
+            drop(evidence); // No diagnostic channel in the task process.
             let err = raw::execve(&shell_c, &argv, &envp);
             let _ = writeln!(
                 std::io::stderr(),
@@ -412,7 +415,11 @@ fn run_pid1(
                         let report = decode_wait_status(raw_status);
                         let mut line = serde_json::to_vec(&report)?;
                         line.push(b'\n');
-                        observe_init_report(status_file.write_all(&line), "init_status");
+                        observe_init(
+                            status_file.write_all(&line),
+                            InitPhase::Status,
+                            &mut evidence,
+                        );
                         drop(status_file);
                         return Ok(());
                     }
@@ -421,6 +428,34 @@ fn run_pid1(
             _ => {}
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn command_arguments(spec: &RunnerSpecV1) -> Result<(CString, Vec<CString>, Vec<CString>)> {
+    use super::raw;
+    // Prepare execve arguments before fork so child does zero allocations.
+    let shell_c = raw::path_cstring(&spec.shell)?;
+    let argv: Vec<CString> = if let Some(override_argv) = &spec.argv_override {
+        ensure!(!override_argv.is_empty(), "argv_override cannot be empty");
+        override_argv
+            .iter()
+            .map(|arg| CString::new(arg.as_str()).map_err(anyhow::Error::from))
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        vec![
+            shell_c.clone(),
+            CString::new("-c")?,
+            CString::new(spec.command.as_str())?,
+        ]
+    };
+    let mut envp = Vec::with_capacity(spec.environment.len());
+    for (k, v) in &spec.environment {
+        if !k.contains('\0') && !v.contains('\0') {
+            envp.push(CString::new(format!("{k}={v}"))?);
+        }
+    }
+
+    Ok((shell_c, argv, envp))
 }
 
 #[cfg(target_os = "linux")]

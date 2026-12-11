@@ -29,8 +29,13 @@ fn query(day: i64, service: Option<&str>) -> Query {
 fn normalize_code(raw: &str, submitted: Option<&str>) -> (String, Option<String>) {
     let registered = SignalCode::parse(raw);
     let code = registered.unwrap_or(SignalCode::SignalsUnknownCode);
-    let unknown = (code == SignalCode::SignalsUnknownCode)
-        .then(|| bounded_submitted_code(submitted.unwrap_or(raw)));
+    let unknown = (code == SignalCode::SignalsUnknownCode).then(|| {
+        bounded_submitted_code(submitted.unwrap_or(if raw == code.as_str() {
+            "identity_unavailable"
+        } else {
+            raw
+        }))
+    });
     (code.as_str().into(), unknown)
 }
 
@@ -92,6 +97,8 @@ async fn metrics(
         &mut issues,
     );
     let mut rows = Vec::new();
+    let mut unknown_count = 0u64;
+    let mut unknown_failures = 0u64;
     for (group, series) in data.groups {
         let mut parts = group.splitn(3, '/');
         let (Some(service), Some("logs"), Some(event)) = (parts.next(), parts.next(), parts.next())
@@ -101,6 +108,12 @@ async fn metrics(
         // Browser OTLP is not a global diagnostic. The local scoped reader
         // handles it separately; never disclose another owner's counts.
         if matches!(service, "cowboy-web" | "cowboy-client-aggregate") {
+            continue;
+        }
+        if event == SignalCode::SignalsUnknownCode.as_str() {
+            unknown_count = unknown_count.saturating_add(series.count);
+            unknown_failures =
+                unknown_failures.saturating_add(series.warnings.saturating_add(series.errors));
             continue;
         }
         let (code, submitted_code) = normalize_code(event, None);
@@ -115,6 +128,18 @@ async fn metrics(
             failures: series.warnings.saturating_add(series.errors),
             lost: 0,
         });
+    }
+    if unknown_count > 0 {
+        let (details, detail_issues) = unknown_details(source, day, service).await;
+        issues.extend(detail_issues);
+        append_unknown_details(
+            &mut rows,
+            &mut issues,
+            &source.name,
+            details,
+            unknown_count,
+            unknown_failures,
+        );
     }
     let traffic = rows.iter().map(|r| r.count).sum();
     Ok((
@@ -149,7 +174,13 @@ fn entry_row(entry: Entry, source: &str, ui: bool) -> Option<Row> {
         &entry.event,
         entry
             .attributes
-            .get("cowboy.signal.submitted_code")
+            .get(
+                signal_codes::tracing_field("submitted_code")
+                    .expect("registered submitted_code projection"),
+            )
+            // Read existing Browser OTLP records written before the canonical
+            // projection was used. Never collapse their retained identities.
+            .or_else(|| entry.attributes.get("submitted_code"))
             .and_then(serde_json::Value::as_str),
     );
     let build = if ui {
@@ -178,6 +209,117 @@ fn entry_row(entry: Entry, source: &str, ui: bool) -> Option<Row> {
         failures: u64::from(entry.severity >= 13),
         lost: 0,
     })
+}
+
+/// Aggregate counts group by event name on every supported Machine version.
+/// Recover distinct unknown identities through the existing bounded detail
+/// protocol instead of changing that wire contract.
+async fn unknown_details(
+    source: &Source,
+    day: i64,
+    service: Option<&str>,
+) -> (Vec<Row>, Vec<String>) {
+    let mut query = query(day, service);
+    query.event = Some(SignalCode::SignalsUnknownCode.as_str().into());
+    let mut rows = BTreeMap::<_, Row>::new();
+    let mut issues = Vec::new();
+    let mut complete = false;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    for _ in 0..8 {
+        let response = match tokio::time::timeout_at(
+            deadline,
+            source.execute(Operation::Query {
+                query: query.clone(),
+            }),
+        )
+        .await
+        {
+            Ok(response) => response,
+            Err(_) => {
+                issues.push("unknown_identity_deadline".into());
+                break;
+            }
+        }
+        .and_then(|value| serde_json::from_value::<Page>(value).map_err(Into::into));
+        let page = match response {
+            Ok(page) if page.schema == "cowboy.logs.page/v1" => page,
+            Ok(_) => {
+                issues.push("unknown_identity_page_invalid".into());
+                break;
+            }
+            Err(error) => {
+                super::report_api_failure("unknown_identity", &error);
+                break;
+            }
+        };
+        if !page.coverage.issues.is_empty() {
+            issues.push("unknown_identity_source_incomplete".into());
+        }
+        for entry in page.items {
+            if matches!(
+                entry.service.as_str(),
+                "cowboy-web" | "cowboy-client-aggregate"
+            ) {
+                continue;
+            }
+            if let Some(row) = entry_row(entry, &source.name, false) {
+                if row.submitted_code.as_deref() == Some("identity_unavailable") {
+                    issues.push("unknown_identity_missing".into());
+                }
+                let key = (row.key(), row.build.clone(), row.path.clone());
+                if rows.len() >= MAX_ROWS && !rows.contains_key(&key) {
+                    issues.push("unknown_identity_group_limit".into());
+                    break;
+                }
+                let aggregate = rows.entry(key).or_insert_with(|| Row {
+                    count: 0,
+                    failures: 0,
+                    ..row.clone()
+                });
+                aggregate.count = aggregate.count.saturating_add(row.count);
+                aggregate.failures = aggregate.failures.saturating_add(row.failures);
+            }
+        }
+        query.after = page.next_cursor;
+        if query.after.is_none() {
+            complete = !page.coverage.truncated;
+            break;
+        }
+    }
+    if !complete {
+        issues.push("unknown_identity_scan_incomplete".into());
+    }
+    (rows.into_values().collect(), issues)
+}
+
+fn append_unknown_details(
+    rows: &mut Vec<Row>,
+    issues: &mut Vec<String>,
+    source: &str,
+    details: Vec<Row>,
+    count: u64,
+    failures: u64,
+) {
+    let observed = details.iter().map(|row| row.count).sum::<u64>();
+    let observed_failures = details.iter().map(|row| row.failures).sum::<u64>();
+    if observed != count || observed_failures != failures {
+        issues.push("unknown_identity_counts_incomplete".into());
+    }
+    rows.extend(details);
+    if observed < count {
+        let remaining = count - observed;
+        rows.push(Row {
+            source: source.into(),
+            owner: None,
+            code: SignalCode::SignalsUnknownCode.as_str().into(),
+            submitted_code: Some("identity_unavailable".into()),
+            build: None,
+            path: String::new(),
+            count: remaining,
+            failures: failures.saturating_sub(observed_failures).min(remaining),
+            lost: 0,
+        });
+    }
 }
 
 /// Bounded provenance read using the same cursor protocol. A partial scan
@@ -217,6 +359,9 @@ async fn local_provenance(
                 issues.push("source_owner_missing".into());
                 continue;
             };
+            if row.submitted_code.as_deref() == Some("identity_unavailable") {
+                issues.push("unknown_identity_missing".into());
+            }
             let key = (row.key(), row.build.clone(), row.path.clone());
             if groups.len() >= MAX_ROWS && !groups.contains_key(&key) {
                 issues.push("source_group_limit".into());
@@ -273,7 +418,7 @@ fn append(day: &mut Day, result: anyhow::Result<(Vec<Row>, Coverage)>, source: &
     }
 }
 
-pub(super) async fn collect(state: &AppState, day: i64, settled_at_ms: i64) -> Day {
+pub(super) async fn collect(state: &AppState, day: i64, settled_at_ms: i64) -> Option<Day> {
     let mut out = Day {
         day,
         rows: Vec::new(),
@@ -282,6 +427,52 @@ pub(super) async fn collect(state: &AppState, day: i64, settled_at_ms: i64) -> D
         settled_at_ms: Some(settled_at_ms),
         expected_sources: vec!["controller".into(), "ui-otlp".into(), "ui".into()],
     };
+    // Settle the UI writer before collecting remote evidence. A busy FIFO
+    // barrier is not a finalized incomplete day: retry the scheduler tick.
+    if state.ui_logs.dir().is_some() {
+        let report = match state
+            .ui_logs
+            .read_settled_day(day * DAY_MS, (day + 1) * DAY_MS)
+            .await
+        {
+            Ok(Some(report)) => Ok(report),
+            Ok(None) => return None,
+            Err(error) => Err(error),
+        };
+        append(
+            &mut out,
+            report.map(|report| {
+                let rows: Vec<_> = report
+                    .counts
+                    .into_iter()
+                    .map(|(key, count)| Row {
+                        source: "ui".into(),
+                        owner: Some(key.owner),
+                        code: key.code,
+                        submitted_code: key.submitted_code,
+                        build: Some(key.build),
+                        path: key.path,
+                        count: count.count,
+                        failures: count.failures,
+                        lost: count.lost,
+                    })
+                    .collect();
+                let traffic = rows.iter().map(|r| r.count).sum();
+                (
+                    rows,
+                    Coverage {
+                        source: "ui".into(),
+                        complete: report.complete,
+                        traffic,
+                        issues: report.issues,
+                    },
+                )
+            }),
+            "ui",
+        );
+    } else {
+        out.coverage.push(Coverage::unavailable("ui", "disabled"));
+    }
     if let Some(dir) = state.logs_dir.as_ref() {
         let source = Source {
             name: "controller".into(),
@@ -329,70 +520,8 @@ pub(super) async fn collect(state: &AppState, day: i64, settled_at_ms: i64) -> D
         out.coverage
             .push(Coverage::unavailable("ui-otlp", "disabled"));
     }
-    if let Some(dir) = state.ui_logs.dir().map(Path::to_path_buf) {
-        let report = tokio::task::spawn_blocking(move || {
-            cowboy::ui_logs::read_daily_signals(&dir, day * DAY_MS, (day + 1) * DAY_MS)
-        })
-        .await;
-        let result = report
-            .map_err(anyhow::Error::from)
-            .and_then(|result| result)
-            .map(|result| {
-                let rows: Vec<_> = result
-                    .counts
-                    .into_iter()
-                    .map(|(key, count)| Row {
-                        source: "ui".into(),
-                        owner: Some(key.owner),
-                        code: key.code,
-                        submitted_code: key.submitted_code,
-                        build: Some(key.build),
-                        path: key.path,
-                        count: count.count,
-                        failures: count.failures,
-                        lost: count.lost,
-                    })
-                    .collect();
-                let traffic = rows.iter().map(|r| r.count).sum();
-                let coverage = Coverage {
-                    source: "ui".into(),
-                    complete: result.complete,
-                    traffic,
-                    issues: result.issues,
-                };
-                (rows, coverage)
-            });
-        append(&mut out, result, "ui");
-        let health = state.ui_logs.health();
-        if (health.write_failures() > 0
-            || health.dropped_batches() > 0
-            || health.maintenance_failures() > 0
-            || health.eviction_observation_failures() > 0
-            || health.evicted_segments() > 0)
-            && let Some(coverage) = out.coverage.last_mut()
-        {
-            coverage.complete = false;
-            coverage.issues.push("ui_writer_reported_loss".into());
-        }
-        if let Some(coverage) = out.coverage.last_mut() {
-            if health
-                .started_at_ms()
-                .is_none_or(|started| started > day * DAY_MS)
-            {
-                coverage.complete = false;
-                coverage.issues.push("ui_writer_lifetime_unproven".into());
-            }
-            if health.pending_bytes() > 0 {
-                coverage.complete = false;
-                coverage.issues.push("ui_writer_unsettled".into());
-            }
-        }
-    } else {
-        out.coverage.push(Coverage::unavailable("ui", "disabled"));
-    }
-
     collect_machines(state, &mut out).await;
-    out
+    Some(out)
 }
 
 async fn collect_machines(state: &AppState, day: &mut Day) {
@@ -525,4 +654,60 @@ pub(super) fn observe_builds(state: &AppState, builds: &mut Builds, at: i64) -> 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unknown_entry(attribute: &str, submitted: &str) -> Entry {
+        Entry {
+            id: "1".repeat(32),
+            observed_ms: 1,
+            timestamp_ms: 1,
+            signal: "logs".into(),
+            severity: 13,
+            event: SignalCode::SignalsUnknownCode.as_str().into(),
+            service: "cowboy-machine".into(),
+            session: String::new(),
+            machine: String::new(),
+            environment: String::new(),
+            trace_id: String::new(),
+            duration_ms: None,
+            body: String::new(),
+            attributes: BTreeMap::from([(attribute.into(), submitted.into())]),
+            metric: None,
+            protobuf: vec![],
+        }
+    }
+
+    #[test]
+    fn unknown_identity_aggregate_preserves_distinct_legacy_and_canonical_rows() {
+        let details = vec![
+            entry_row(
+                unknown_entry("submitted_code", "future.first"),
+                "machine:fixture",
+                false,
+            )
+            .unwrap(),
+            entry_row(
+                unknown_entry("cowboy.signal.submitted_code", "future.second"),
+                "machine:fixture",
+                false,
+            )
+            .unwrap(),
+        ];
+        assert_ne!(details[0].key(), details[1].key());
+        let mut rows = Vec::new();
+        let mut issues = Vec::new();
+        append_unknown_details(&mut rows, &mut issues, "machine:fixture", details, 3, 3);
+        assert_eq!(rows.iter().map(|row| row.count).sum::<u64>(), 3);
+        assert_eq!(
+            rows.iter()
+                .filter_map(|row| row.submitted_code.as_deref())
+                .collect::<Vec<_>>(),
+            vec!["future.first", "future.second", "identity_unavailable"]
+        );
+        assert!(issues.contains(&"unknown_identity_counts_incomplete".into()));
+    }
 }

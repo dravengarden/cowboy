@@ -138,6 +138,39 @@ fn capture_paths<'a>(triage: &mut Triage, rows: impl Iterator<Item = &'a Row>) {
     triage.paths = paths.into_iter().take(128).collect();
 }
 
+fn compare_acknowledgement(triage: &mut Triage, day: &Day, key: &str, p: Policy) {
+    if !day.complete() {
+        return;
+    }
+    let rows = || day.rows.iter().filter(|row| row.key() == key);
+    let count = rows()
+        .map(|row| {
+            if row.submitted_code.is_some() || p.owner == "unassigned" {
+                row.count
+            } else {
+                row.failures
+            }
+        })
+        .sum();
+    let Some(current) = AcknowledgementEvidence::from_day(day, count) else {
+        return;
+    };
+    // A legacy/incomplete acknowledgement or a changed source inventory
+    // has no comparable rate. Establish a new baseline, not a false reopen.
+    if triage
+        .acknowledgement
+        .as_ref()
+        .is_some_and(|prior| prior.sources == current.sources && prior.count != current.count)
+    {
+        triage.status = Status::Open;
+        triage.last_count = count;
+        capture_paths(triage, rows());
+        triage.acknowledgement = None;
+    } else {
+        triage.acknowledgement = Some(current);
+    }
+}
+
 pub(super) fn apply_day(ledger: &mut Ledger, mut day: Day) {
     let number = day.day;
     if ledger.days.last().is_some_and(|last| last.day >= number) {
@@ -168,9 +201,6 @@ pub(super) fn apply_day(ledger: &mut Ledger, mut day: Day) {
             .triage
             .entry(key)
             .or_insert_with(|| Triage::new(row, number));
-        if matches!(triage.status, Status::Acknowledged { count: old } if old != count) {
-            triage.status = Status::Open;
-        }
         if matches!(triage.status, Status::Open) && actionable(row, p, failures) {
             capture_paths(triage, rows.iter().copied());
         }
@@ -221,12 +251,7 @@ pub(super) fn apply_day(ledger: &mut Ledger, mut day: Day) {
                 triage.status = Status::Open;
                 triage.reopened = true;
             }
-            Status::Acknowledged { count }
-                if triage.last_seen_day != number && *count != 0 && latest.complete() =>
-            {
-                triage.status = Status::Open;
-                triage.last_count = 0;
-            }
+            Status::Acknowledged { .. } => compare_acknowledgement(triage, latest, key, p),
             _ => {}
         }
     }
@@ -260,7 +285,7 @@ pub(super) fn findings(
         && previous
             .windows(2)
             .all(|pair| pair[0].day + 1 == pair[1].day)
-        && previous.iter().all(|past| past.complete());
+        && previous.iter().all(|past| past.comparable_to(day));
     let mut baseline = BTreeMap::<String, u64>::new();
     for row in previous
         .iter()
@@ -370,6 +395,11 @@ pub(super) fn update(
                 count: t.last_count,
             };
             t.reopened = false;
+            t.acknowledgement = ledger
+                .days
+                .iter()
+                .find(|day| day.day == t.last_seen_day)
+                .and_then(|day| AcknowledgementEvidence::from_day(day, t.last_count));
         }
         "fixed_pending_confirm" => {
             let p = policy(&t.code);

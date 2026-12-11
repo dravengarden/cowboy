@@ -13,9 +13,13 @@ fn cause(error: &anyhow::Error) -> String {
     }
 }
 
+pub(crate) fn report(error: &anyhow::Error, code: SignalCode, phase: &'static str) {
+    record_failure(code, phase, &cause(error));
+}
+
 pub(crate) fn observe<T>(result: anyhow::Result<T>, code: SignalCode, phase: &'static str) {
     if let Err(error) = result {
-        record_failure(code, phase, &cause(&error));
+        report(&error, code, phase);
     }
 }
 
@@ -24,7 +28,7 @@ pub(crate) fn observed<T>(
     code: SignalCode,
     phase: &'static str,
 ) -> anyhow::Result<T> {
-    result.inspect_err(|error| record_failure(code, phase, &cause(error)))
+    result.inspect_err(|error| report(error, code, phase))
 }
 
 pub(crate) fn observe_io<T>(result: std::io::Result<T>, code: SignalCode, phase: &'static str) {
@@ -37,23 +41,47 @@ pub(crate) fn observe_io<T>(result: std::io::Result<T>, code: SignalCode, phase:
     }
 }
 
-/// Standalone background init/runner can execute before logging is installed.
-/// Also put the bounded cause into their existing stderr evidence channel.
+/// Runner-only: record the bounded cause in the configured Machine store
+/// without initializing capture in the single-threaded PID init helper.
+pub(crate) fn report_standalone(
+    directory: &std::path::Path,
+    code: SignalCode,
+    phase: &'static str,
+    classified: &str,
+) {
+    if let Err(error) =
+        crate::logs::append_standalone_failure(directory.to_owned(), code, phase, classified)
+    {
+        // Preserve the existing stderr fallback when the diagnostic store
+        // itself cannot accept a record; never include an error's Display.
+        use std::io::Write as _;
+        let sink = cause(&error);
+        signal_codes::discard(
+            writeln!(
+                std::io::stderr(),
+                "event_name={} phase={phase} error_kind={classified} evidence_sink={sink}",
+                code.as_str()
+            ),
+            DiscardReason::ChannelClosed,
+        );
+    }
+}
+
+pub(crate) fn observed_standalone<T>(
+    result: anyhow::Result<T>,
+    code: SignalCode,
+    phase: &'static str,
+    directory: &std::path::Path,
+) -> anyhow::Result<T> {
+    result.inspect_err(|error| report_standalone(directory, code, phase, &cause(error)))
+}
 pub(crate) fn observe_standalone<T>(
     result: anyhow::Result<T>,
     code: SignalCode,
     phase: &'static str,
+    directory: &std::path::Path,
 ) {
     if let Err(error) = result {
-        use std::io::Write as _;
-        let cause = cause(&error);
-        record_failure(code, phase, &cause);
-        if let Err(error) = writeln!(
-            std::io::stderr(),
-            "event_name={} phase={phase} error_kind={cause}",
-            code.as_str(),
-        ) {
-            record_failure(code, "stderr_report", &io_cause(&error));
-        }
+        report_standalone(directory, code, phase, &cause(&error));
     }
 }
