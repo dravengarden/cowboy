@@ -122,7 +122,8 @@ Host-only `tools/ovh-machine-host-release.sh` with `.#cowboy-machine-release`
 - The owner refuses to activate an older revision, so there is no in-runbook
   rollback. Recovery needs a decision: a Falcon host change that passes the
   real state directory, or a Machine fix for a trusted symlinked state root.
-  Codex was not converged on Falcon.
+  The `matrix-plugin-converge.timer` run at 16:01Z installed Codex 3.6.113
+  on Falcon (`falcon-codex-3-6-113-converge`, `completed`).
 
 ## Not done
 
