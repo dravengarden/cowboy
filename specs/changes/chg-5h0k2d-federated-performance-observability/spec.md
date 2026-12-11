@@ -208,7 +208,7 @@ Each descriptor declares:
 | Field group | Required content |
 | --- | --- |
 | capability/target | stable capability ID, lane (client_resource or server_resource), allowed observing roles/scopes and source/metric families, supported host PlatformTarget and/or explicit client OS/engine/form-factor/container/native capability; runtime versus execution placement distinguished |
-| driver binding | `isolated_host` closed released operation and exact private artifact/dependencies, OR client data-only `embedded` finite registered driver ID/ABI and exact accepted Web/native build/component hash bindings; no caller-supplied code/command/path |
+| driver binding | `isolated_host` closed released operation and exact private artifact/dependencies, OR client data-only `embedded_client` finite registered driver ID/ABI and exact accepted Web/native build/component hash bindings; no caller-supplied code/command/path |
 | evidence | shared dictionary revision/digest and exact allowed metric/label cells, sample/interval/rollup schema, coverage and producer verdict/rule revisions, source placement/retention policy requirement, optional scoped detail capability; no arbitrary point labels |
 | cost contract | admitted producer budget revision; precise declared per-capability/platform cadence, concurrent work, callback/wall/in-flight/points/batch/bytes/queue/retention ceilings and applicable CPU/footprint/I/O/transport/interaction or server-path overhead ceilings; closed units, missing mandatory budget invalid |
 | acceptance | digest of immutable independently measured acceptance receipt(s) for exact driver artifact, component/build/platform/engine/capability/workload/budget revision, actual measurements and valid tracks; signatures bind descriptor, artifact and evidence digest, no self-asserted pass or cyclic generation hash |
@@ -1538,7 +1538,7 @@ means enabled. Exact identity, component/driver/platform/build binding; max 32 c
 and 256 metric IDs per payload, finite source/scope/family and dictionary revision.
 Provider-owned code in plugins; isolated closed server host operation plus generic lease-gated
 preallocated typed fact ports (no Plugin executable callback in Core/per-event IPC), or exact
-release-bound client embedded driver with trusted main-frame live grant/actual build validation; no arbitrary code loading, command, path, broad
+release-bound client `embedded_client` driver with trusted main-frame live grant/actual build validation; no arbitrary code loading, command, path, broad
 host/credential access or privilege. Client lazy Web module/ signed native build component
 selected by serving Service's installed generation and live principal/build/capability; no
 per-client install, downloaded code/native executable or extra native/idle/flush owner.
