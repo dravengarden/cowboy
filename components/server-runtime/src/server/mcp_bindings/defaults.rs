@@ -158,7 +158,23 @@ pub fn launch_mcp(
             reason.as_deref().unwrap_or("preparing the session policy")
         );
     }
-    super::launch_mcp(hub, session)
+    let plan = super::launch_mcp(hub, session)?;
+    if crate::store::eval_facts::capture::enabled() && !session.system {
+        use crate::store::eval_facts::capture::observations::{
+            SessionContext, prompt_footprint_for,
+        };
+        let overrides = hub.session_experiment_overrides(&session.id);
+        let context = SessionContext::from_meta(session).with_mcp_config(overrides.as_ref(), None);
+        let (tools, instructions) = cowboy::agent_mcp::resident_footprint();
+        prompt_footprint_for(&session.id, || context.clone(), "matrix_mcp_tools", tools);
+        prompt_footprint_for(
+            &session.id,
+            || context,
+            "matrix_mcp_instructions",
+            instructions,
+        );
+    }
+    Ok(plan)
 }
 
 async fn pin(state: &AppState, session: &str, value: &str) -> Result<Vec<Binding>, String> {

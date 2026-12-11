@@ -12,8 +12,17 @@ use parking_lot::Mutex;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
 use super::AppState;
+use crate::core::SessionMeta;
 use crate::machine_protocol::MachineCommand;
 use crate::machine_protocol::memory_relay::{Identity, Request, Response};
+use crate::store::eval_facts::capture::{
+    self, ExperimentExposure,
+    observations::{self, SessionContext},
+};
+use crate::store::experiments::{
+    ExperimentMcpCallFact, ExposureState, McpCallMode, McpCallStatus, McpDiscoverySource,
+    McpProducerKind, McpServerKind, SessionExperimentAssignmentRecord, sha256_hex,
+};
 
 /// Slightly beyond the home Machine's own deadlines, so that one answers first.
 const TURN_DEADLINE: Duration = Duration::from_secs(9);
@@ -91,34 +100,27 @@ fn session_machine_workspace(
 fn identity(
     state: &AppState,
     machine_id: &str,
-    session_id: &str,
-) -> Result<(Identity, i32), &'static str> {
-    let meta = state
-        .hub
-        .session_info(session_id)
-        .ok_or("unknown session")?
-        .meta;
+    meta: Option<&SessionMeta>,
+) -> Result<Identity, &'static str> {
+    let meta = meta.ok_or("unknown session")?;
     if meta.machine_id != machine_id {
         return Err("session runs on another Machine");
     }
     if meta.system {
         return Err("system sessions have no memory");
     }
-    let switches = super::launch_extensions(&state.hub, &meta);
+    let switches = super::launch_extensions(&state.hub, meta);
     if !switches.memory_tools && !switches.memory_recall {
         return Err("memory is off for this session");
     }
-    let (machine, workspace) = session_machine_workspace(&meta)?;
-    Ok((
-        Identity {
-            provider: meta.provider,
-            session: meta.id,
-            machine,
-            workspace,
-            surface_id: None,
-        },
-        i32::try_from(meta.active_agent_no).map_err(|_| "invalid agent number")?,
-    ))
+    let (machine, workspace) = session_machine_workspace(meta)?;
+    Ok(Identity {
+        provider: meta.provider.clone(),
+        session: meta.id.clone(),
+        machine,
+        workspace,
+        surface_id: None,
+    })
 }
 
 pub async fn handle(
@@ -130,18 +132,47 @@ pub async fn handle(
 ) -> Response {
     let gate = state.hub.agent_advance_gate(session_id);
     let _agent = gate.lock().await;
-    if !state.hub.matches_runtime_agent(session_id, agent_no) {
-        return Response {
+    let info = state.hub.session_info(session_id);
+    let meta = info.as_ref().map(|info| &info.meta);
+    let recall = request.path == "/v1/context";
+    let agent_matches = state.hub.matches_runtime_agent(session_id, agent_no);
+    let response = if agent_matches {
+        handle_relay(state, machine_id, session_id, meta, request).await
+    } else {
+        Response {
             status: 403,
             body: "session agent changed".into(),
-        };
+        }
+    };
+    if recall && let Some(meta) = meta.filter(|meta| meta.machine_id == machine_id) {
+        observations::prompt_footprint_for(
+            session_id,
+            || {
+                let mut context = SessionContext::from_meta(meta);
+                if !agent_matches {
+                    context.envelope.agent_no = None;
+                }
+                context
+            },
+            "memory_relay_recall",
+            response.body.len(),
+        );
     }
+    response
+}
+
+async fn handle_relay(
+    state: &Arc<AppState>,
+    machine_id: &str,
+    session_id: &str,
+    meta: Option<&SessionMeta>,
+    request: Request,
+) -> Response {
     let started = std::time::Instant::now();
-    let req_is_mcp = request.is_mcp_path();
-    let req_body = request.body.clone();
-    match relay(state, machine_id, session_id, request).await {
-        Ok((response, bound_assignment, effective_path, producer)) => {
-            if req_is_mcp {
+    let req_body = request.is_mcp_path().then(|| request.body.clone());
+    match relay(state, machine_id, session_id, meta, request).await {
+        Ok((response, bound_assignment, effective_path)) => {
+            if let (Some(req_body), Some(meta)) = (req_body, meta) {
                 record_memory_relay_telemetry(
                     state,
                     &effective_path,
@@ -149,7 +180,7 @@ pub async fn handle(
                     &response,
                     bound_assignment.as_ref(),
                     started.elapsed(),
-                    producer,
+                    meta,
                 )
                 .await;
             }
@@ -192,12 +223,6 @@ fn refusal_response(reason: &str) -> Response {
     }
 }
 
-struct RelayProducer {
-    session_id: String,
-    provider: String,
-    agent_no: i32,
-}
-
 // The experiment layer, server kind, and event-id domain are durable
 // Matrix telemetry identifiers, independent of the Zion backend name.
 async fn record_memory_relay_telemetry(
@@ -205,29 +230,21 @@ async fn record_memory_relay_telemetry(
     req_path: &str,
     req_body: &str,
     response: &Response,
-    bound_assignment: Option<&crate::store::experiments::SessionExperimentAssignmentRecord>,
+    bound_assignment: Option<&SessionExperimentAssignmentRecord>,
     elapsed: Duration,
-    producer: RelayProducer,
+    meta: &SessionMeta,
 ) {
-    let Some(store) = state.store.as_ref() else {
-        return;
-    };
-    let RelayProducer {
-        session_id,
-        provider,
-        agent_no,
-    } = producer;
     let msg: serde_json::Value = serde_json::from_str(req_body).unwrap_or_default();
     let rpc_method = msg["method"].as_str().unwrap_or("");
     let (tool_name, mode, inner_op) = match rpc_method {
         "initialize" | "tools/list" | "resources/list" | "server/discover" => (
             "other".to_owned(),
-            crate::store::experiments::McpCallMode::Discovery,
+            McpCallMode::Discovery,
             "tools.list".to_owned(),
         ),
         "tools/call" => {
             let tool = msg["params"]["name"].as_str().unwrap_or("other");
-            let mode = crate::store::experiments::McpCallMode::Direct;
+            let mode = McpCallMode::Direct;
             let op = match tool {
                 "memory_search" => "memory.search",
                 "memory_get" => {
@@ -246,23 +263,14 @@ async fn record_memory_relay_telemetry(
         _ => return,
     };
 
-    if response.status == 200
-        && let Some(assign) = bound_assignment
-        && assign.exposure_state == crate::store::experiments::ExposureState::AssignedPending
-    {
-        let _ = store
-            .mark_session_assignment_exposed(
-                &assign.session_id,
-                assign.session_created_at_ms,
-                &assign.experiment_id,
-            )
-            .await;
-    }
-
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let session_created_at_ms = bound_assignment.map_or(0, |a| a.session_created_at_ms);
+    let session_id = &meta.id;
+    let session_created_at_ms = bound_assignment
+        .map(|assignment| assignment.session_created_at_ms)
+        .or(meta.created_at_ms)
+        .unwrap_or_default();
     let rpc_id = msg["id"].to_string();
-    let event_id = crate::store::experiments::sha256_hex(&format!(
+    let event_id = sha256_hex(&format!(
         "matrix-relay:{session_id}:{req_path}:{rpc_method}:{rpc_id}:{now_ms}"
     ))[..32]
         .to_owned();
@@ -274,25 +282,25 @@ async fn record_memory_relay_telemetry(
             .and_then(serde_json::Value::as_bool)
             == Some(true);
     let truncated = response.body.contains("\"truncated\":true");
-    let help_topic = if mode == crate::store::experiments::McpCallMode::Help {
+    let help_topic = if mode == McpCallMode::Help {
         msg["params"]["arguments"]["help"]
             .as_str()
             .map(str::to_owned)
     } else {
         None
     };
-    let fact = crate::store::experiments::ExperimentMcpCallFact {
-        agent_no,
-        session_id,
+    let fact = ExperimentMcpCallFact {
+        agent_no: i32::try_from(meta.active_agent_no).unwrap_or(1),
+        session_id: meta.id.clone(),
         session_created_at_ms,
-        producer_kind: crate::store::experiments::McpProducerKind::MachineMemoryRelay,
+        producer_kind: McpProducerKind::MachineMemoryRelay,
         event_id,
         subagent_id: None,
         occurred_at_ms: now_ms,
         ingested_at_ms: now_ms,
-        provider,
+        provider: meta.provider.clone(),
         model_bucket: "other".to_owned(),
-        server: crate::store::experiments::McpServerKind::Matrix,
+        server: McpServerKind::Matrix,
         tool_name,
         mode,
         inner_op,
@@ -300,15 +308,15 @@ async fn record_memory_relay_telemetry(
         help_topic,
         is_repeat_help: false,
         is_paginated: false,
-        discovery_source: if mode == crate::store::experiments::McpCallMode::Discovery {
-            Some(crate::store::experiments::McpDiscoverySource::Live)
+        discovery_source: if mode == McpCallMode::Discovery {
+            Some(McpDiscoverySource::Live)
         } else {
             None
         },
         status: if is_error {
-            crate::store::experiments::McpCallStatus::Error
+            McpCallStatus::Error
         } else {
-            crate::store::experiments::McpCallStatus::Ok
+            McpCallStatus::Ok
         },
         error_code: is_error.then(|| "unavailable".to_owned()),
         truncated,
@@ -316,11 +324,21 @@ async fn record_memory_relay_telemetry(
         duration_ms: i64::try_from(elapsed.as_millis()).unwrap_or(0),
         safety_flag: None,
     };
-    crate::logs::wait_cache::record_mcp_call(&fact);
-    if bound_assignment.is_some() {
-        let _ = store
-            .insert_experiment_mcp_call_facts_batch(std::slice::from_ref(&fact))
-            .await;
+    if capture::enabled() {
+        let overrides = state.hub.session_experiment_overrides(&meta.id);
+        let context = SessionContext::from_meta(meta).with_mcp_config(overrides.as_ref(), None);
+        if let Some(observation) = observations::mcp_call(&fact, context) {
+            observation.emit();
+        }
+    }
+    if let Some(store) = &state.store {
+        crate::logs::wait_cache::record_mcp_call(&fact);
+        if let Some(assignment) = bound_assignment {
+            let exposure = (response.status == 200
+                && assignment.exposure_state == ExposureState::AssignedPending)
+                .then(|| ExperimentExposure::from(assignment));
+            let _ = capture::submit_experiment(store, fact, exposure).await;
+        }
     }
 }
 
@@ -328,23 +346,14 @@ async fn relay(
     state: &Arc<AppState>,
     machine_id: &str,
     session_id: &str,
+    meta: Option<&SessionMeta>,
     mut request: Request,
-) -> Result<
-    (
-        Response,
-        Option<crate::store::experiments::SessionExperimentAssignmentRecord>,
-        String,
-        RelayProducer,
-    ),
-    &'static str,
-> {
+) -> Result<(Response, Option<SessionExperimentAssignmentRecord>, String), &'static str> {
     request.validate().map_err(|_| "invalid request")?;
-    let (mut identity, agent_no) = identity(state, machine_id, session_id)?;
-    let producer = RelayProducer {
-        session_id: identity.session.clone(),
-        provider: identity.provider.clone(),
-        agent_no,
-    };
+    let mut identity = identity(state, machine_id, meta)?;
+    let _agent_no = meta
+        .and_then(|meta| i32::try_from(meta.active_agent_no).ok())
+        .ok_or("invalid agent number")?;
     if request.path == "/mcp/blitz" {
         return Err("retired_matrix_surface");
     }
@@ -419,7 +428,7 @@ async fn relay(
     };
     state.extensions.memory.pending.lock().remove(&request_id);
     let response = response.ok_or("the memory home Machine did not answer")?;
-    Ok((response, bound_assignment, effective_path, producer))
+    Ok((response, bound_assignment, effective_path))
 }
 
 /// Validate and apply a session's assigned `matrix_mcp` target to the outbound

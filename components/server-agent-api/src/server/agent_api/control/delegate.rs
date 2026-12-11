@@ -398,7 +398,7 @@ pub(super) async fn admit(
     let owner = &auth.principal.user_id;
     let account = provider_accounts::resolve_for_create(&state.accounts, owner, provider, None)
         .await
-        .map_err(|code| gate::account_unavailable(state, owner, code))?;
+        .map_err(|code| gate::account_unavailable(state, parent, preset, owner, code))?;
     gate::check_quota(state, parent, owner, &account).await?;
     let runtime = resolve_runtime(state, auth, parent, create, Some(&account)).await?;
     create["body"]["runtime_machine_id"] = json!(runtime);

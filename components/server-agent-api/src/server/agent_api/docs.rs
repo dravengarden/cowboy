@@ -441,6 +441,7 @@ mod tests {
             ledger: &ledger,
             exposure: crate::agent_api::HelpExposure::ALL,
             observed_ops: Default::default(),
+            observed_skills: Default::default(),
             observed_help_topic: Default::default(),
             observed_paginated: Default::default(),
             reserved_relays: Default::default(),

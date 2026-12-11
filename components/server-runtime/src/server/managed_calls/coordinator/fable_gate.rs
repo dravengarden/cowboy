@@ -88,6 +88,14 @@ pub(super) async fn admit_review_fable(
         .labels
         .get(crate::managed_calls::review::RISK)
         .map_or("undeclared", String::as_str);
+    super::super::selection::emit_routed(
+        meta,
+        None,
+        request,
+        provider,
+        Some(preset_id),
+        ERROR_CODE,
+    );
     tracing::info!(
         event_name = signal_codes::SignalCode::CowboyReviewRouted.as_str(),
         request_id = %request.request_id,

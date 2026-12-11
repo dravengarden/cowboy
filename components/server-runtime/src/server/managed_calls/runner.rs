@@ -183,7 +183,7 @@ async fn advance(
     match store.advance_managed_call(previous, &next).await {
         Ok(advanced) => {
             if advanced {
-                outcome::record(&next);
+                outcome::record(&next, &state.hub);
                 if next.state.terminal() {
                     super::wait_observation::settled(state, &next);
                 }
@@ -1335,7 +1335,7 @@ async fn withdraw_unstarted(state: &AppState, store: &Store, record: &Record) ->
         .unwrap_or(false)
     {
         if let Some(cancelled) = steps.last() {
-            outcome::record(cancelled);
+            outcome::record(cancelled, &state.hub);
             if cancelled.state.terminal() {
                 super::wait_observation::settled(state, cancelled);
             }

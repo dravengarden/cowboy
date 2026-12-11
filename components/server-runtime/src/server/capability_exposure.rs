@@ -237,6 +237,7 @@ pub fn refusal(capability: Capability, meta: &SessionMeta) -> (&'static str, &'s
             "Use your native file search and read tools (rg, grep, Grep, Read) instead.",
         ),
     };
+    crate::store::eval_facts::capture::observations::capability_refused(meta, capability.as_str());
     tracing::info!(
         event_name = signal_codes::SignalCode::CowboyCapabilityRefused.as_str(),
         capability = capability.as_str(),

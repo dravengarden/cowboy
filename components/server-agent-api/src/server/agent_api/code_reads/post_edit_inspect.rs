@@ -70,6 +70,20 @@ fn reply_response(reply: PostEditInspectReply) -> Response {
 
 fn log_canary_refusal(request: &PostEditInspectRequest, reason: &str) {
     if let Some(canary_id) = &request.canary_inspect_id {
+        use crate::store::eval_facts::capture::{
+            self,
+            observations::{SessionContext, post_edit},
+        };
+        if capture::enabled() {
+            post_edit(
+                SessionContext::identified(&request.session_id),
+                "inspect",
+                Some(&request.request_id),
+                "refused",
+                None,
+                None,
+            );
+        }
         tracing::info!(
             event_name = signal_codes::SignalCode::CowboyCodePostEditInspect.as_str(),
             session_id = %request.session_id,
@@ -597,6 +611,22 @@ async fn run_inspect_fenced(
         payload["deliver"] == true,
     );
     if let Some(canary_id) = &request.canary_inspect_id {
+        use crate::store::eval_facts::capture::{
+            self,
+            observations::{SessionContext, post_edit},
+        };
+        if capture::enabled() {
+            post_edit(
+                SessionContext::from_meta(&info.meta),
+                "inspect",
+                Some(&request.request_id),
+                "projected",
+                i64::try_from(start.elapsed().as_millis()).ok(),
+                payload["diagnostics"]
+                    .as_array()
+                    .and_then(|items| i64::try_from(items.len()).ok()),
+            );
+        }
         tracing::info!(
             event_name = signal_codes::SignalCode::CowboyCodePostEditInspect.as_str(),
             session_id = %request.session_id,
