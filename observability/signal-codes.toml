@@ -2784,6 +2784,7 @@ channel = "ui"
 owner = "web/src/api/httpClient.ts"
 disposition = "fix"
 description = "Product HTTP request or decoding failed"
+locked_by = ["web/src/api/httpClient.test.ts::records_typed_http_failures_by_kind"]
 fingerprint = ["route_class", "kind", "status"]
 fields = { route_class = "string", status = "integer", kind = "string", duration_ms = "number", attempt = "integer" }
 
@@ -2865,5 +2866,14 @@ channel = "tracing"
 owner = "components/server-accounts/src/server/provider_accounts/usage/portable/renewal.rs"
 disposition = "fix"
 description = "Portable renewal journal could not be read or written"
+fingerprint = ["phase", "error_kind"]
+fields = { phase = "string", error_kind = "string", reason = "string" }
+
+[codes."cowboy.signal_digest.failed"]
+level = "error"
+channel = "tracing"
+owner = "components/server-runtime/src/server/signal_digest"
+disposition = "fix"
+description = "Signal digest collection, checkpoint or notice failed"
 fingerprint = ["phase", "error_kind"]
 fields = { phase = "string", error_kind = "string", reason = "string" }

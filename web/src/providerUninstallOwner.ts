@@ -66,7 +66,7 @@ function validPlan(
  * cancels a confirmed request. The Service still checks actor/impact/expiry.
  */
 export function createProviderUninstallOwner(
-  fetch: (url: string, init?: RequestInit) => Promise<Response>,
+  request: (url: string, init?: RequestInit) => Promise<Response>,
   now: () => number = Date.now,
 ) {
   const dialog = createProviderDialogOwner<
@@ -91,7 +91,7 @@ export function createProviderUninstallOwner(
         "prepare",
         "Could not prepare Provider uninstall",
         async () => {
-          const response = await fetch(
+          const response = await request(
             `/api/machines/${encodeURIComponent(machine)}/plugins/${
               encodeURIComponent(plugin)
             }/uninstall-plan`,
@@ -159,7 +159,7 @@ export function createProviderUninstallOwner(
         return;
       }
       await lease.run("confirm", "Provider uninstall failed", async () => {
-        const response = await fetch(
+        const response = await request(
           `/api/machines/${encodeURIComponent(plan.machine_id)}/plugins/${
             encodeURIComponent(plan.plugin_id)
           }/uninstall`,

@@ -8,7 +8,7 @@ use serde::Serialize;
 pub enum ConfigWriteClass {
     /// Editable by the Owner via `configuration.service_set` or host CLI.
     Standard,
-    /// Protected policy setting: only mutable via host-level `cowboy config apply`.
+    /// Protected policy or host-wiring setting: only mutable via host-level `cowboy config apply`.
     /// Agent/MCP callers (including Owner-backed sessions) are denied for both
     /// writes and resets-to-default (`null`).
     OperatorHostOnly,
@@ -17,7 +17,7 @@ pub enum ConfigWriteClass {
 impl super::Field {
     #[must_use]
     pub fn write_class(&self) -> ConfigWriteClass {
-        if self.key.starts_with("experiments.") {
+        if self.key.starts_with("experiments.") || self.key == "diagnostics.signal_source_catalog" {
             ConfigWriteClass::OperatorHostOnly
         } else {
             ConfigWriteClass::Standard

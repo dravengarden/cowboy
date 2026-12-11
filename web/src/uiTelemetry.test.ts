@@ -1,4 +1,4 @@
-import { UI_DOMAIN_EVENTS, type UiSignalCode } from "./signalCodes.generated";
+import { SignalCodes, UI_DOMAIN_EVENTS, type UiSignalCode } from "./signalCodes.generated";
 import { test } from "bun:test";
 import type { SpoolState, BoundSpool } from "./uiSignalSpool";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
@@ -329,4 +329,18 @@ test("permanent rejection drops poison batch and reports the bounded cause", asy
   await client.flush();
   assertEquals(bodies[1]?.events[0]?.code, "signals.client_dropped");
   assertEquals(bodies[1]?.events[0]?.fields, { count: 1, cause: "rejected", channel: "ui" });
+});
+
+test("ordinary traffic cannot consume the reserved failure ring", async () => {
+  const sent: UiTelemetryBatchPayload[] = [];
+  const client = new UiTelemetryClient({
+    rateBudgetPerDomain: 1,
+    scheduleIdle: () => () => {},
+    send: (_url, body) => { sent.push(JSON.parse(body)); },
+  });
+  client.record("network", "info", SignalCodes.NetworkHttpCompleted, "traffic");
+  client.record("network", "info", SignalCodes.NetworkHttpCompleted, "more traffic");
+  client.record("network", "warn", SignalCodes.NetworkHttpFailed, "failure");
+  await client.flush();
+  assert(sent.flatMap((batch) => batch.events).some((event) => event.code === SignalCodes.NetworkHttpFailed));
 });

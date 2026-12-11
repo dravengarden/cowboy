@@ -1,4 +1,4 @@
-import { apiFetchJson } from "../api/httpClient";
+import { apiFetchJson, type ApiFetchOptions } from "../api/httpClient";
 import type { ProductCache } from "../productSyncDatabase";
 import type { ClientSnapshot, LocalPersistence } from "@cowboy/state-sync";
 import { whenBackgroundTransferAllowed } from "../network/bandwidth";
@@ -42,7 +42,7 @@ export interface RepositoryOptions {
     id: string,
     check: (stored: ClientSnapshot<DraftDocument | null> | null) => boolean,
   ): Promise<boolean>;
-  request(path: string, init?: RequestInit): Promise<Response>;
+  request(path: string, init?: ApiFetchOptions): Promise<Response>;
   signal: AbortSignal;
   /** One-line user notice, e.g. a version kept as a separate draft. */
   notify?(message: string): void;
@@ -64,7 +64,7 @@ export function createDraftHistoryClient(request: RepositoryOptions["request"]) 
   /** The History list, newest first, without content. A Controller older
    * than the index answers 404; its full list then fills the cache too. */
   async function historyIndex(id: string): Promise<DraftSnapshotSummary[]> {
-    const response = await request(historyPath(id, "/index"));
+    const response = await request(historyPath(id, "/index"), { expectedStatuses: [404] });
     if (response.status === 404) {
       const legacy = await request(historyPath(id));
       if (!legacy.ok) throw new Error("Could not load recovery history");

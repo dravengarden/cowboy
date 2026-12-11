@@ -25,7 +25,11 @@ pub use capture::{Context, Guard, directory, init};
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub use capture::{forward_runtime, init_stderr};
 pub use data::now_ms;
+#[cfg(feature = "full")]
+pub use data::{Entry, Metrics, Page, Query};
 pub use reason::{agent_stderr, error_reason, failure_reason, text_reason};
+#[cfg(feature = "full")]
+pub use source::{Backend, Operation, Source, load_sources};
 #[cfg(feature = "full")]
 pub use storage::SqliteStore;
 

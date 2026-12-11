@@ -60,7 +60,6 @@ export function updateMachineMaintenanceRaw(
 
 export function fetchTrashPreferencesRaw(signal?: AbortSignal): Promise<Response> {
   return apiFetch("/api/preferences/trash", {
-    expectedStatuses: [409, 428],
     cache: "no-store",
     ...(signal === undefined ? {} : { signal }),
   });
@@ -72,6 +71,7 @@ export function savePreferencesRaw(
   signal?: AbortSignal,
 ): Promise<Response> {
   return apiFetch("/api/preferences", {
+    expectedStatuses: [409, 428],
     method: "PUT",
     ...(signal === undefined ? {} : { signal }),
     headers: { "Content-Type": "application/json", "x-cowboy-dataset": datasetId },

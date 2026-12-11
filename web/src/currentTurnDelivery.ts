@@ -127,7 +127,7 @@ export async function deliverCurrentTurn(
     nextCheckpoint?: boolean;
     consumeSource?: { kind: "draft" | "queued"; id: string };
   } | null,
-  request: typeof fetch = apiFetch,
+  request: typeof apiFetch = apiFetch,
 ): Promise<CurrentTurnOutcome> {
   const root = `/api/sessions/${encodeURIComponent(session)}`;
   const deadline = Date.now() + 35_000;
@@ -135,6 +135,7 @@ export async function deliverCurrentTurn(
   try {
     let response = payload === null
       ? await request(`${root}/delivery/${encodeURIComponent(operation)}`, {
+        expectedStatuses: [404],
         signal: AbortSignal.timeout(5000),
       })
       : await request(`${root}/prompt`, {
@@ -170,7 +171,7 @@ export async function deliverCurrentTurn(
       await new Promise((resolve) => setTimeout(resolve, 1000));
       response = await request(
         `${root}/delivery/${encodeURIComponent(operation)}`,
-        { signal: AbortSignal.timeout(5000) },
+        { signal: AbortSignal.timeout(5000), attempt: attempt + 2, expectedStatuses: [404] },
       );
     }
   } catch {

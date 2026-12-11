@@ -1,3 +1,4 @@
+import { productHttpProblems } from "./failure-signals-scan.ts";
 import { test } from "bun:test";
 import { assert, assertEquals, assertThrows } from "./test-assert.ts";
 import {
@@ -143,4 +144,11 @@ test("diff reports removed sites, lowered policy, fingerprints, fields, budget a
     new Set(rows.map((row) => row.kind)),
     new Set(["emit_site_removed", "typed_discard", "lint_expect"]),
   );
+});
+
+test("product HTTP paths cannot bypass the typed boundary", () => {
+  assertEquals(productHttpProblems("web/src/example.ts", "const x = fetch('/api/x')").length, 1);
+  assertEquals(productHttpProblems("web/src/example.ts", "globalThis.fetch('/api/x')").length, 1);
+  assertEquals(productHttpProblems("web/src/example.ts", "ports.fetch('/api/x')"), []);
+  assertEquals(productHttpProblems("web/src/uiTelemetry.ts", "globalThis.fetch(url)"), []);
 });

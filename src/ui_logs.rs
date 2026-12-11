@@ -18,8 +18,14 @@ use sha2::{Digest as _, Sha256};
 pub use signal_codes::UiDomain;
 use signal_codes::{FieldKind, SignalCode, UI_DOMAINS};
 use std::collections::{BTreeMap, BTreeSet};
+mod anomaly;
 mod dedup;
+mod signal_rollup;
+use anomaly::project_anomaly;
 use dedup::UiDedup;
+pub use signal_rollup::{
+    DailySignals, SignalCount, SignalKey, read_daily_signals, signal_owner_key,
+};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead as _, BufReader, Read, Write as _};
 #[cfg(unix)]
@@ -664,6 +670,7 @@ fn format_record_v1(
     fields.insert("surface".into(), Value::String(surface.into()));
     fields.insert("build".into(), Value::String(build.into()));
     fields.insert("owner".into(), Value::String(owner_hash.into()));
+    fields.insert("observed_ms".into(), now_ms.into());
 
     if known.is_none() {
         fields.insert(
@@ -676,7 +683,10 @@ fn format_record_v1(
             if added >= MAX_FIELDS {
                 break;
             }
-            if matches!(key.as_str(), "platform" | "surface" | "build" | "owner") {
+            if matches!(
+                key.as_str(),
+                "platform" | "surface" | "build" | "owner" | "observed_ms"
+            ) {
                 continue;
             }
             let Some(kind) = definition.field(key) else {
@@ -1080,6 +1090,7 @@ struct UiScan<'a> {
     codes: BTreeMap<String, UiAnomalyRollup>,
     seen: BTreeSet<AnomalyKey>,
     report: UiAnomalyReport,
+    digest: Option<signal_rollup::Accumulator>,
 }
 
 impl UiScan<'_> {
@@ -1107,6 +1118,10 @@ impl UiScan<'_> {
                 .as_deref()
                 .is_some_and(|owner| fields["owner"].as_str() != Some(owner))
         {
+            return;
+        }
+        if let Some(digest) = &mut self.digest {
+            digest.accept(&row, line, self.from, self.to, &mut self.report);
             return;
         }
         let Some(at) = row["ts_ms"]
@@ -1254,69 +1269,6 @@ impl UiScan<'_> {
         self.report.rollups = rollups;
         self.report
     }
-}
-
-fn project_anomaly(row: &Value, at: i64, line_hash: u64) -> Option<UiAnomaly> {
-    let fields = &row["fields"];
-    let mut code = row["code"].as_str()?;
-    let domain = UiDomain::from_code(code)?;
-    // The currently shipped client also reports offset fallback as a field
-    // on the ordinary viewport restore event.
-    if code == "transcript.scroll.viewport_restore" {
-        if fields["timed_out"] == true {
-            code = "transcript.viewport_restore.timeout";
-        } else if fields["offset_fallback"] == true {
-            code = "transcript.viewport_restore.offset_fallback";
-        }
-    }
-    let level = match row["level"].as_str() {
-        Some("critical") => UiAnomalyLevel::Critical,
-        Some("error") => UiAnomalyLevel::Error,
-        Some("warning") => UiAnomalyLevel::Warning,
-        _ if code.contains(".anomaly.")
-            || matches!(
-                code,
-                "transcript.viewport_restore.timeout"
-                    | "transcript.viewport_restore.offset_fallback"
-            ) =>
-        {
-            UiAnomalyLevel::Warning
-        }
-        _ => return None,
-    };
-    let build = fields["build"]
-        .as_str()
-        .filter(|label| valid_token(label, 64))
-        .unwrap_or("unknown");
-    let trace_id = row["trace_id"]
-        .as_str()
-        .filter(|trace| valid_token(trace, 64))
-        .map(str::to_owned);
-    Some(UiAnomaly {
-        key: AnomalyKey {
-            ts_ms: at,
-            id: row["id"]
-                .as_str()
-                .filter(|id| valid_record_id(id, at))
-                .unwrap_or_default()
-                .into(),
-            line_hash,
-        },
-        ts_ms: at,
-        level,
-        domain,
-        code: code.into(),
-        surface: normalize_surface(fields["surface"].as_str()),
-        build: build.into(),
-        trace_id,
-        summary: if code == SignalCode::SignalsUnknownCode.as_str() {
-            signal_codes::bounded_submitted_code(
-                fields["submitted_code"].as_str().unwrap_or("unknown"),
-            )
-        } else {
-            truncate_utf8(&redact_message(row["msg"].as_str().unwrap_or(code)), 128).into()
-        },
-    })
 }
 
 fn open_read_file(path: &Path) -> io::Result<File> {
@@ -1485,6 +1437,7 @@ pub fn read_anomalies(
         codes: BTreeMap::new(),
         seen: BTreeSet::new(),
         report: UiAnomalyReport::default(),
+        digest: None,
     };
     let files = ui_inventory(dir, &mut scan)?;
     for path in files {
@@ -1633,6 +1586,7 @@ mod tests {
             codes: BTreeMap::new(),
             seen: BTreeSet::new(),
             report: UiAnomalyReport::default(),
+            digest: None,
         };
         scan.read(io::repeat(b'x')).unwrap();
         assert_eq!(scan.bytes, READ_BYTES);

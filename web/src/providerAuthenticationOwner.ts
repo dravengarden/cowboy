@@ -1,4 +1,4 @@
-import { apiFetchJson } from "./api/httpClient";
+import { apiFetchJson, type ApiFetchOptions } from "./api/httpClient";
 import type { ProviderCatalogEntry } from "@cowboy/provider-ui";
 import {
   providerAuthenticationCompleted,
@@ -75,7 +75,7 @@ interface AuthenticationDialog {
   submittedAt?: number;
 }
 interface Ports {
-  fetch: (url: string, init?: RequestInit) => Promise<Response>;
+  fetch: (url: string, init?: ApiFetchOptions) => Promise<Response>;
   executor: (
     provider: string,
     method: string,
@@ -205,6 +205,11 @@ export function retainAuthenticationChallenge(
  * mutation retry, remote cancellation on unmount, or Machine login authority.
  * Timers and aborted reads remain owned until they actually settle.
  */
+const requestUrl = (flow: ProviderAuthenticationFlow) =>
+  `/api/plugins/${encodeURIComponent(flow.provider.provider_id)}/auth/${
+    encodeURIComponent(flow.requestId!)
+  }`;
+
 export function createProviderAuthenticationOwner(
   ports: Ports,
   schedule: (callback: () => void, delayMs: number) => () => void = (
@@ -228,10 +233,6 @@ export function createProviderAuthenticationOwner(
   let clipboardTicket: object | undefined;
   const quiet = (task: Promise<unknown>): Promise<void> =>
     task.then(() => {}, () => {});
-  const requestUrl = (flow: ProviderAuthenticationFlow) =>
-    `/api/plugins/${encodeURIComponent(flow.provider.provider_id)}/auth/${
-      encodeURIComponent(flow.requestId!)
-    }`;
   const refresh = (lease: Lease): void => {
     if (!lease.active || refreshing.has(lease)) return;
     refreshing.add(lease);
@@ -296,6 +297,7 @@ export function createProviderAuthenticationOwner(
         cancelDeadline = schedule(() => read?.abort(), 8_000);
         try {
           const response = await ports.fetch(requestUrl(flow), {
+            expectedStatuses: [401, 403, 404, 410, 428],
             signal: read.signal,
             cache: "no-store",
           });
@@ -417,6 +419,7 @@ export function createProviderAuthenticationOwner(
         async () => {
           stopPolling();
           const response = await ports.fetch(requestUrl(flow), {
+            expectedStatuses: [404, 410, 428],
             method: "DELETE",
           });
           // Already-ended means no active Service request; it does not prove that

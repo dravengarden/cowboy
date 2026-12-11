@@ -303,6 +303,8 @@ export default defineSpecConfig({
         "src/runtime_telemetry.rs",
         "src/worker_telemetry.rs",
         "src/ui_logs.rs",
+        "src/ui_logs/**",
+        "components/server-runtime/src/server/signal_digest/**",
         "src/memory_observability.rs",
         "components/server-runtime/src/server/observability_api.rs",
         "components/server-runtime/src/server/usage_api.rs",
@@ -312,6 +314,7 @@ export default defineSpecConfig({
         "web/src/usage/**",
       ],
       specs: [
+        "specs/architecture/failure-signals.md",
         "specs/domains/observability/sqlite-and-cache-metrics.md",
         "specs/domains/observability/telemetry-and-logs.md",
         "specs/domains/observability/usage.md",

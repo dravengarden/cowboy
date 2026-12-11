@@ -77,6 +77,10 @@ function requestPath(input: RequestInfo | URL): string {
 function classify(path: string): RouteClass {
   if (path === "/version" || path === "/sw.js" || path === "/") return "version";
   if (path.startsWith("/assets/")) return "asset";
+  if (/^\/api\/sessions\/[^/]+\/(?:queue|delivery-policy|delivery-hold)(?:\/|$)/.test(path))
+    return "queue";
+  if (/^\/api\/sessions\/[^/]+\/(?:calls|review-fetch|specs)(?:\/|$)/.test(path)) return "review";
+  if (/^\/api\/sessions\/[^/]+\/(?:workflows|automations)(?:\/|$)/.test(path)) return "automation";
   const prefix = /^\/api\/([a-z-]+)(?:\/|$)/.exec(path)?.[1];
   return prefix && Object.hasOwn(routes, prefix) ? routes[prefix]! : "other";
 }

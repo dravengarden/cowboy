@@ -177,6 +177,7 @@ export function prepareSpoolBatch(
   );
   state.drops = {};
   state.items.unshift(...dropItems);
+  trimSpool(state, limits, now);
   const first = state.items[0];
   if (!first) return null;
   const batchId = newUuid();

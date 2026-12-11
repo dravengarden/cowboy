@@ -281,6 +281,7 @@ async function codeFetch<T>(
   let response: Response;
   try {
     response = await apiFetch(url, {
+      expectedStatuses: [304, 409, 410],
       ...(signal ? { signal } : {}),
       ...(cache ? { cache } : {}),
     });

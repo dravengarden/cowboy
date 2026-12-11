@@ -1,4 +1,4 @@
-import { apiFetch } from "./api/httpClient";
+import { apiParseJson, apiFetch } from "./api/httpClient";
 import { useCallback, useEffect, useState } from "react";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
 import { productSessionSignal } from "./productSessionEnd";
@@ -267,7 +267,7 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
   const body = await response.text();
   let value: unknown;
   try {
-    value = body ? JSON.parse(body) : null;
+    value = body ? apiParseJson(response, body) : null;
   } catch {
     if (response.ok) {
       throw new Error(

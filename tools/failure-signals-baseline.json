@@ -34,9 +34,6 @@
   "components/machine/src/account_admission.rs": {
     "map_err_ignore": 3
   },
-  "components/machine/src/background_commands/mod.rs": {
-    "empty_err_arm": 1
-  },
   "components/machine/src/background_commands/raw.rs": {
     "map_err_ignore": 1
   },
@@ -505,9 +502,6 @@
   "components/server-runtime/src/server/machine_connection/liveness.rs": {
     "error_arm_without_cause": 1
   },
-  "components/server-runtime/src/server/machine_handshake.rs": {
-    "error_arm_without_cause": 1
-  },
   "components/server-runtime/src/server/machine_lanes.rs": {
     "map_err_ignore": 1
   },
@@ -739,9 +733,6 @@
   },
   "components/store/src/managed_calls/snapshot/preflight.rs": {
     "map_err_ignore": 8
-  },
-  "components/store/src/provider_service.rs": {
-    "map_err_ignore": 3
   },
   "components/store/src/session_folders.rs": {
     "map_err_ignore": 3
@@ -1171,9 +1162,6 @@
     "empty_promise_catch": 1,
     "floating_promise": 1
   },
-  "web/src/composer/webClipboard.ts": {
-    "empty_catch": 1
-  },
   "web/src/ComposerSheet.tsx": {
     "floating_promise": 2
   },
@@ -1455,7 +1443,6 @@
     "floating_promise": 4
   },
   "web/src/main.tsx": {
-    "empty_promise_catch": 1,
     "floating_promise": 1
   },
   "web/src/mainThreadStalls.ts": {
@@ -1792,7 +1779,6 @@
   },
   "web/src/store/queueRecovery.ts": {
     "empty_catch": 1,
-    "empty_promise_catch": 1,
     "floating_promise": 1
   },
   "web/src/store/replica.ts": {
@@ -1891,10 +1877,6 @@
   },
   "web/src/ui/workbench/fuzzyPickerSearch.ts": {
     "empty_catch": 1
-  },
-  "web/src/uiTelemetry.ts": {
-    "empty_promise_catch": 2,
-    "floating_promise": 3
   },
   "web/src/undoHistory.ts": {
     "empty_catch": 2

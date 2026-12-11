@@ -418,6 +418,7 @@ async function drainOwnerOutbox(core: OwnerCore): Promise<void> {
       let response: Response;
       try {
         response = await core.host.options.request("/api/drafts/mutations", {
+          expectedStatuses: [409, 410, 428],
           method: "POST",
           body: JSON.stringify({
             operation_id: mutation.id,

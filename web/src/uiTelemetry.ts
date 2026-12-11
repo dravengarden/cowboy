@@ -425,6 +425,11 @@ export class UiTelemetryClient {
     };
     this.pushBreadcrumb(domain, record);
 
+    // Low-severity traffic must not consume the failure lane's admission.
+    if (level === "warn" || level === "error") {
+      this.enqueue(record);
+      return;
+    }
     const rate = this.rate[domain];
     if (ts - rate.windowStart >= this.rateWindowMs) {
       const prevDropped = rate.dropped;

@@ -203,11 +203,38 @@ function checkTsLiterals(
   return { problems, emitted };
 }
 
+// Existing separately bounded telemetry ingress ports cannot report their own
+// upload failures through the product HTTP emitter (which would recurse).
+const telemetryTransports = new Set([
+  "web/src/api/httpClient.ts",
+  "web/src/uiTelemetry.ts",
+  "web/src/otelTransport.ts",
+  "web/src/performanceCapture.ts",
+  "web/src/mainThreadStalls.ts",
+  "web/src/observability.ts",
+]);
+
+export function productHttpProblems(path: string, source: string): string[] {
+  if (
+    !path.startsWith("web/src/") ||
+    !/\.tsx?$/.test(path) ||
+    telemetryTransports.has(path) ||
+    /[Bb]rowser(?:Checks|Conformance)?\.tsx?$|\.fixtures\.ts$/.test(path)
+  )
+    return [];
+  const code = tsCode(source);
+  // Explicit injected port methods (ports.fetch, mock fetchers) are not
+  // global HTTP effects. The default product transport is always apiFetch.
+  return /(?:\bglobalThis\s*\.\s*|\bwindow\s*\.\s*|(?<![.\w]))fetch\s*\(/.test(code)
+    ? ["raw product HTTP fetch; use apiFetch/apiFetchJson"]
+    : [];
+}
+
 export function signalInventory(path: string, input: string, registry: Registry): SourceInventory {
   const source = sourceWithoutTests(path, input);
   const code = path.endsWith(".rs") ? rustCode(source) : tsCode(source);
   const emits: Counts = {};
-  const problems: string[] = [];
+  const problems: string[] = productHttpProblems(path, source);
   const byIdentifier = new Map(ordered(registry).map(([name]) => [identifier(name), name]));
   const byName = new Map(
     ordered(registry).flatMap(

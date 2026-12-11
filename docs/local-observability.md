@@ -319,3 +319,56 @@ refused as busy rather than allowed and does not count. The runtime directory is
 still checked after a denial, and a found listener, datagram socket or runtime
 directory violation stops the instance immediately; the startup verification
 remains strict.
+
+## Typed failure signals and daily triage
+
+The authoritative code vocabulary is `observability/signal-codes.toml`.
+Generate both language bindings with
+`bun tools/generate-signal-codes.ts --write` in the pinned development shell;
+`just failure-signals-check` checks their freshness, code identities, test
+locks and the discard ratchet. `just failure-signals-diff <base>` reports
+reductions against the merge base, including changes to the evaluator itself.
+A reduction is high-risk review input, not a reason to hide an observation.
+
+The Service scheduler runs a built-in diagnostic Automation after each UTC day.
+It persists content-free daily per-code rollups and triage state in the private
+`signal-digest/checkpoint.json` sidecar under its data root (45 days, bounded
+read/write size). It uses the existing read-only log source protocol; it does
+not create an Agent, Provider run, product database migration, or Machine
+operation. A restart reuses the same day and immutable pending notice identity.
+The notice is admitted through the acknowledged Session notice queue, with
+the configured Session's exact owner and incarnation checked again.
+
+Service settings (live, discoverable in the Service configuration schema):
+
+- `diagnostics.signal_digest_enabled` (default true) runs the daily lane.
+- `diagnostics.signal_digest_triage_session` is an empty array or one exact
+  ordinary Session ID. Empty retains unread digests. Do not configure a
+  managed child, Automation run, or trashed Session.
+- `diagnostics.signal_source_catalog` is an optional absolute path to the
+  existing private log-source JSON catalog (schema 1 shown above), with each
+  remote source name equal to its enrolled Machine ID. This is host wiring,
+  not an agent-editable policy: it uses the Service's existing delegated
+  remote reader identity, not copied credentials. An unconfigured, unreachable
+  or truncated source is explicitly incomplete; an old Machine needs no new
+  log protocol or release for the aggregate read.
+
+Read `diagnostics.signal_digest` via Matrix MCP as an Operator. Its default
+window is the most recently completed UTC day; pin `day` and repeat
+`next_offset` for further findings. UI and browser OTLP evidence is scoped to
+the authenticated owner, even when the other diagnostic sources are shared.
+A missing seven-day baseline, unreadable/evicted data or zero traffic is not
+a passing window. Unknown submitted code tokens and client-loss causes are
+retained separately from raw messages.
+
+After investigating a code, use `diagnostics.signal_triage` with the exact
+digest key to acknowledge it. A changed observed rate reopens the finding.
+After an actual fail-before/pass-after regression and verified deployment,
+add the test identity to `locked_by` and mark `fixed_pending_confirm` with
+the exact witnessed build label. The test lock alone does not prove a deploy.
+The lane closes a fixed code only after seven complete daily windows of
+observed traffic on its affected path with no excess failures on the fixed or
+a later witnessed build. In particular, generic service traffic and an
+unknown remote build are insufficient confirmation evidence. A recurrence on
+an older known build does not undo the confirmation; a witnessed new-build
+recurrence does. Missing path or build evidence keeps the code pending.

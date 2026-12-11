@@ -1,3 +1,4 @@
+import { clientCause, recordActionFailure } from "./clientFailure";
 // Did the native Tauri layer install WKWebView keyboard resizing?
 //
 // `CowboyNativeTweaks.mm` injects this dedicated flag at document-start only
@@ -110,7 +111,8 @@ export async function nativeClipboardImageStatus(): Promise<
         ? raw.changeCount
         : -1,
     };
-  } catch {
+  } catch (error) {
+    recordActionFailure("native_bridge", "read", clientCause(error));
     return {
       supported: true,
       hasImages: false,
@@ -142,7 +144,8 @@ export async function readNativeClipboardText(): Promise<string> {
   try {
     const value = await bridge();
     return typeof value === "string" ? value : "";
-  } catch {
+  } catch (error) {
+    recordActionFailure("clipboard", "read", clientCause(error));
     return "";
   }
 }
@@ -168,7 +171,8 @@ export function nativeClipboardImageFiles(raw: unknown): File[] {
         ? image.name
         : `pasted-image-${String(index + 1)}.png`;
       return [new File([bytes], name, { type: image.mimeType })];
-    } catch {
+    } catch (error) {
+      recordActionFailure("clipboard", "parse", clientCause(error));
       return [];
     }
   });
@@ -195,6 +199,7 @@ export async function readNativeClipboardImageOutcome(): Promise<
       ? raw.changeCount
       : -1;
     if (!Array.isArray(raw?.images)) {
+      recordActionFailure("native_bridge", "parse", "invalid_payload");
       return {
         files: [],
         payloadCount,
@@ -213,7 +218,8 @@ export async function readNativeClipboardImageOutcome(): Promise<
         ? "invalid_payload"
         : "empty",
     };
-  } catch {
+  } catch (error) {
+    recordActionFailure("native_bridge", "read", clientCause(error));
     return {
       files: [],
       payloadCount: 0,
