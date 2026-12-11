@@ -61,6 +61,8 @@ async function key(value: string) {
     " ": ["Space", 32],
     Enter: ["Enter", 13],
     Escape: ["Escape", 27],
+    ArrowRight: ["ArrowRight", 39],
+    ArrowLeft: ["ArrowLeft", 37],
   };
   const [code, keyCode] = special[value] ?? [
     `Key${value.toUpperCase()}`,
@@ -110,7 +112,7 @@ const count = () => page.evaluate<number>("renameFixture.writes.length");
 const type = (text: string) => page.send("Input.insertText", { text });
 
 async function editing(titleSelector: string, original: string) {
-  const field = `${titleSelector} > ${input}`;
+  const field = `${titleSelector} ${input}`;
   await until(`document.activeElement === ${q(field)}`, `inline input in ${titleSelector}`);
   check(
     await page.evaluate("!document.querySelector('[role=dialog]')"),
@@ -135,33 +137,56 @@ async function editing(titleSelector: string, original: string) {
     await page.evaluate(`(() => {
     const title = ${q(titleSelector)}, field = ${q(field)};
     const a = getComputedStyle(title), b = getComputedStyle(field);
-    return ["fontSize","fontFamily","fontWeight","fontStyle","lineHeight"].every(k=>a[k]===b[k]) && b.boxShadow.includes("inset");
+    const frame = field.closest("[data-rename-frame]") || field;
+    return ["fontSize","fontFamily","fontWeight","fontStyle","lineHeight"].every(k=>a[k]===b[k]) && getComputedStyle(frame).boxShadow.includes("inset");
   })()`),
     "inline title retains typography and a clip-safe focus perimeter",
   );
-  await until(
-    "!![...document.querySelectorAll('[data-ui-context-dock]')].find(e=>e.textContent.includes('Save')&&e.textContent.includes('Cancel'))",
-    "rename ContextDock hints",
-  );
+  if (await page.evaluate(`${q(titleSelector)}.hasAttribute('data-rename-row-slot')`)) {
+    check(
+      await page.evaluate(`(() => {
+        const frame = ${q(field)}.closest("[data-rename-frame]");
+        return frame && frame.querySelector('[data-rename-action=save]') &&
+          frame.querySelector('[data-rename-action=cancel]') &&
+          !document.querySelector('[data-ui-context-dock][aria-label="Rename actions"]');
+      })()`),
+      "sidebar rename owns its local Save/Cancel hints",
+    );
+  } else
+    await until(
+      "!![...document.querySelectorAll('[data-ui-context-dock]')].find(e=>e.textContent.includes('Save')&&e.textContent.includes('Cancel'))",
+      "tab rename ContextDock hints",
+    );
 }
 async function startItem(keyName: string, original: string, surfaceName = "sidebar") {
   const owner = surfaceName === "tab" ? `[data-desktop-tab="${keyName}"]` : row(keyName);
   const title = slot(keyName, surfaceName);
+  await focus(owner);
   const before = await height(owner);
   const titleBefore = await page.evaluate<number[]>(
     `(() => {const r=${q(title)}.getBoundingClientRect();return [r.left,r.top,r.height,r.width]})()`,
   );
-  await focus(owner);
   await key("i");
   await editing(title, original);
   check((await height(owner)) === before, `row/tab height changed for ${keyName}`);
   const titleAfter = await page.evaluate<number[]>(
     `(() => {const r=${q(title)}.getBoundingClientRect();return [r.left,r.top,r.height,r.width]})()`,
   );
-  check(
-    titleBefore.every((value, index) => Math.abs(value - titleAfter[index]!) < 0.25),
-    `title geometry changed for ${keyName}`,
-  );
+  if (surfaceName === "tab")
+    check(
+      titleBefore.every((value, index) => Math.abs(value - titleAfter[index]!) < 0.25),
+      `tab title geometry changed for ${keyName}`,
+    );
+  else
+    check(
+      await page.evaluate(`(() => {
+        const owner = ${q(owner)}, frame = ${q(title)}.querySelector("[data-rename-frame]");
+        const r=owner.getBoundingClientRect(), f=frame.getBoundingClientRect();
+        return Math.abs(f.right-(r.right-parseFloat(getComputedStyle(owner).paddingRight)))<1 &&
+          f.top>=r.top && f.bottom<=r.bottom+0.5;
+      })()`),
+      `full-width row frame for ${keyName}`,
+    );
   return { owner, title };
 }
 
@@ -203,6 +228,50 @@ async function cancelWithSidebarPeek() {
   );
 }
 
+async function pointerAndLongTitle() {
+  const original = "Saved session";
+  const long =
+    "Construct a workspace with a deliberately long title and edit every part without resizing the row";
+  const save = "[data-rename-action=save]";
+  const cancel = "[data-rename-action=cancel]";
+  const before = await count();
+  await startItem(session, original);
+  await type(long);
+  await click(cancel);
+  await until(`!${q(input)}`, "in-frame pointer Cancel");
+  check(
+    (await count()) === before && (await text(slot(session))) === original,
+    "pointer cancel doesn't save on blur",
+  );
+  await startItem(session, original);
+  await type(long);
+  await click(save);
+  await until(
+    `${q(slot(session))}?.textContent===${JSON.stringify(long)} && !${q("[data-rename-pending]")}`,
+    "in-frame pointer Save",
+  );
+  await startItem(session, long);
+  await key("ArrowRight");
+  check(
+    await page.evaluate(`(() => {
+      const f=${q(input)};
+      return f.selectionStart===f.value.length && f.scrollLeft>0;
+    })()`),
+    "trusted caret reaches the end of a long name by scrolling inside the field",
+  );
+  await shot("long-title-end");
+  await key("Escape");
+  await until(`!${q(input)}`, "cancel long title edit");
+  await startItem(session, long);
+  await type(original);
+  await key("Enter");
+  await until(
+    `${q(slot(session))}?.textContent===${JSON.stringify(original)} && !${q("[data-rename-pending]")}`,
+    "restore short title",
+  );
+  results.push("in-frame pointer Save/Cancel and native caret scrolling for long names");
+}
+
 async function desktopFlow() {
   const tab = `[data-desktop-tab="${session}"]`;
   await until(visible(tab), "App work tab", 30_000);
@@ -237,8 +306,11 @@ async function desktopFlow() {
   await until("renameFixture.writes.length > 0", "durable rename sent");
   await page.evaluate("renameFixture.ack()");
   await until(`!${q("[data-rename-pending]")}`, "exact acknowledgement clears pending");
-  results.push("session I/Enter in place, identical geometry, optimistic then acknowledged");
+  results.push(
+    "session I/Enter in place, stable row, full-width editor, optimistic then acknowledged",
+  );
 
+  await pointerAndLongTitle();
   await cancelWithSidebarPeek();
 
   await startItem(folder, "Fixture folder");
@@ -258,7 +330,7 @@ async function desktopFlow() {
     `${q(slot(draft))}?.textContent === 'Saved draft' && !${q("[data-rename-pending]")}`,
     "draft ack",
   );
-  results.push("folder and draft I/Enter inline; identical geometry");
+  results.push("folder and draft I/Enter inline; stable row geometry");
 
   await startItem(session, "Saved session", "tab");
   await shot("tab-inline");

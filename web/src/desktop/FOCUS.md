@@ -1147,11 +1147,18 @@ macOS input source cannot turn `j/k`, `gg/G`, `l`, or `i` into marked text.
 ### Inline rename
 
 `I` (also the Sessions item's `R` alias or Rename context action) on a
-Session, folder, Draft or work tab edits the exact title cell in place. It
-retains its typography, reserved row height and position; it enters Insert
-with the whole stored name selected. The exterior ContextDock replaces the
-item verbs with `↵ Save` and `Esc Cancel`, never a second action column. Plain
-`Enter` commits, `Esc` cancels the whole one-field transaction (not
+Session, folder, Draft or work tab edits the exact title in place. It retains
+its typography, reserved row height and position; it enters Insert with the
+whole stored name selected. In the Navigator, the editor fills the available
+title lane after the leading glyphs. Secondary detail and row actions yield
+only for the active edit; a Session's two lines become one framed editor with
+the full-width native input above the in-frame `↵ Save` / `Esc Cancel` controls.
+Compact folder, Draft and attached-child rows keep those keycaps at the end of
+the same frame. Long stored names scroll horizontally in the field, not the
+list. Names do not request browser spelling, correction or form-history
+suggestions. There is no exterior row dock or second title while editing.
+Work tabs retain their original inline title cell and save/cancel ContextDock.
+Plain `Enter` commits, `Esc` cancels the whole one-field transaction (not
 Insert → Normal → modal close), and moving focus elsewhere commits changed,
 nonempty text. An unchanged/whitespace name restores the label without a
 write. Candidate-selection Enter/Esc belongs to the IME, including the

@@ -11,12 +11,16 @@ interface Probe {
 const session = "rename-session";
 const folder = "folder:rename-folder";
 const draft = "draft:rename-draft";
+const child = "rename-child";
 const row = (key: string) => document.querySelector<HTMLElement>(`[data-desktop-item="${key}"]`);
 const slot = (key: string, surface = "sidebar") =>
   document.querySelector<HTMLElement>(
     `[data-rename-key="${key}"][data-rename-surface="${surface}"]`,
   );
 const field = () => document.querySelector<HTMLInputElement>("[data-rename-input]");
+const fieldSlot = () => field()?.closest<HTMLElement>("[data-rename-key]");
+const action = (reason: "save" | "cancel") =>
+  document.querySelector<HTMLButtonElement>(`[data-rename-action="${reason}"]`);
 const pending = () => document.querySelector("[data-rename-pending]");
 const peek = () => document.querySelector("[data-ui-context-dock-action='gh']");
 const peekInfo = () => document.querySelector("[data-ui-context-dock-info]");
@@ -33,7 +37,7 @@ async function waitFor(condition: () => unknown, message: string, timeout = 1000
   while (!condition() && performance.now() < deadline) await tick();
   check(
     condition(),
-    `${message}; focus=${document.activeElement?.outerHTML.slice(0, 300)}; slot=${field()?.parentElement?.dataset.renameKey}/${field()?.parentElement?.dataset.renameSurface}`,
+    `${message}; focus=${document.activeElement?.outerHTML.slice(0, 300)}; slot=${fieldSlot()?.dataset.renameKey}/${fieldSlot()?.dataset.renameSurface}`,
   );
 }
 
@@ -54,7 +58,7 @@ function visible(element: Element | null) {
 
 async function editing(target: () => HTMLElement | null, original: string) {
   await waitFor(
-    () => field()?.parentElement === target() && document.activeElement === field(),
+    () => fieldSlot() === target() && document.activeElement === field(),
     `inline editor focus for ${target()?.dataset.renameKey}/${target()?.dataset.renameSurface}`,
   );
   const input = field()!;
@@ -75,6 +79,88 @@ async function editing(target: () => HTMLElement | null, original: string) {
   return input;
 }
 
+function sameRect(before: DOMRect, after: DOMRect) {
+  return [before.left, before.top, before.width, before.height].every(
+    (value, index) =>
+      Math.abs(value - [after.left, after.top, after.width, after.height][index]!) < 0.5,
+  );
+}
+
+function checkSidebarFrame(owner: HTMLElement, input: HTMLInputElement) {
+  const frame = input.closest<HTMLElement>("[data-rename-frame]");
+  check(frame, "sidebar rename has one framed editor");
+  const bounds = frame.getBoundingClientRect();
+  const item = owner.getBoundingClientRect();
+  const right = item.right - parseFloat(getComputedStyle(owner).paddingRight);
+  check(
+    Math.abs(bounds.right - right) < 1 &&
+      bounds.top >= item.top &&
+      bounds.bottom <= item.bottom + 0.5,
+    `editor occupies the usable row without overlap: frame=${JSON.stringify(bounds.toJSON())}; row=${JSON.stringify(item.toJSON())}`,
+  );
+  for (const glyph of owner.querySelectorAll(
+    "[data-desktop-row-leading], [data-desktop-provider-icon], [data-desktop-folder-icon], [data-session-child-glyph]",
+  )) {
+    check(
+      glyph.getBoundingClientRect().right <= bounds.left + 0.5,
+      "leading glyphs stay outside the editor",
+    );
+  }
+  check(
+    getComputedStyle(frame).boxShadow.includes("inset") &&
+      parseFloat(getComputedStyle(input).paddingLeft) > 0 &&
+      input.offsetHeight > parseFloat(getComputedStyle(input).lineHeight),
+    "clip-safe focus frame and comfortable text padding",
+  );
+  check(
+    !input.spellcheck &&
+      input.autocomplete === "off" &&
+      input.getAttribute("autocorrect") === "off" &&
+      !input.name,
+    "names do not offer browser text suggestions",
+  );
+  check(
+    getComputedStyle(fieldSlot()!.querySelector("[data-rename-label]")!).visibility === "hidden",
+    "resting label is not painted under the editor",
+  );
+  for (const reason of ["save", "cancel"] as const) {
+    const button = action(reason);
+    check(button && frame.contains(button) && visible(button), `in-frame ${reason} action`);
+    const rect = button.getBoundingClientRect();
+    check(
+      rect.left >= bounds.left &&
+        rect.right <= bounds.right + 0.5 &&
+        rect.top >= bounds.top &&
+        rect.bottom <= bounds.bottom + 0.5,
+      `${reason} stays inside the editor frame`,
+    );
+    check(
+      button.querySelector("[data-ui-keycap]")?.getAttribute("data-shortcut-state") !== "inactive",
+      `${reason} keycap belongs to the active editor`,
+    );
+  }
+  check(
+    !document.querySelector("[data-ui-context-dock][aria-label='Rename actions']"),
+    "no detached rename action dock",
+  );
+  if (owner.querySelector("[data-desktop-row-facts]")) {
+    const text = input.getBoundingClientRect();
+    check(
+      text.width >= bounds.width - 3 &&
+        text.height > parseFloat(getComputedStyle(input).lineHeight),
+      "Session input owns the full frame width",
+    );
+    check(
+      action("save")!.getBoundingClientRect().top >= text.bottom - 0.5,
+      "hints use the meta line",
+    );
+    check(
+      getComputedStyle(owner.querySelector("[data-desktop-row-facts]")!).visibility === "hidden",
+      "old meta line yields to the editor",
+    );
+  }
+}
+
 async function start(keyName: string, original: string, surface = "sidebar") {
   const currentOwner = () =>
     surface === "sidebar"
@@ -89,17 +175,28 @@ async function start(keyName: string, original: string, surface = "sidebar") {
   // The live sidebar can settle a deferred reorder at a focus handoff.
   // Measure the focused title immediately before the edit, so the check
   // isolates the rename transaction rather than the preceding navigation.
-  const before = slot(keyName, surface)!.getBoundingClientRect();
+  const before = target.getBoundingClientRect();
+  const rowBefore = currentOwner()!.getBoundingClientRect();
+  const neighbour = currentOwner()!.nextElementSibling;
+  const neighbourBefore = neighbour?.getBoundingClientRect();
   key("i", "KeyI");
   const input = await editing(() => slot(keyName, surface), original);
-  const after = slot(keyName, surface)!.getBoundingClientRect();
+  const rowAfter = currentOwner()!.getBoundingClientRect();
   check(
-    [before.left, before.top, before.width, before.height].every(
-      (value, index) =>
-        Math.abs(value - [after.left, after.top, after.width, after.height][index]!) < 0.5,
-    ),
-    `inline title geometry must not move: ${keyName}/${surface}; before=${JSON.stringify(before.toJSON())}; after=${JSON.stringify(after.toJSON())}`,
+    sameRect(rowBefore, rowAfter),
+    `stable row: ${keyName}; before=${JSON.stringify(rowBefore.toJSON())}; after=${JSON.stringify(rowAfter.toJSON())}`,
   );
+  if (neighbourBefore && neighbour?.isConnected)
+    check(
+      sameRect(neighbourBefore, neighbour.getBoundingClientRect()),
+      "neighbouring row does not move",
+    );
+  if (surface === "sidebar") checkSidebarFrame(currentOwner()!, input);
+  else
+    check(
+      sameRect(before, slot(keyName, surface)!.getBoundingClientRect()),
+      "tab title geometry stays fixed",
+    );
   return input;
 }
 
@@ -123,7 +220,7 @@ async function acknowledgedRename(probe: Probe) {
   );
   key("Enter");
   await waitFor(
-    () => slot(session) && field()?.parentElement === slot(session),
+    () => slot(session) && fieldSlot() === slot(session),
     "palette reveals Rename Session row",
   );
   await editing(() => slot(session), "Rename me");
@@ -175,10 +272,102 @@ async function cancelWithPeek(probe: Probe) {
   );
 }
 
+function textWidth(input: HTMLInputElement) {
+  const style = getComputedStyle(input);
+  const context = document.createElement("canvas").getContext("2d")!;
+  context.font = style.font;
+  return (
+    context.measureText(input.value).width +
+    parseFloat(style.paddingLeft) +
+    parseFloat(style.paddingRight)
+  );
+}
+
+async function shortAndLongTitles(probe: Probe) {
+  check(
+    row(session)!.closest("[data-desktop-pane='sessions']")!.getBoundingClientRect().width <= 241,
+    "exercise the narrow 240px sidebar",
+  );
+  const saved = "Pinned browser title";
+  const short = "Construct";
+  const long =
+    "Construct a workspace with a deliberately long title that must scroll inside its editor";
+  let input = await start(session, saved);
+  type(input, short);
+  action("save")!.click();
+  await waitFor(() => !field() && !pending() && slot(session)?.textContent === short, "mouse Save");
+  input = await start(session, short);
+  const bounds = input.getBoundingClientRect();
+  check(input.clientWidth > textWidth(input), "the whole short title and padding fit");
+  type(input, long);
+  check(
+    sameRect(bounds, input.getBoundingClientRect()),
+    "typing a long title does not resize the field",
+  );
+  const count = probe.writes.length;
+  action("cancel")!.click();
+  await waitFor(() => !field(), "mouse Cancel");
+  check(
+    probe.writes.length === count && slot(session)?.textContent === short,
+    "pointer cancel cannot save on blur",
+  );
+  input = await start(session, short);
+  type(input, long);
+  key("Enter");
+  await waitFor(
+    () => !field() && !pending() && slot(session)?.textContent === long,
+    "store long name",
+  );
+  input = await start(session, long);
+  check(
+    sameRect(bounds, input.getBoundingClientRect()),
+    "stored title length does not determine editor width",
+  );
+  check(textWidth(input) > input.clientWidth, "long title overflows the native field, not its row");
+  input.setSelectionRange(long.length, long.length);
+  input.scrollLeft = input.scrollWidth;
+  check(
+    input.scrollLeft > 0 && input.value === long,
+    "the full title remains editable by native horizontal scrolling",
+  );
+  type(input, saved);
+  row(folder)!.focus({ preventScroll: true });
+  await waitFor(
+    () => !field() && !pending() && slot(session)?.textContent === saved,
+    "changed blur saves",
+  );
+  check(document.activeElement === row(folder), "blur never steals destination focus");
+}
+
+async function folderValidation(probe: Probe) {
+  const input = await start(folder, "Fixture folder");
+  const writes = probe.writes.length;
+  type(input, "x".repeat(81));
+  key("Enter");
+  await waitFor(() => input.getAttribute("aria-invalid") === "true", "in-frame validation");
+  const alert = input.closest("[data-rename-frame]")!.querySelector("[role=alert]");
+  check(
+    field() === input &&
+      document.activeElement === input &&
+      probe.writes.length === writes &&
+      input.getAttribute("aria-invalid") === "true" &&
+      alert?.textContent === "Enter a valid name." &&
+      input.getAttribute("aria-errormessage") === alert.id,
+    "validation stays in the editor and retains the invalid text",
+  );
+  key("Escape");
+  await waitFor(() => !field(), "cancel invalid name");
+  check(
+    probe.writes.length === writes && slot(folder)?.textContent === "Fixture folder",
+    "invalid cancel does not write",
+  );
+}
+
 async function otherTitles() {
   for (const [keyName, original, name, surface] of [
     [folder, "Fixture folder", "Pinned folder", "sidebar"],
     [draft, "Fixture draft", "Pinned draft", "sidebar"],
+    [child, "Worker", "Pinned child", "sidebar"],
     [session, "Pinned browser title", "Pinned tab", "tab"],
   ] as const) {
     const input = await start(keyName, original, surface);
@@ -229,12 +418,16 @@ export async function checkRenameBrowser(probe: Probe): Promise<string[]> {
   );
   await acknowledgedRename(probe);
   await cancelWithPeek(probe);
+  await shortAndLongTitles(probe);
+  await folderValidation(probe);
   await otherTitles();
   await refusedRename(probe);
   return [
-    "palette reveal and Session inline geometry; optimistic label until exact receipt",
+    "palette reveal and full-width Session frame; optimistic label until exact receipt",
     "inline rename owns Escape before sticky Peek, without writing",
-    "folder, Draft and work-tab inline title transactions",
+    "narrow sidebar: short and long titles share a stable editor; pointer save/cancel and blur",
+    "invalid folder name stays in the framed editor without a write",
+    "folder, Draft, attached child and work-tab inline title transactions",
     "addressed rejection, retained text, IME ownership and exact retry",
   ];
 }

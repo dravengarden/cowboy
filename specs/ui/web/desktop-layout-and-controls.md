@@ -36,8 +36,17 @@ three physical-root points. Reconcile its fixture input to the current
 display-scale contract at verification if needed; source-only assertions
 are not all-scale acceptance.
 
+An inline rename in the Desktop Navigator uses the width remaining after
+the leading glyphs, not the current title's intrinsic width. It retains the
+row's typography and bounds, gives the native input padding and inset focus
+paint, and uses the existing Session meta line for its in-frame Save/Cancel
+controls. Compact rows relinquish secondary detail/actions to the same frame.
+Short names fit; long names scroll within the input. No detached rename dock,
+duplicate title or requested browser name suggestions obscure neighboring rows.
+
 Source: `web/src/readingSettings.ts`,
-`web/src/ui/tokens/designTokens.ts`, `web/src/Transcript.tsx`.
+`web/src/ui/tokens/designTokens.ts`, `web/src/Transcript.tsx`,
+`web/src/rename/SidebarRenameFrame.tsx`.
 
 - Verified-by: `test:web/src/readingSettings.test.ts::default font scale is 100 percent (0.65 physical) and presets span 70%–125%`
 - Verified-by: `test:web/src/readingSettings.test.ts::the UI scale reader follows the selected font scale even when the root is clamped`
@@ -45,6 +54,8 @@ Source: `web/src/readingSettings.ts`,
 - Verified-by: `test:web/src/ui/designSystem.test.ts::typography defines every text role from the canonical family, size and weight tokens`
 - Verified-by: `test:web/src/transcriptFontScale.test.ts::streaming, settled and optimistic chunks use concrete scaling without CSS-var transform math`
 - Verified-by: `manual:Run just v4-scale-audit over supported scale/viewport combinations and inspect rendered screenshots; use current display-scale mapping.`
+- Verified-by: `test:web/src/rename/sidebarRenameLayout.test.ts::only Desktop Navigator title slots opt into the row-width editor`
+- Verified-by: `manual:Run just desktop-browser-gate (rename suite in Firefox and Chromium, both themes) and inspect the trusted rename acceptance screenshots.`
 
 ### req-8dgx91: Every visible keyed control retains its honest keyboard slot (L6, L51, L63, L70, L74)
 

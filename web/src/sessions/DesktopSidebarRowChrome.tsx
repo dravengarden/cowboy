@@ -1,4 +1,4 @@
-import { RenameLabel, renameSlot, renameSlotSx } from "../rename/renameSlots";
+import { RenameLabel, sidebarRenameSlot, renameSlotSx } from "../rename/renameSlots";
 import {
   DeleteOutlineOutlined,
   DriveFileMoveOutlined,
@@ -173,7 +173,7 @@ export function DesktopSidebarRowText({
         >
           <Typography
             data-desktop-row-title
-            {...(renameKey ? renameSlot(renameKey, "sidebar") : {})}
+            {...(renameKey ? sidebarRenameSlot(renameKey) : {})}
             noWrap
             sx={{
               ...renameSlotSx,
@@ -193,6 +193,7 @@ export function DesktopSidebarRowText({
         </HintTooltip>
         {subtitle ? (
           <Box
+            data-rename-yield=""
             sx={{
               flex: "1 1 0",
               minWidth: `min(${sidebarActionGroupWidth(1)}, 100%)`,
@@ -245,6 +246,7 @@ export function DesktopSidebarRowText({
           actions && (
             <Box
               data-desktop-row-actions
+              data-rename-yield=""
               data-desktop-claims="Enter"
               sx={{
                 ml: "auto",

@@ -1,4 +1,4 @@
-import { RenameLabel, renameSlot, renameSlotSx } from "../rename/renameSlots";
+import { RenameLabel, renameSlot, renameSlotSx, sidebarRenameSlot } from "../rename/renameSlots";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import {
   ChevronRight,
@@ -263,6 +263,7 @@ function ChildRowTrailingControls({
           <IconButton
             disableRipple={desktop}
             data-session-child-detach={s.id}
+            data-rename-yield=""
             data-desktop-claims="Enter"
             aria-label={`Detach ${s.title} to top-level`}
             onPointerDown={(event): void => {
@@ -300,6 +301,7 @@ function ChildRowTrailingControls({
         <IconButton
           disableRipple={desktop}
           className="cowboy-session-actions"
+          data-rename-yield={desktop ? "" : undefined}
           data-desktop-claims={desktop ? "Enter" : undefined}
           data-desktop-session-more={desktop ? "true" : undefined}
           aria-label={deleting ? `Deleting ${s.title}` : `row actions ${s.id}`}
@@ -467,7 +469,7 @@ function ChildRowTitle({
   const title = (
     <Typography
       data-desktop-row-title={desktop ? true : undefined}
-      {...renameSlot(s.id, "sidebar")}
+      {...(desktop ? sidebarRenameSlot(s.id) : renameSlot(s.id, "sidebar"))}
       variant="body2"
       noWrap
       sx={{
@@ -501,6 +503,7 @@ function ChildRowTitle({
         <Box
           component="span"
           data-session-child-task-id={taskIdCue}
+          data-rename-yield={desktop ? "" : undefined}
           sx={{
             fontFamily: desktop ? UI_FONT_FAMILY.mono : MONO,
             fontSize: desktop ? UI_TYPE.xs : "0.6875rem",

@@ -1,4 +1,4 @@
-import { RenameLabel, renameSlot, renameSlotSx } from "./rename/renameSlots";
+import { RenameLabel, renameSlot, renameSlotSx, sidebarRenameSlot } from "./rename/renameSlots";
 import { createContext, type ReactNode, useContext } from "react";
 import {
   CloudOffOutlined,
@@ -457,6 +457,7 @@ export function DesktopFolderIdentity({
   const Icon = bound ? FolderSpecialOutlined : FolderOutlined;
   return (
     <Box
+      data-rename-lane=""
       sx={{
         display: "flex",
         alignItems: "center",
@@ -487,7 +488,7 @@ export function DesktopFolderIdentity({
       >
         <Typography
           data-desktop-folder-title=""
-          {...renameSlot(`folder:${f.id}`, "sidebar")}
+          {...sidebarRenameSlot(`folder:${f.id}`)}
           noWrap
           sx={{
             ...renameSlotSx,
@@ -503,6 +504,7 @@ export function DesktopFolderIdentity({
       </HintTooltip>
       <Typography
         data-desktop-folder-count
+        data-rename-yield=""
         sx={{
           flexShrink: 0,
           fontFamily: UI_FONT_FAMILY.mono,
@@ -555,6 +557,7 @@ export function SessionFolderTitle({
         {/* At large text scales the global inbox remains reachable; keep
             the folder identity and actions from colliding in a narrow pane. */}
         <Box
+          data-rename-yield=""
           inert={movePicking || undefined}
           sx={{
             display: "flex",

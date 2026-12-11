@@ -1,4 +1,5 @@
 import { MOVE_CHEVRON_WIDTH } from "./SessionMovePickRows";
+import { sidebarRenameLayoutSx } from "../rename/sidebarRenameLayout";
 import { desktopInsetRowSx } from "./sessionListRowStyles";
 import { cssTint, shadeVar, tokenVar } from "../ui/themes/variables";
 import type { Theme } from "@mui/material";
@@ -9,6 +10,7 @@ import { UI_ICON, UI_RADIUS, UI_TYPE, uiSize } from "../ui/tokens/designTokens";
  * their own chrome rather than inheriting touch-target geometry. */
 export function desktopSidebarListSx(pinned: boolean): Record<string, unknown> {
   return {
+    ...sidebarRenameLayoutSx,
     px: uiSize(6),
     py: uiSize(4),
     "& > [data-session-list-main-row]": {
