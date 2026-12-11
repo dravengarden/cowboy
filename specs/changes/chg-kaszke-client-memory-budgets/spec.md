@@ -186,7 +186,11 @@ Clio bounded query/storage/federation rather than host collection.
 Core extension point, signed resource Provider kind/selection/lifecycle,
 shared interface/catalog and projection/query/UI are owned by chg-5h0k2d
 (sess-j4hwyt44). Server resource source Providers are owned by chg-tcfw39
-(sess-9w3615m6). This package owns only client-specific source adapters,
+(sess-9w3615m6). The common kind is resource_evidence_provider v1 (new outer release
+decoder floor and shared host interface owned by Core). The server
+coordination checkpoint aea301176b9fe1c9e98cefebf8ed042a030bdd6a
+records the lead's common admission/activation agreement. This package
+owns only client-specific source adapters,
 resource budgets, correctness/lifetimes and their verification; it must
 use the one agreed interface and not edit or duplicate peer packages.
 
@@ -232,9 +236,10 @@ product independently without enabling production collection.
 
 Provider activation is a distinct signed lifecycle decision, never a
 Web build, native install, Service boot, Catalog publication or account
-login side effect. A compatible signed release can be selected/enabled,
+login side effect. A compatible signed release can be staged/selected, explicitly enabled,
 updated, disabled, rolled back or removed without restarting/releasing
-Core. New adapter code/ABI requires its exact compatible Web/native
+Core. A different installed generation does not inherit enablement or
+an old cost receipt. New adapter code/ABI requires its exact compatible Web/native
 build, not arbitrary loaded code. No provider-owned network sink,
 scheduler/flush quota, durable user state or arbitrary OS scope.
 
@@ -247,7 +252,8 @@ scheduler/flush quota, durable user state or arbitrary OS scope.
    this approval. They apply even with all resource Providers absent.
 2. Freeze shared resource Provider ABI/manifest/lifecycle and UI projection
    with chg-5h0k2d; coordinate the server owner chg-tcfw39 and the one
-   instrument manifest writer over the approved tables. Require the
+   instrument manifest writer over both approved tables and the accepted
+   Core schema. Require the
    complete exact-digest approvals; no competing registry, collector,
    telemetry destination or enablement policy. No emission until the
    compatible Core extension point and common manifest gates are in place.
@@ -502,21 +508,28 @@ dropped-input optimization or forced reload.
 
 ### ADDED req-cm6m04: Optional client resource evidence uses bounded Core delivery
 
-Use the shared resource-evidence Provider host contract (chg-5h0k2d),
-not a new client control plane. Client admission permits
-only explicitly installed, enabled, compatible exact signed Provider
-bindings (req-cm6m09), intersected with owner-authorized closed scope
-(desktop-blink, desktop-webkit, mobile-webkit including tablet) and
-source restrictions (unique scope/source overrides, <=64 pairs total).
-One active exact Provider generation per client source/surface/lifetime.
-Default no source admitted. Scope/source switches can only narrow the
-signed capability and aggregate grant, never enable an uninstalled or
-incompatible Provider. Existing live AuthStatus/owner-controlled typed
-discovery projects current compatible capability and admission; use
-Core's Provider lifecycle and health states, not a parallel registry.
-Absent/disabled coverage is not_installed/disabled with no data or
-budget pass. Incompatible/unsupported/denied/unknown remain explicit.
-The resource enablement decision is separate from the latency pilot.
+Use the shared resource_evidence_provider v1 host contract (chg-5h0k2d).
+No independent client control plane: shared live Service TOML
+telemetry.resource_evidence_enabled=false (master) and bounded
+telemetry.resource_evidence_admitted=[] (exact generation/target/
+capability admissions). Only owner revision-checked configuration.service /
+configuration.service_set may change admission, through Core. Client
+effective grant intersects master, exact installed/accepted generation,
+Plugin membership/disable, compatible loaded build/adapter/target,
+accepted measured cost receipt and admitted scope/source
+(desktop-blink, desktop-webkit, mobile-webkit including tablet; <=64
+unique client scope/source pairs within the shared admission cap).
+One active exact generation per client source/surface/lifetime; default
+none. No Device-side write authority, parallel settings or unconditional
+enable. New release/build/acceptance identity needs explicit new grant.
+
+Live Core AuthStatus/typed discovery projects effective admission.
+Use the shared activation states: not_installed, disabled, unsupported
+(incompatible source/ABI/target carries reason), awaiting_acceptance,
+active, paused_cost, unavailable. Separately retain producer measurement
+coverage, query scan/availability and budget verdict; absent/disabled
+coverage yields not_installed/disabled, never a metric zero or pass.
+Existing latency admission is independent.
 
 Require live principal/dataset/page-bound client_resource_v1 admission
 through the Core extension point, exact Provider release and adapter
@@ -1041,10 +1054,11 @@ matrix.client.http.* as a separate browser population. network.transport and
 network.protocol.name/version only where semantically available;
 logical direction is matrix.direction (in/out), not OS io direction.
 
-The shared checked-in dictionary is
+The Core shared checked-in dictionary is
 `contracts/resource-telemetry-instruments.json`: common standard rows
 once, disjoint client/server custom rows, one coordinated integration
-writer (server-resource owner after both approved tables), no duplicate
+writer (server-resource owner after both approved tables and shared
+Core schema acceptance), no duplicate
 registry and no independent client emission/transport. Standard rows
 share quantity/kind/unit, with allowed
 producer/transport temporality explicit (never interpret cumulative
@@ -1200,8 +1214,8 @@ CPU and observer cost in unified Trace/Perf/Info; no external export.
 
 ### ADDED req-cm6m09: Client resource observation is an optional signed Provider binding
 
-Use the one shared typed resource-evidence Provider interface/lifecycle
-from chg-5h0k2d (Core owner). This client package supplies separate
+Use the shared typed resource_evidence_provider v1 interface/lifecycle
+from chg-5h0k2d (Core owner), including its new release decoder floor. This client package supplies separate
 signed Plugin families under plugins/* with exact version/component
 dependencies, supported platforms, closed source/capability/instrument
 references, adapter ABI compatibility, declared cost limits and
@@ -1257,7 +1271,8 @@ app launch. macOS SPI symbols/selection are excluded from iOS/App
 Store artifacts. The trade-off: new adapter APIs/code need a compatible
 native release; compatible signed Plugin installation, configuration,
 enable, disable, upgrade/rollback and uninstall do not require another
-Core/native release. Never download code to work around this limit.
+Core/native release. Admission is exact-generation/build/cost-receipt
+bound, never automatically inherited on upgrade. Never download code to work around this limit.
 
 Core stages/verifies the exact signed package and component/ABI
 readiness under the existing lifecycle. Install-time validation may
@@ -1268,9 +1283,8 @@ bridge validates a trusted Core-issued live grant and loaded adapter; a
 page-supplied enable flag, release string or PID is not authority. If the
 shared proof is unsupported, source unavailable rather than a second
 native authentication/transport path. Descriptor cannot broaden Core authority,
-scope, sampling budget, retention or destination. Missing/old ABI,
-uninstalled, disabled or unsupported source has explicit coverage
-state; health checks on the absent/disabled path are selection/readiness
+scope, sampling budget, retention or destination. Missing/old ABI, uninstalled, disabled or unsupported source uses
+the shared activation/coverage states in req-cm6m04; health checks on the absent/disabled path are selection/readiness
 metadata only, never OS sample. Only active compatible Provider sources
 get an aggregate grant and attach owner hooks. Activation is revocable
 and fenced by release, capability, live principal/dataset, page/native
@@ -1295,8 +1309,8 @@ policy; reduce/rotate sources if declarations would exceed them; a signed releas
 Admission failure/health backoff degrades coverage, not Core operation.
 Source capability and release/adapter proof are testable via the common
 typed discovery/health projection; the unified Trace/Perf shell
-renders not_installed/disabled/incompatible/unsupported without value
-or budget verdict. No resource sampling, clock, transport, added
+renders shared activation and coverage states; ineligible sources
+have no current value or passing verdict. No resource sampling, clock, transport, added
 persistence or module load when all Providers absent or disabled.
 
 Require deterministic install/enable/disable/update/rollback/uninstall
