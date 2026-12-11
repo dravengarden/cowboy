@@ -3,7 +3,7 @@ import { defineSpecChange } from "vasco/dsl";
 export default defineSpecChange({
   version: 1,
   id: "chg-kaszke",
-  title: "Client resource budgets: memory, CPU, ownership and evidence",
+  title: "Client resource budgets: memory, CPU, I/O, ownership and evidence",
   kind: "architecture",
   areas: ["web", "native-client", "observability", "platform"],
   targets: ["specs/domains/client-resources.md"],
