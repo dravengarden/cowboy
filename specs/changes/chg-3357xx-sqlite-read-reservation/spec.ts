@@ -17,4 +17,11 @@ export default defineSpecChange({
     at: "2026-12-11T07:09:53.202Z",
     by: "draven <dravengarden@gmail.com>",
   },
+  amendments: [
+    {
+      reason: "The reconnect incident identifies the inbound secure-transport browser-device binding SELECT as an actual pre-upgrade waiter. Extend the finite committed-read port to that existing lookup without changing binding writers or account transactions.",
+      at: "2026-12-11T07:59:12.364Z",
+      priorDigest: "sha256:1ee619eb0f06d0fc1779896f43b980652ffa204f321de29a37e860f37e348ed5",
+    },
+  ],
 });
