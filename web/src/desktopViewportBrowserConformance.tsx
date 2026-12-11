@@ -789,3 +789,4 @@ export function runMobileSessionSwitchBrowserConformance(): Promise<string[]> {
 }
 
 export { runContinuityFollowupsBrowserConformance } from "./continuityFollowupsBrowserConformance";
+export { runTranscriptRestoreDeadlineBrowserConformance, runTranscriptLongTouchBrowserConformance } from "./transcript/transcriptAnomalyBrowserConformance";

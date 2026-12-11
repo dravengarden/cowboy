@@ -70,6 +70,7 @@ Source: `web/src/transcript/useTranscriptAnchorEffects.ts`.
 
 - Verified-by: `test:web/src/transcript/useTranscriptAnchorEffects.test.ts::[PERF-CI-10] desktop live append defers geometry, but detached history prepend recovers synchronously once`
 - Verified-by: `test:web/src/transcript/useTranscriptAnchorEffects.test.ts::[PERF-CI-12] older anchor seeks at most one page per cursor and two pages total`
+- Verified-by: `test:web/src/transcript/useTranscriptAnchorEffects.test.ts::[PERF-CI-12] a late geometry change at the soft deadline keeps a reachable detached position`
 - Verified-by: `test:web/src/transcript/useTranscriptAnchorEffects.test.ts::[PERF-CI-12] watchdog reveals transcript with no animation frames and reports once`
 
 ### req-wb8c07: Tool breath stays in ordinary paint flow

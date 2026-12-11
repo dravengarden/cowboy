@@ -265,6 +265,7 @@ export function startViewportRestoreLoop(args: RestoreLoopArgs): () => void {
   const position = (): void => {
     if (!viewportRestoreActiveRef.current) { stop(); return; }
     const el = parentRef.current;
+    let usableDetachedPosition = false;
     if (el) {
       const frame = positionTranscriptViewport(el, detachedViewport, stick.current, oldestOffset, cachedAnchor);
       settledAnchorTop = frame.settledAnchorTop;
@@ -274,9 +275,11 @@ export function startViewportRestoreLoop(args: RestoreLoopArgs): () => void {
           top: detachedViewport.anchorOffset, self: false,
         };
       }
+      const geometryReady = canSettleGeometry();
+      usableDetachedPosition = restoreOffset && frame.stableOffset && geometryReady;
       const stable = Math.abs(frame.scrollHeight - previousHeight) < 0.5 &&
         Math.abs(frame.scrollTop - previousTop) < 0.5 && frame.stableOffset &&
-        el.clientHeight === previousClientHeight && canSettleGeometry();
+        el.clientHeight === previousClientHeight && geometryReady;
       stableFrames = stable ? stableFrames + 1 : 0;
       previousHeight = frame.scrollHeight;
       previousClientHeight = el.clientHeight;
@@ -290,7 +293,8 @@ export function startViewportRestoreLoop(args: RestoreLoopArgs): () => void {
     const anchorPending = hasAnchor && settledAnchorTop === null && seekMissingAnchor(elapsedMs);
     const state = progress(elapsedMs, anchorPending);
     if (shouldContinueTranscriptViewportRestore(state)) raf = requestAnimationFrame(position);
-    else finish(transcriptViewportRestoreTimedOut(state));
+    // Reveal a reachable detached position at the soft deadline; do not turn it into Following.
+    else finish(transcriptViewportRestoreTimedOut(state) && !usableDetachedPosition);
   };
   // Independent of the frame clock: backgrounded WebKit may stop rAF entirely.
   watchdog = setTimeout(() => {
