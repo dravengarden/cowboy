@@ -1,1 +1,11 @@
-null
+{
+  "change": "doc-translation-account-routing: Machine protocol 75 TranslatePortableBlocks (req-9d4t6e)",
+  "pin": "7efaed126b9318d168eefbca8144c384ee0fe63e",
+  "files": {
+    "components/wire/src/machine_command_protocol.rs": "299f95d499143c558bce4bb15c729235c9038261ef06eee4fac825c689168d41",
+    "components/wire/src/machine_protocol.rs": "9be927d20b4fa5be5056f8c33dcd32327bc0524d7f360e2a78d97202a5093710",
+    "components/wire/src/machine_protocol/account_admission.rs": "bde7e4c77f5835434a5bc1410ab72565a88bd497d6f4869e59373d0f015677e4",
+    "components/wire/src/machine_protocol/command.rs": "40fca9b7a3fb59cf38164187e11c33aa54f560a4fb9a7b3773b3e85dc6d9f4c0",
+    "components/wire/src/machine_protocol/portable_usage.rs": "d88bdbf011669f7f99500fd5fd4b6fbceeaed41828318d15586f8aca12012b9a"
+  }
+}
