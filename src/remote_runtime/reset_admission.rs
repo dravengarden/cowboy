@@ -526,7 +526,7 @@ pub(super) async fn denied(
     };
     // Canonical lock order:
     // `resetting` -> `pending` -> `sent` -> `attempted_sends` -> `fenced_commands` -> `active_reset_commands`.
-    let (removed, claimed_reset) = {
+    let (removed, claimed_reset, attempted_delivery) = {
         let resetting = shared.resetting.lock();
         let mut pending = shared.pending.lock();
         if shared.shutdown.load(super::Ordering::Acquire) || pending.version(&key) != Some(version)
@@ -547,7 +547,7 @@ pub(super) async fn denied(
 
         let removed = pending.remove(&key);
         sent.remove(&key);
-        attempted.remove(&key);
+        let attempted_delivery = attempted.remove(&key);
         shared.retransmitted_sends.lock().remove(&key);
         fenced.remove(&key);
         if sent_ensure_versions.get(&session_id) == Some(&version) {
@@ -595,8 +595,16 @@ pub(super) async fn denied(
         } else {
             None
         };
-        (removed, claimed_reset)
+        (removed, claimed_reset, attempted_delivery)
     };
+    if let Some(CoreCommand::Steer { cmid, .. }) = &removed {
+        super::notice_recovery::settle_rejected_steer(
+            shared,
+            &session_id,
+            cmid,
+            !attempted_delivery,
+        );
+    }
     let reason = if let Some((denied_session, stop_id, cancel_gen)) = claimed_reset {
         let target = (
             denied_session.provider_version.as_str(),

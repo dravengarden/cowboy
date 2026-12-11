@@ -14,6 +14,7 @@ import {
   DragIndicator,
 } from "@mui/icons-material";
 import type { QueuedMessage } from "../../store/types";
+import { canCheckDelivery } from "../../nativeDeliveryState";
 import { DeliveryPicker } from "../../DeliveryPicker";
 import { stripImageTokens } from "../../attachments";
 import { QueuedAttachmentChips } from "../../QueuedAttachmentChips";
@@ -112,7 +113,7 @@ function PendingRowActions({
   if (row.currentTurn || row.status !== undefined)
     return (
       <>
-        {row.status === "failed" && !row.schedule && (
+        {row.status === "failed" && !row.schedule && canCheckDelivery(row) && (
           <RowAction
             id="retry"
             title={row.currentTurn ? "Check delivery receipt" : "Retry delivery"}
@@ -121,7 +122,7 @@ function PendingRowActions({
             onClick={() => ctrl.retry(row)}
           />
         )}
-        {row.status === "failed" && !row.currentTurn && queued && !row.schedule && (
+        {row.status === "failed" && !row.nativeConsumeSource && queued && !row.schedule && (
           <RowAction
             id="return"
             title="Return to drafts"

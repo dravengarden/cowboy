@@ -126,12 +126,18 @@ pub(super) fn take_acked_command(
     if !accepted
         && let Some(CoreCommand::Steer { cmid, .. } | CoreCommand::CancelTurn { cmid, .. }) =
             &command
-        && let Some(waiter) = shared
-            .steering
-            .lock()
-            .remove(&(session_id.to_owned(), cmid.clone()))
     {
-        let _ = waiter.send("unknown".into());
+        // A first handoff's negative ACK (or a never-attempted pre-write
+        // denial) proves no delivery. Reconnect clears sent but preserves
+        // attempted_sends: a new refusal cannot settle an older attempt.
+        let refused = if matches!(&command, Some(CoreCommand::Steer { .. })) && !was_retransmitted {
+            let sent = shared.sent.lock().contains(command_id);
+            let attempted = shared.attempted_sends.lock().contains(command_id);
+            !attempted || sent
+        } else {
+            false
+        };
+        settle_rejected_steer(shared, session_id, cmid, refused);
     }
     if (!accepted || reason == Some("duplicate"))
         && matches!(command, Some(CoreCommand::CancelAcpTerminal { .. }))
@@ -144,6 +150,55 @@ pub(super) fn take_acked_command(
     }
     clear_acked_command(shared, command_id);
     Some((command, false))
+}
+
+pub(super) fn settle_rejected_steer(
+    shared: &Shared,
+    session_id: &str,
+    cmid: &str,
+    definitive: bool,
+) {
+    let waiter = shared
+        .steering
+        .lock()
+        .remove(&(session_id.to_owned(), cmid.to_owned()));
+    if definitive {
+        shared.hub.disarm_pending_echo(session_id, cmid);
+    }
+    if let Some(waiter) = waiter {
+        let _ = waiter.send(
+            if definitive {
+                "not_delivered"
+            } else {
+                "unknown"
+            }
+            .into(),
+        );
+    }
+}
+
+pub(super) fn resolve_steering_update(shared: &Shared, session_id: &str, event: &RuntimeEvent) {
+    if let RuntimeEvent::Update { update, .. } = event
+        && update
+            .get("sessionUpdate")
+            .and_then(serde_json::Value::as_str)
+            == Some(crate::runtime_wire::STEERING_RESULT_UPDATE)
+        && let (Some(cmid), Some(outcome)) = (
+            update.get("cmid").and_then(serde_json::Value::as_str),
+            update.get("outcome").and_then(serde_json::Value::as_str),
+        )
+    {
+        let waiter = shared
+            .steering
+            .lock()
+            .remove(&(session_id.to_owned(), cmid.to_owned()));
+        if let Some(waiter) = waiter {
+            if matches!(outcome, "not_delivered" | "unsupported") {
+                shared.hub.disarm_pending_echo(session_id, cmid);
+            }
+            let _ = waiter.send(outcome.to_owned());
+        }
+    }
 }
 
 /// Transition an active `AwaitingReplacement` recovery fence to `Failed` when
@@ -245,6 +300,12 @@ pub(super) fn handle_rejected_ack(
     reset_stop: bool,
     reason: Option<String>,
 ) {
+    if matches!(&command, Some(CoreCommand::Steer { .. })) {
+        // The addressed delivery receipt owns this outcome. A turn boundary
+        // is a normal refusal, not a session failure or a prompt requeue.
+        tracing::debug!(session = session_id, %command_id, ?reason, "current-turn delivery refused");
+        return;
+    }
     if matches!(&command, Some(CoreCommand::DrainCrashedWorker { .. })) {
         // Correlated acceptance/revocation already ran in
         // `snapshot::handle_crashed_drain_command_ack`; never unconditionally
@@ -1436,6 +1497,109 @@ pub(super) fn reset_shared(shared: &Shared, mut session: StartSession, fence_id:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn steer_rejection_distinguishes_first_handoff_from_reconnect_uncertainty() {
+        // Simulate both a real first-write ACK and the synthetic pre-write
+        // refusal used by the Controller's admission gate. On reconnect
+        // sent is cleared while attempted_sends survives: a new admission
+        // failure must not prove the earlier attempt was undelivered.
+        for (attempted, sent, retransmitted, expected) in [
+            (false, false, false, "not_delivered"),
+            (true, true, false, "not_delivered"),
+            (true, false, false, "unknown"),
+            (true, true, true, "unknown"),
+        ] {
+            let hub = crate::core::Hub::new();
+            hub.create_local_session(
+                "s".into(),
+                "codex".into(),
+                "/tmp".into(),
+                "test".into(),
+                crate::model::SessionOrigin::Web,
+                false,
+            );
+            let origin = crate::prompt_origin::DeliveryOrigin::Owner;
+            hub.record_prompt_dispatch("s", "op".into(), origin.clone(), origin, 1);
+            let mut snapshot = super::super::tests::snapshot("s");
+            snapshot.supports_current_turn = true;
+            let runtime =
+                crate::remote_runtime::RemoteRuntime::for_test(hub.clone(), vec![snapshot]);
+            runtime.connect_for_test();
+            let effect = runtime.start_steer("s", vec![], "op".into()).unwrap();
+            let commands = runtime.pending_for_test();
+            let [CoreCommand::Steer { command_id, .. }] = commands.as_slice() else {
+                panic!("expected a single exact-turn command");
+            };
+            let command_id = command_id.clone();
+            let shared = &runtime.shared;
+            if attempted {
+                shared.attempted_sends.lock().insert(command_id.clone());
+            }
+            if sent {
+                shared.sent.lock().insert(command_id.clone());
+            }
+            if retransmitted {
+                shared.retransmitted_sends.lock().insert(command_id.clone());
+            }
+            take_acked_command(
+                shared,
+                "s",
+                &command_id,
+                false,
+                Some("current turn is unavailable"),
+            )
+            .unwrap();
+            assert_eq!(
+                effect.outcome().await,
+                expected,
+                "attempted={attempted}, sent={sent}, retransmitted={retransmitted}"
+            );
+            assert_eq!(
+                hub.has_pending_echo_for_undelivered("s", "op"),
+                expected == "unknown"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn native_steering_refusal_disarms_echo_but_accepted_ack_does_not() {
+        let hub = crate::core::Hub::new();
+        hub.create_local_session(
+            "s".into(),
+            "codex".into(),
+            "/tmp".into(),
+            "test".into(),
+            crate::model::SessionOrigin::Web,
+            false,
+        );
+        let origin = crate::prompt_origin::DeliveryOrigin::Owner;
+        hub.record_prompt_dispatch("s", "op".into(), origin.clone(), origin, 1);
+        let mut snapshot = super::super::tests::snapshot("s");
+        snapshot.supports_current_turn = true;
+        let runtime = crate::remote_runtime::RemoteRuntime::for_test(hub.clone(), vec![snapshot]);
+        runtime.connect_for_test();
+        let effect = runtime.start_steer("s", vec![], "op".into()).unwrap();
+        let commands = runtime.pending_for_test();
+        let [CoreCommand::Steer { command_id, .. }] = commands.as_slice() else {
+            panic!("expected a single exact-turn command");
+        };
+        take_acked_command(&runtime.shared, "s", command_id, true, None).unwrap();
+        assert!(hub.has_pending_echo_for_undelivered("s", "op"));
+        resolve_steering_update(
+            &runtime.shared,
+            "s",
+            &RuntimeEvent::Update {
+                update: serde_json::json!({
+                    "sessionUpdate":crate::runtime_wire::STEERING_RESULT_UPDATE,
+                    "cmid":"op","outcome":"not_delivered"
+                }),
+                cmid: None,
+            },
+        );
+        assert_eq!(effect.outcome().await, "not_delivered");
+        assert!(!hub.has_pending_echo_for_undelivered("s", "op"));
+    }
 
     #[tokio::test]
     #[allow(clippy::too_many_lines)]

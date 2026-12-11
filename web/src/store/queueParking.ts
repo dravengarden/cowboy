@@ -6,7 +6,8 @@ import {
   lateEchoRetiresRecoveryDraft,
   recoveredSendId,
   recoveryDraftCmid,
-  recoveryDraftMatchesEcho,
+  recoveryPromptBlocks,
+  sameRecoveryContent,
   unconfirmedSendDisposition,
 } from "../localFirstDelivery.ts";
 import { reportClientLog } from "../observability";
@@ -17,6 +18,7 @@ import { isTurnActivityUpdate } from "../turnWaiting.ts";
 import { CHAT_CREATION_MUTATORS, type QueuedMessage } from "./types";
 import {
   notify,
+  currentTurnRequests,
   olderFailedByNewCmid,
   parkedSends,
   qClients,
@@ -183,7 +185,7 @@ export function observeRecoveredSend(env: Envelope): void {
     recoveryAfterPrompt.delete(env.session_id);
 }
 
-export async function saveRecoveredSendAsDraft(sessionId: string, id: string): Promise<boolean> {
+export async function saveRecoveredSendAsDraft(sessionId: string, id: string, explicitNative = false): Promise<boolean> {
   const key = `${sessionId}:${id}`;
   if (recoveringFailedSends.has(key)) return false;
   const pending = qClients
@@ -192,7 +194,9 @@ export async function saveRecoveredSendAsDraft(sessionId: string, id: string): P
     .find((mutation) => mutation.id === id);
   const row = (pending?.args as { row?: QueuedMessage } | undefined)?.row;
   if (pending === undefined || row === undefined || qStatus.get(id) !== "failed") return false;
-  if (row.currentTurn) return false;
+  // Native delivery is never auto-parked. An explicit decision can keep a
+  // composer message, but cannot duplicate a server-reserved source row.
+  if (row.currentTurn && (!explicitNative || row.nativeConsumeSource || currentTurnRequests.has(id))) return false;
   recoveringFailedSends.add(key);
   try {
     // Save first, then retire the old retry obligation. This never submits the
@@ -205,16 +209,17 @@ export async function saveRecoveredSendAsDraft(sessionId: string, id: string): P
     // carry the old rawContent blocks even though its text now differs.
     const existing =
       visible.some((draft) => draft.cmid === cmid) ||
-      hasRecoveryDraftForSend(
+      (!row.currentTurn && hasRecoveryDraftForSend(
         (client?.baseValue().drafts ?? []).filter((draft) => visible.includes(draft)),
         id,
         row,
-      );
+      ));
     if (!existing)
       await rt.ops.qAdd("drafts", sessionId, row.text, row.attachments, {
         origin: "composer",
         cmid,
       });
+    else await client?.flush();
     await rt.ops.discardQueued(sessionId, id);
     if (row.cmid !== undefined) {
       rt.ops.patchMessage(sessionId, row.cmid, "drop");
@@ -225,10 +230,13 @@ export async function saveRecoveredSendAsDraft(sessionId: string, id: string): P
           .drafts.some((draft) => draft.cmid === cmid)
       ) {
         parkedSends.set(row.cmid, {
+          sessionId,
           draftCmid: cmid,
           text: row.text,
           attachments: row.attachments.length,
+          blocks: recoveryPromptBlocks(row),
         });
+        retireEchoedRecoveryDrafts(sessionId, rt.state.timelines.get(sessionId) ?? []);
       }
     }
     return true;
@@ -274,17 +282,27 @@ export function parkUnconfirmedSend(sessionId: string, id: string, phase: Delive
 }
 
 export function retireEchoedRecoveryDrafts(sessionId: string, events: readonly Envelope[]): void {
-  for (const draft of qClients.get(sessionId)?.get().drafts ?? []) {
+  const drafts = qClients.get(sessionId)?.get().drafts ?? [];
+  for (const [id, evidence] of parkedSends) {
+    if (evidence.sessionId === sessionId && !drafts.some((draft) => draft.cmid === evidence.draftCmid)) parkedSends.delete(id);
+  }
+  for (const draft of drafts) {
     const sendId = draft.cmid === undefined ? null : recoveredSendId(draft.cmid);
-    if (sendId === null || retiringRecoveryDrafts.has(draft.id)) continue;
+    // An optimistic local draft has no server id to remove. Wait for the
+    // queue patch and preserve the parking evidence until it materializes.
+    if (sendId === null || draft.id.startsWith("opt-") || draft.status !== undefined ||
+      retiringRecoveryDrafts.has(draft.id)) continue;
     const echo = promptEchoText(events, sendId);
     if (echo === undefined) continue;
     const parked = parkedSends.get(sendId);
-    parkedSends.delete(sendId);
     const unchanged =
       parked === undefined
-        ? recoveryDraftMatchesEcho(draft.text, echo)
-        : lateEchoRetiresRecoveryDraft(parked, draft);
+        // After reload there is no exact captured attachment evidence.
+        // A text match or equal attachment count cannot prove an edited
+        // draft still contains the original bytes.
+        ? draft.attachments.length === 0 && draft.text === echo
+        : lateEchoRetiresRecoveryDraft(parked, draft) &&
+          sameRecoveryContent(parked.blocks, recoveryPromptBlocks(draft));
     if (!unchanged) continue;
     retiringRecoveryDrafts.add(draft.id);
     reportClientLog(
@@ -298,6 +316,7 @@ export function retireEchoedRecoveryDrafts(sessionId: string, events: readonly E
     );
     void rt.ops
       .removeDraft(sessionId, draft.id)
+      .then(() => parkedSends.delete(sendId))
       .catch((error: unknown) => {
         reportClientLog("warn", "parked_draft_retire_failed", error, {
           session_id: sessionId,

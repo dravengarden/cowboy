@@ -8,6 +8,7 @@ import { dropEventsBefore } from "../canonicalTimeline";
 import { draftsDurable, getDraft } from "../draftStore";
 import { createPrefetchRunner, prefetchCandidates } from "../hydrationScheduler";
 import { projectMachineOccupancy } from "../machineState";
+import { type NativeDeliveryState, nativeDeliveryReason } from "../nativeDeliveryState";
 import { reportClientLog } from "../observability";
 import { pendingEditsDurable } from "../pendingEditStore";
 import { type ProductSyncScope, productSyncDatabase as syncDatabase } from "../productSyncDatabase";
@@ -24,7 +25,7 @@ import { type ArgsOf, type ClientSnapshot, type LocalPersistence, type Mutators,
 import { IdbPersistenceError } from "@cowboy/state-sync-idb";
 import { useSyncExternalStore } from "react";
 import { type HeldDeliverySummary, NO_OBLIGATIONS, type QValue, type QueuedMessage, type SessionObligations, type State, type TranscriptSource, newCmid, orderMutators, titleMutators } from "./types";
-import { cachedTailListeners, clearBoundaries, clearOptTimers, completeQuestionPages, emitInteractive, isRemovedSession, liveness, notify, outage, qClients, qFailure, qStatus, reconnect, replica, replicaTails, rt, sessionHydrations, setState, syncBase, syncClients, syncStatusListeners, touchTranscriptSession, transcriptEpoch, transcriptIsCached } from "./state";
+import { cachedTailListeners, clearBoundaries, clearOptTimers, completeQuestionPages, emitInteractive, isRemovedSession, liveness, notify, outage, qClients, qFailure, qNativeReceipts, qStatus, reconnect, replica, replicaTails, rt, sessionHydrations, setState, syncBase, syncClients, syncStatusListeners, touchTranscriptSession, transcriptEpoch, transcriptIsCached } from "./state";
 
 export function withoutReplicaSyncedAt(current: State): Omit<State, "replicaSyncedAt"> {
   const { replicaSyncedAt: _replicaSyncedAt, ...rest } = current;
@@ -323,14 +324,24 @@ export function persistHeld(sessionId: string): void {
     void retireRemovedDelivery(sessionId);
     return;
   }
-  void replica.session(sessionId).saveDelivery({ held });
+  const nativeReceipts = Object.fromEntries(held.flatMap((id) => {
+    const outcome = qNativeReceipts.get(id);
+    return outcome === undefined ? [] : [[id, outcome]];
+  }));
+  void replica.session(sessionId).saveDelivery({
+    held, ...(Object.keys(nativeReceipts).length ? { nativeReceipts } : {}),
+  });
 }
 
 export async function restoreHeld(sessionId: string): Promise<readonly string[]> {
   const delivery = await replica.session(sessionId).loadDelivery();
   if (delivery === null || rt.productSessionAbandoned) return [];
   for (const id of delivery.held) {
-    if (!qStatus.has(id)) qStatus.set(id, "failed");
+    if (!qStatus.has(id)) {
+      qStatus.set(id, "failed");
+      const outcome = delivery.nativeReceipts?.[id];
+      if (outcome !== undefined) qNativeReceipts.set(id, outcome);
+    }
   }
   return delivery.held;
 }
@@ -341,6 +352,7 @@ export function forgetSettledHeld(sessionId: string, held: readonly string[]): v
     if (!pending.has(id) && qStatus.get(id) === "failed") {
       qStatus.delete(id);
       qFailure.delete(id);
+      qNativeReceipts.delete(id);
       clearOptTimers(id);
     }
   }
@@ -389,21 +401,31 @@ export function useHeldDeliveries(): HeldDeliverySummary {
 }
 
 /** Device-local obligations for the session badge's review sheet. */
-export function heldDeliveryDetails(sessionId: string): readonly {
+export interface HeldDeliveryDetail extends NativeDeliveryState {
   id: string;
   text: string;
   attachments: number;
   canSaveDraft: boolean;
-}[] {
+  failure?: string;
+}
+
+export function heldDeliveryDetails(sessionId: string): readonly HeldDeliveryDetail[] {
   return (qClients.get(sessionId)?.pending() ?? []).filter((mutation) =>
     qStatus.get(mutation.id) === "failed"
   ).map((mutation) => {
     const row = (mutation.args as { row?: QueuedMessage }).row;
+    const nativeReceipt = qNativeReceipts.get(mutation.id);
+    const native: NativeDeliveryState = row?.currentTurn
+      ? { currentTurn: true, ...(nativeReceipt !== undefined ? { nativeReceipt } : {}), ...(row.nativeConsumeSource ? { nativeConsumeSource: row.nativeConsumeSource } : {}) }
+      : {};
+    const failure = qFailure.get(mutation.id) ?? nativeDeliveryReason(native);
     return {
       id: mutation.id,
       text: row?.text ?? "",
       attachments: row?.attachments.length ?? 0,
-      canSaveDraft: row !== undefined,
+      canSaveDraft: row !== undefined && row.nativeConsumeSource === undefined,
+      ...native,
+      ...(failure !== undefined ? { failure } : {}),
     };
   });
 }
@@ -412,7 +434,10 @@ export function heldDeliveryDetails(sessionId: string): readonly {
 export async function saveHeldDeliveryAsDraft(sessionId: string, id: string): Promise<void> {
   const pending = qClients.get(sessionId)?.pending().find((mutation) => mutation.id === id);
   if (pending === undefined || (pending.args as { row?: QueuedMessage }).row === undefined) return;
-  await rt.ops.saveRecoveredSendAsDraft(sessionId, id);
+  const saved = await rt.ops.saveRecoveredSendAsDraft(sessionId, id, true);
+  if (!saved && qClients.get(sessionId)?.pending().some((mutation) => mutation.id === id)) {
+    throw new Error("The retained message has not been saved to Drafts.");
+  }
 }
 
 const authoredSendGate = createAuthoredSendGate({

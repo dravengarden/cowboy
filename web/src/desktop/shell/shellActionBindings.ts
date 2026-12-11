@@ -1,5 +1,6 @@
 import type { DesktopShellResilienceHostProps } from "../DesktopShellResilienceHost";
 import { sameEffect } from "./resilienceModel";
+import { canCheckDelivery } from "../../nativeDeliveryState";
 
 export type ShellActionKey =
   | "⌘R"
@@ -41,7 +42,7 @@ export function shellActionBinding(
     if (prior.saving) return undefined;
     return key === "Esc"
       ? prior.dismiss
-      : key === "R"
+      : key === "R" && prior.rows.some(canCheckDelivery)
         ? prior.retry
         : key === "⌘↵"
           ? prior.ignore
@@ -55,7 +56,8 @@ export function shellActionBinding(
     case "Esc":
       return update?.phase === "countdown" ? update.pause : undefined;
     case "␣.":
-      return input.fenced ? undefined : (input.hold?.retry ?? input.retrySync);
+      return input.fenced ? undefined :
+        (input.hold && canCheckDelivery(input.hold.message) ? input.hold.retry : input.retrySync);
     case "␣TA":
       return input.verifySession;
     case "␣TR":

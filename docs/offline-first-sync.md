@@ -321,6 +321,12 @@ the row is `held` (a transcript prompt is parked in drafts, below). Rows that
 time out because the phase is not `live` simply return to `queued`; a timeout
 is not evidence of failure when the socket is down.
 
+Native current-turn operations are the HTTP exception: after durable admission
+one serialized receipt owner per operation replaces the ordinary WebSocket
+probe and acknowledgement watchdog, including time behind a preceding steer.
+Only the original gesture can POST the captured target. Reconnect and Check
+receipt observe the stable identity, and a terminal receipt is not polled again.
+
 **Watchdog totality.** Every unconfirmed phase has exactly one owner that ends
 it, and the shipped phases (`committing`, `pending`, `sending`, `failed`) name
 theirs in `deliveryStallMs`. `sending` is owned by the acknowledgement timeout;
@@ -397,8 +403,10 @@ hidden, offline or within the first seconds after resuming or reconnecting, is
 re-armed after an authoritative snapshot check instead of parking. Parking
 itself first refreshes the session snapshot, so a prompt the agent already
 received is confirmed rather than saved. If the original echoes later, through
-the live stream, a reconnect snapshot or after a reload, the parked draft is
-removed unless the user already edited it. Hub refusals, a wedged local write
+the live stream, a reconnect snapshot or after a reload, an unchanged parked
+draft is removed when its original payload can be verified; in particular,
+matching text or an attachment count alone must not delete edited bytes.
+Hub refusals, a wedged local write
 and queue edits or moves stay `held` with their inline chrome; a draft save
 failure also leaves the held row in place.
 
@@ -413,6 +421,15 @@ shows a short text preview and attachment count, without internal image tokens:
   the composer retains the new text and attachments.
 - Closing cancels the new send and preserves both old and new content. A draft
   save failure stays in the decision and sends nothing new.
+
+For native steering, the receipt action is Check receipt, not Retry send.
+A definitive refusal offers Return to drafts followed by the owner's explicit
+Next turn choice; unknown content can be preserved in Drafts after the warning
+that the original effect may still arrive. Neither choice automatically sends
+the old content. A native operation targeting an existing saved source cannot
+clone that source; ignoring its local receipt leaves the original Queue/Draft
+and the Controller reservation alone. Recovery drafts are excluded from bulk
+or scheduled activation.
 
 Held messages have no permanent session-list warning, transcript banner or
 floating attention reminder. Their existing inline delivery state and draft

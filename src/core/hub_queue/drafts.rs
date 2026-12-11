@@ -3,6 +3,14 @@
 use std::sync::Weak;
 
 use super::*;
+
+fn is_recovery_draft(row: &QueuedMessage) -> bool {
+    row.id.starts_with("recovery-")
+        || row
+            .cmid
+            .as_deref()
+            .is_some_and(|id| id.starts_with("recovery-"))
+}
 use crate::core::hub_managed_calls::StoreAckRx;
 
 /// Result of reserving an operation ID + draft slot for a durable recovery-draft activation.
@@ -181,7 +189,7 @@ impl Hub {
                 session_id,
                 original,
                 QueuedMessage {
-                    id: self.next_qid(),
+                    id: format!("recovery-{}", self.next_qid()),
                     text,
                     content,
                     cmid,
@@ -256,7 +264,9 @@ impl Hub {
         if self.reject_reserved_notice_cmid(session_id, cmid.as_deref()) {
             return;
         }
-        if id.as_deref().is_some_and(|i| i.starts_with("recovery-")) {
+        if id.as_deref().is_some_and(|i| i.starts_with("recovery-"))
+            || cmid.as_deref().is_some_and(|i| i.starts_with("recovery-"))
+        {
             let msg = "Parked recovery drafts cannot be scheduled; resend explicitly";
             if let Some(op) = cmid.as_deref().filter(|c| !c.is_empty()) {
                 self.command_result(session_id, op, CommandOutcome::Rejected, msg);
@@ -281,7 +291,7 @@ impl Hub {
                         .and_then(|c| s.drafts.iter().position(|m| m.cmid.as_deref() == Some(c)))
                 });
             if let Some(p) = pos
-                && (s.drafts[p].id.starts_with("recovery-")
+                && (is_recovery_draft(&s.drafts[p])
                     || s.activating_recovery_drafts.contains(&s.drafts[p].id))
             {
                 return;
@@ -402,6 +412,9 @@ impl Hub {
                 s.deferred_scheduled_drafts.retain(|id| id != draft_id);
                 return;
             };
+            if is_recovery_draft(&s.drafts[pos]) {
+                return;
+            }
             let still_due = s.drafts[pos].schedule.as_ref().is_some_and(|sc| {
                 expected_fire_at_ms.map_or(sc.fire_at_ms <= now_ms, |expected| {
                     sc.fire_at_ms == expected && sc.fire_at_ms <= now_ms
@@ -1298,7 +1311,7 @@ impl Hub {
                     .cmid
                     .clone()
                     .filter(|id| !crate::agent_model::is_reserved_call_notice_cmid(id));
-                if draft.id.starts_with("recovery-")
+                if is_recovery_draft(draft)
                     || s.activating_recovery_drafts.contains(&draft.id)
                     || s.steer_reservations.values().any(|r| r.row_id == draft.id)
                     || cmid.as_deref().is_some_and(|id| {

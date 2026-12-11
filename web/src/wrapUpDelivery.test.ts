@@ -405,6 +405,7 @@ describe("bulkActivatableDrafts", () => {
     const filtered = bulkActivatableDrafts([
       { id: "q1", text: "normal" },
       { id: "recovery-q2", text: "ambiguous" },
+      { id: "q4", cmid: "recovery-original", text: "legacy client park" },
       { id: "q3", text: "normal-2" },
     ]);
     expect(filtered.map((d) => d.id)).toEqual(["q1", "q3"]);

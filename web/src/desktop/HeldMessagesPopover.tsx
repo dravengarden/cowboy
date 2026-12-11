@@ -3,6 +3,7 @@ import { WarningAmber } from "@mui/icons-material";
 import { Box, Popover, Stack } from "@mui/material";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { stripImageTokens } from "../attachments";
+import { canCheckDelivery, nativeDeliveryReason } from "../nativeDeliveryState";
 import { requestPickSession } from "../sessionPickRequest";
 import { ConfirmSheet } from "../Sheet";
 import type { HeldSession } from "../syncStatus";
@@ -209,20 +210,21 @@ export function HeldMessageCard({
           {row.attachments} {row.attachments === 1 ? "attachment" : "attachments"}
         </Box>
       )}
+      {row.currentTurn && <Box sx={{ fontSize: UI_TYPE.sm }}>{nativeDeliveryReason(row)}</Box>}
       <Stack direction="row" flexWrap="wrap" gap={uiSize(4)}>
         <Action trailingIcon={<OpensChevron />} disabled={!canGo} onClick={onGo}>
           Go
         </Action>
-        <Action variant="primary" disabled={!!pending} onClick={onRetry}>
-          Retry
-        </Action>
-        <Action
+        {canCheckDelivery(row) && <Action variant="primary" disabled={!!pending} onClick={onRetry}>
+          {row.currentTurn ? "Check receipt" : "Retry"}
+        </Action>}
+        {row.canSaveDraft && <Action
           pending={pending === "draft"}
           disabled={!!pending || !row.canSaveDraft}
           onClick={onDraft}
         >
           Save as draft
-        </Action>
+        </Action>}
         <Action
           variant="danger"
           pending={pending === "discard"}

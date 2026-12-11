@@ -269,8 +269,9 @@ export async function postWrapUpQueued(
   };
 }
 
-export function bulkActivatableDrafts<T extends { readonly id: string }>(
+export function bulkActivatableDrafts<T extends { readonly id: string; readonly cmid?: string }>(
   drafts: readonly T[],
 ): T[] {
-  return drafts.filter((draft) => !isRecoveryDraftId(draft.id));
+  return drafts.filter((draft) => !isRecoveryDraftId(draft.id) &&
+    !(draft.cmid !== undefined && isRecoveryDraftId(draft.cmid)));
 }

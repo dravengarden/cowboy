@@ -5,6 +5,7 @@ import { latestClearBoundary } from "../acknowledgedCommand";
 import { type Attachment } from "../attachments";
 import { composeDraftForStagedAgent } from "../contextPendingPrompt";
 import { type CurrentTurnConsumeSource, type CurrentTurnOutcome } from "../currentTurnDelivery";
+import { nativeDeliveryReason } from "../nativeDeliveryState";
 import { shouldUseTranscriptDelivery } from "../durableDelivery.ts";
 import { destinationForPrompt } from "../localFirstDelivery.ts";
 import { revealPendingArrival } from "../pendingPanelState";
@@ -15,45 +16,63 @@ import { SessionActionCancelled, type SessionActionOwner, sessionActionSnapshot 
 import { ContextNavigationNotice, loadSessionContext, requireCurrentAgentContext, sendWithContext, stagedNextAgent } from "../sessionContext";
 import { bulkActivatableDrafts, postWrapUpQueued, wrapUpQueueAddOptions } from "../wrapUpDelivery";
 import { type QValue, type QueuedMessage, contentOf, newCmid, sameQueuedContent } from "./types";
-import { currentTurnChains, currentTurnRequests, currentTurns, isConnected, notify, qClients, qFailure, qStatus, rt, setInteractiveState, setState, waitForState } from "./state";
+import { currentTurnChains, currentTurnRequests, currentTurns, isConnected, notify, qClients, qFailure, qNativeReceipts, qStatus, rt, setInteractiveState, setState, waitForState } from "./state";
 import { persistHeld, prepareAuthoredSend } from "./replica";
 import { hydrateSession } from "./history";
 import { commitQueue, durableQueue, failDelivery, forgetDeliveryFailure, mutateQueueDurably } from "./queueCore";
 import { discardQueued, isQueuedSend, optimisticMessage, patchMessage, qAdd, reconcileOptimistic, returnFailedQueued } from "./queueRecovery";
 
 export function transmitCurrentTurn(sessionId: string, id: string, row: QueuedMessage): Promise<void> {
+  const existing = currentTurnRequests.get(id);
+  if (existing !== undefined) return existing;
+  if (rt.productSessionAbandoned || qStatus.get(id) === "failed" ||
+    !qClients.get(sessionId)?.pending().some((mutation) => mutation.id === id)) return Promise.resolve();
   const prior = currentTurnChains.get(sessionId) ?? Promise.resolve();
   const next = prior.catch(() => undefined).then(() => performCurrentTurn(sessionId, id, row));
+  // Claim synchronously, including time spent behind a predecessor. Reconnect,
+  // Retry and reentrant observers all share this exact receipt operation.
+  currentTurnRequests.set(id, next);
   currentTurnChains.set(sessionId, next);
-  const cleanup = () => { if (currentTurnChains.get(sessionId) === next) currentTurnChains.delete(sessionId); };
+  qStatus.set(id, "sending");
+  commitQueue(sessionId);
+  const cleanup = () => {
+    if (currentTurnChains.get(sessionId) === next) currentTurnChains.delete(sessionId);
+    if (currentTurnRequests.get(id) === next) currentTurnRequests.delete(id);
+    commitQueue(sessionId);
+  };
   void next.then(cleanup, cleanup);
   return next;
 }
 
 async function performCurrentTurn(sessionId: string, id: string, row: QueuedMessage): Promise<void> {
-  if (!qClients.get(sessionId)?.pending().some((mutation) => mutation.id === id)) return;
+  const client = qClients.get(sessionId);
   // A request queued behind an earlier receipt poll may have timed out
   // before it even starts. Do not inject it behind a held delivery.
-  if (qStatus.get(id) === "failed" || rt.productSessionAbandoned) {
+  if (!client?.pending().some((mutation) => mutation.id === id) ||
+    qStatus.get(id) === "failed" || rt.productSessionAbandoned) {
     currentTurns.finish(id, "unknown");
     return;
   }
-  if (currentTurnRequests.has(id)) return;
-  currentTurnRequests.add(id);
-  qStatus.set(id, "sending");
-  commitQueue(sessionId);
   let outcome: CurrentTurnOutcome = "unknown";
+  let terminal = false;
   try {
     const { deliverCurrentTurn } = await import("../currentTurnDelivery");
-    const staged = isConnected() ? currentTurns.takePayload(id) : null;
-    outcome = await deliverCurrentTurn(
+    // The native request uses HTTP, not the WebSocket. A transient socket
+    // reconnect must not consume the originating gesture's one POST.
+    if (rt.productSessionAbandoned || !client.pending().some((mutation) => mutation.id === id) ||
+      qStatus.get(id) === "failed") return;
+    const staged = currentTurns.takePayload(id);
+    ({ outcome, terminal } = await deliverCurrentTurn(
       sessionId,
       id,
       staged ? { text: row.text, content: contentOf(row.text, row.attachments), ...staged } : null,
-    );
-    if (!qClients.get(sessionId)?.pending().some((mutation) => mutation.id === id)) return;
-    if (outcome === "injected" || outcome === "submitted") {
-      qClients.get(sessionId)?.confirm([id]);
+    ));
+    if (rt.productSessionAbandoned || !client.pending().some((mutation) => mutation.id === id)) return;
+    if (outcome === "injected" || outcome === "submitted" ||
+      (outcome === "not_delivered" && row.nativeConsumeSource !== undefined)) {
+      // A refused consume_source was never removed by this steer. Retire
+      // only the receipt copy; the server owns the original row.
+      await client.confirmDurably([id]);
       qStatus.delete(id);
       forgetDeliveryFailure(id);
       persistHeld(sessionId);
@@ -63,21 +82,22 @@ async function performCurrentTurn(sessionId: string, id: string, row: QueuedMess
       });
       void hydrateSession(sessionId);
     } else {
-      qFailure.set(id, outcome === "not_delivered"
-        ? "Not delivered to the current turn. Your message is retained."
-        : "Delivery unknown. Retry checks the receipt without resending.");
-      failDelivery(sessionId, [id]);
+      holdCurrentTurn(sessionId, id, row, outcome, terminal);
     }
   } catch {
-    if (qClients.get(sessionId)?.pending().some((mutation) => mutation.id === id)) {
-      qFailure.set(id, "Delivery unknown. Retry checks the receipt without resending.");
-      failDelivery(sessionId, [id]);
+    if (!rt.productSessionAbandoned && client.pending().some((mutation) => mutation.id === id)) {
+      holdCurrentTurn(sessionId, id, row, outcome, terminal);
     }
   } finally {
     currentTurns.finish(id, outcome);
-    currentTurnRequests.delete(id);
-    commitQueue(sessionId);
   }
+}
+
+function holdCurrentTurn(sessionId: string, id: string, row: QueuedMessage, outcome: CurrentTurnOutcome, terminal: boolean): void {
+  if (terminal && (outcome === "unknown" || outcome === "not_delivered")) qNativeReceipts.set(id, outcome);
+  const nativeReceipt = qNativeReceipts.get(id);
+  qFailure.set(id, nativeDeliveryReason({ ...row, ...(nativeReceipt !== undefined ? { nativeReceipt } : {}) }) ?? "");
+  failDelivery(sessionId, [id]);
 }
 
 export async function currentTurnPrompt(
@@ -101,6 +121,7 @@ export async function currentTurnPrompt(
   try {
     await qAdd("queue", sessionId, expandCowboySkillCommand(text.trimEnd()), attachments, {
       cmid, currentTurn: true, nativeDelivery: nextCheckpoint ? "next_checkpoint" : "current_turn",
+      ...(consume ? { nativeConsumeSource: consume } : {}),
     });
   } catch (error) {
     currentTurns.cancel(cmid);

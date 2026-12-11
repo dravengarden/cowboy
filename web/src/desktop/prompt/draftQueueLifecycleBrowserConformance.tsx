@@ -18,6 +18,8 @@ import { DesktopCommandProvider } from "../commands/DesktopCommandProvider";
 import { getDesktopFocusLayerStack } from "../desktopLayerFocusStore";
 import { getVimSetting, setVimSetting } from "../../vimSetting";
 import { clearImeStatus } from "../vim/imeStatusStore";
+import { DesktopHoldUnconfirmedNotice } from "../shell/ResilienceSurfaces";
+import type { HeldMessage } from "../shell/resilienceModel";
 
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 50));
 const noop = () => {};
@@ -501,8 +503,29 @@ export async function runDraftQueueLifecycleBrowserConformance(): Promise<string
       () => host.querySelector('[data-desktop-prompt-state="browse"]'),
       "Mod+S returns to Drafts",
     );
+    let checked = 0;
+    let saved = 0;
+    const renderHold = (held: HeldMessage) => flushSync(() => root.render(
+      <SurfaceScope profile={desktop}>
+        <BrowserProductTheme><CssBaseline />
+          <DesktopHoldUnconfirmedNotice message={held} reason="stalled"
+            retry={() => { checked += 1; }} draft={() => { saved += 1; }} discard={noop} />
+        </BrowserProductTheme>
+      </SurfaceScope>,
+    ));
+    const nativeHold = { id: "legacy-native", text: "Held message", attachments: 1, currentTurn: true };
+    const action = (label: string) => [...host.querySelectorAll("button")].find((button) => button.textContent?.includes(label));
+    renderHold(nativeHold);
+    assert(!action("Retry send") && action("Check receipt")?.hasAttribute("data-held-retry"), "Native hold offers observation, never Retry send");
+    action("Check receipt")!.click();
+    action("Return to drafts")!.click();
+    assert(checked === 1 && saved === 1, "Native hold actions route to the selected receipt and recovery callback");
+    renderHold({ ...nativeHold, nativeReceipt: "not_delivered" });
+    assert(!action("Check receipt") && host.textContent?.includes("choose Next turn"), "Definite refusal offers an explicit next-turn recovery path");
+    renderHold({ ...nativeHold, nativeReceipt: "unknown", nativeConsumeSource: { kind: "queued", id: "source" } });
+    assert(!action("Check receipt") && !action("Return to drafts") && host.textContent?.includes("server-owned"), "Unknown source-bound receipt cannot clone its reserved source");
     results.push(
-      "Draft row and drill-down share delivery; explicit Save restores the originating list",
+      "Draft row and drill-down share delivery; explicit Save restores the originating list; native holds expose truthful recovery actions",
     );
   } finally {
     root.unmount();

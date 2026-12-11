@@ -1,5 +1,6 @@
 import { clientCause, recordActionFailure } from "../clientFailure";
 import { deliveryDiagnostic, deliveryEcho } from "../deliveryUiTelemetry";
+import type { CurrentTurnConsumeSource } from "../currentTurnDelivery";
 import { type Attachment } from "../attachments";
 import { discardDurableDelivery } from "../durableDelivery.ts";
 import { type DeliveryOrigin, hasRecoveryDraftForSend, homeForOrigin, recoveredSendId, recoveryDraftCmid, retryDeliveryAttempt } from "../localFirstDelivery.ts";
@@ -15,7 +16,7 @@ import { promptEchoReadyToReplaceOptimistic, promptsEchoedBeforeReceipt, remembe
 import { type WrapUpOutboxFields, wrapUpOutboxPatch } from "../wrapUpDelivery";
 import { snapshotPatch } from "@cowboy/state-sync";
 import { type QValue, type QueuedMessage, SEND_CHECK_MS, contentOf, newCmid, sameQueuedContent } from "./types";
-import { clearOptTimers, currentTurnRequests, draftDispatches, echoedOptimisticCmids, isConnected, liveness, notify, olderFailedByNewCmid, optTimers, qClients, qLiveGeneration, queuePreviews, qStatus, rt, setInteractiveState, setState, suppressedInFlight, waitForPresentedState, waitForState } from "./state";
+import { clearOptTimers, currentTurnRequests, draftDispatches, echoedOptimisticCmids, isConnected, liveness, notify, olderFailedByNewCmid, optTimers, qClients, qLiveGeneration, qNativeReceipts, queuePreviews, qStatus, rt, setInteractiveState, setState, suppressedInFlight, waitForPresentedState, waitForState } from "./state";
 import { persistHeld, prepareAuthoredSend } from "./replica";
 import { hydrateSession } from "./history";
 import { QueueAdmissionDiscarded, armEchoTimers, commandForQueueMutation, commitQueue, dispatchQueueMutation, durableQueue, forgetDeliveryFailure, mutateQueueDurably, qClient, rememberEmptyQueueVersion, saveRecoveredSendAsDraft, withDelivery } from "./queueCore";
@@ -30,6 +31,7 @@ export async function qAdd(
   opts: WrapUpOutboxFields & {
     mode?: "back" | "front" | "force"; origin?: DeliveryOrigin; schedule?: DraftSchedule;
     cmid?: string; sourceCmid?: string; currentTurn?: boolean; nativeDelivery?: QueuedMessage["nativeDelivery"];
+    nativeConsumeSource?: CurrentTurnConsumeSource;
   } = {},
 ): Promise<void> {
   const mode = opts.mode ?? "back";
@@ -53,6 +55,7 @@ export async function qAdd(
     origin,
     ...(opts.currentTurn ? { currentTurn: true } : {}),
     ...(opts.nativeDelivery ? { nativeDelivery: opts.nativeDelivery } : {}),
+    ...(opts.nativeConsumeSource ? { nativeConsumeSource: opts.nativeConsumeSource } : {}),
     ...wrapUpOutboxPatch(opts),
     ...(opts.schedule !== undefined ? { schedule: opts.schedule } : {}),
   };
@@ -134,6 +137,8 @@ export async function qAdd(
           .get(sessionId)
           ?.some((message) => message.cmid === cmid) === true ||
           (target === "queue" && transcriptDeliveryVisible(snapshot, sessionId, cmid, attachments)) ||
+          (opts.currentTurn === true &&
+            qClients.get(sessionId)?.pending().every((mutation) => mutation.id !== cmid) === true) ||
           // The deterministic recovery add can be confirmed without creating
           // a new row: the runtime parked it first, or its original was
           // already accepted. The local durable mutation has settled.
@@ -158,6 +163,8 @@ export function retryQueued(sessionId: string, cmid: string): void {
   const pending = pendingNamed(sessionId, cmid);
   const id = pending?.id ?? previewId(sessionId, cmid);
   if (id === undefined) return; // An authoritative row is not a retry record.
+  const row = (pending?.args as { row?: QueuedMessage } | undefined)?.row;
+  if (row?.currentTurn && (qNativeReceipts.has(id) || currentTurnRequests.has(id))) return;
   forgetDeliveryFailure(id);
   clearOptTimers(id);
   if (queuePreviews.get(sessionId)?.has(id) || draftDispatches.has(id)) {
@@ -167,11 +174,9 @@ export function retryQueued(sessionId: string, cmid: string): void {
     return;
   }
   if (pending === undefined || c === undefined) return;
-  const row = (pending.args as { row?: QueuedMessage }).row;
   if (row?.currentTurn) {
     // Receipt observation only, including after reload; never bump or replay.
-    qStatus.set(id, currentTurnRequests.has(id) ? "sending" : "pending");
-    commitQueue(sessionId);
+    qStatus.set(id, "pending");
     void rt.ops.transmitCurrentTurn(sessionId, id, row);
     return;
   }
@@ -248,6 +253,12 @@ export async function restoreRefusedQueuedSend(sessionId: string, id: string, re
 /** Park a failed local send back in the list it left. */
 export async function returnFailedQueued(sessionId: string, cmid: string): Promise<void> {
   const pending = pendingNamed(sessionId, cmid);
+  if ((pending?.args as { row?: QueuedMessage } | undefined)?.row?.currentTurn && pending) {
+    const saved = await saveRecoveredSendAsDraft(sessionId, pending.id, true);
+    if (!saved && qClients.get(sessionId)?.pending().some((mutation) => mutation.id === pending.id))
+      throw new Error("The retained message has not been saved to Drafts.");
+    return;
+  }
   if (pending !== undefined && QUEUE_TRANSITION_MUTATORS.has(pending.name)) {
     await discardQueueMutationDurably(sessionId, pending.id);
     clearOptTimers(pending.id);
