@@ -247,8 +247,10 @@ principal IDs or operation data in added diagnostics.
   read/liveness execution fix. Do not raise timeouts, relax fences or
   bypass the writer.
 - High-risk design review and owner approval of this exact digest before
-  any production transaction changes. Implementation review by both
-  Sol Max and Opus High, then the exact integrated complete gate,
+  any production transaction changes. Declare the justified high risk
+  for implementation review and use the owner's current preferred
+  reviewer, antigravity `gemini-neon-high` (no Sol escalation without
+  explicit owner request). Then the exact integrated complete gate,
   Controller-only release and actual receipts/health/version/Machine
   presence, Vasco close and post-deploy evidence. No change to the
   paused mutation-authority work, Machine/worker pin or releases, Web
