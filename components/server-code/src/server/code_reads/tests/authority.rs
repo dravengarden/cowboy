@@ -115,3 +115,100 @@ async fn viewer_own_and_shared_reads_keep_success_and_conditional_responses() {
         }
     }
 }
+
+fn register_remote_session(hub: &Hub, id: &str, owner: &str) {
+    hub.create_session(crate::core::SessionRegistration {
+        id: id.into(),
+        provider: "codex".into(),
+        provider_version: String::new(),
+        provider_generation_digest: String::new(),
+        provider_account_id: Default::default(),
+        provider_auth_generation: None,
+        provider_behavior: None,
+        machine_id: "fixture-machine".into(),
+        workspace_id: Some("fixture-workspace".into()),
+        workspace_name: None,
+        workspace_source_path: None,
+        execution_binding: None,
+        cwd: "/fixture/worktree".into(),
+        title: "fixture".into(),
+        origin: SessionOrigin::default(),
+        system: false,
+        owner_user_id: Some(owner.into()),
+        owner_username: None,
+    });
+}
+
+#[tokio::test]
+async fn disconnected_review_is_retryable_only_for_a_current_visible_session() {
+    let h = Harness::new().await;
+    let headers = h.cookie().await;
+    let root = tempfile::tempdir().unwrap();
+    register_remote_session(&h.hub, "own", &h.user.id);
+    register_remote_session(&h.hub, "other", "another-user");
+    let state = Arc::new(AppState {
+        service_id: "service-test".into(),
+        hub: h.hub.clone(),
+        store: Some(h.store.clone()),
+        supervisor: Arc::new(crate::supervisor::Supervisor::new(
+            h.hub.clone(),
+            root.path().to_path_buf(),
+            0,
+            cowboy::runtime_router::RuntimeRouter::new(),
+        )),
+        machine_control: Arc::default(),
+        code_cache: crate::code_cache::CodeCache::open(root.path().join("cache"), 1024).unwrap(),
+        diff_snapshots: Default::default(),
+        file_cursors: Default::default(),
+        zed_adapter_socket: None,
+        colocated_machines: Default::default(),
+        code_navigation_admission: false,
+        product_auth_enabled: true,
+        device_access: Arc::default(),
+        product_authentication: Arc::new(crate::auth_plugins::ProductAuthentication::test_default(
+            None,
+        )),
+    });
+    for (id, status) in [
+        ("own", StatusCode::SERVICE_UNAVAILABLE),
+        ("other", StatusCode::NOT_FOUND),
+        ("missing", StatusCode::NOT_FOUND),
+    ] {
+        let authority = Authority {
+            owner: state.clone(),
+            product: h.capture(&headers).await,
+        };
+        let response = scoped(authority, id, |_| async {
+            panic!("an unresolved route must never invoke a reader or a local fallback")
+        })
+        .await;
+        assert_eq!(response.status(), status, "{id}");
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert!(!response.headers().contains_key(header::ETAG));
+    }
+    // The unchanged worktree is readable again on an ordinary retry; a
+    // replacement connection is captured only by a new request.
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    state
+        .machine_control
+        .install("fixture-machine".into(), "epoch".into(), false, 21, tx);
+    let authority = Authority {
+        owner: state.clone(),
+        product: h.capture(&headers).await,
+    };
+    let response = scoped(authority, "own", |_| async { "current".into_response() }).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    state.machine_control.disconnect("fixture-machine");
+    let authority = Authority {
+        owner: state,
+        product: h.capture(&headers).await,
+    };
+    h.revoke("cookie").await;
+    let response = scoped(authority, "own", |_| async {
+        panic!("revoked credentials must not resolve a route")
+    })
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+}

@@ -13,14 +13,24 @@ time; action time is a subset of idle time. Attribute a waiter to the
 observed holder, retaining origin and fingerprint. Do not emit a phantom
 holder for an unfinished RETURNING statement.
 
+The bounded used-connection observation marker preserves the largest
+completed hold candidate available to each five-minute drain interval
+before daily detail admission, with origin, fingerprint, sanitized summary
+and SQL/idle/action breakdown. The local overview projects up to three of
+these retained interval exemplars inside the requested observed-time
+window, not holders beyond its boundary or a proved global maximum.
+Dropping detail or missing observations still marks coverage incomplete;
+the existing outlier, fingerprint and retention caps do not reopen.
+
 Source: `components/sqlite-observe/src/hooks.rs`, `components/sqlite-observe/src/holder.rs`,
-`components/sqlite-observe/src/action.rs`.
+`components/sqlite-observe/src/action.rs`, `src/logs/sqlite_metrics.rs`.
 
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_transaction_state_and_idle`
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_contention_and_snapshot`
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_returning_never_publishes_phantom_holder`
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_labeled_begin_reaches_holder`
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_action_guard_unwind_and_no_leak`
+- Verified-by: `test:src/logs/sqlite_metrics.rs::sqlite_observe_peak_holder_survives_daily_detail_exhaustion`
 
 ### req-y10002: Busy handling and separate process counters
 
