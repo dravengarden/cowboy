@@ -92,6 +92,19 @@ impl Store {
     /// stay in history; clients merge them by id. Returns the number of anchors
     /// found, or `None` when the session was scanned before.
     pub async fn backfill_subagent_anchors(&self, session_id: &str) -> Result<Option<usize>> {
+        // Focused bootstrap and subagent lookup both consult this one-time
+        // marker. On SQLite a completed scan is a WAL read, not a reason to
+        // queue behind BEGIN IMMEDIATE. Clear atomically reinstates the marker;
+        // an absent marker still takes the original transaction and rechecks
+        // before scanning or writing anything.
+        if let StorageBackend::Sqlite(db) = &self.backend
+            && db
+                .transcript_anchor(session_id, BACKFILL_SENTINEL)
+                .await?
+                .is_some()
+        {
+            return Ok(None);
+        }
         let found = dispatch!(self, backfill_subagent_anchors(session_id))?;
         if let Some(count) = found {
             METRICS
@@ -414,3 +427,63 @@ implementation!(
     "json_extract(payload, '$.update.sessionUpdate') = $2",
     "BEGIN IMMEDIATE"
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use std::str::FromStr as _;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn completed_backfill_is_readable_while_sqlite_writer_is_held() {
+        let root = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", root.path().join("anchors.sqlite").display());
+        let mut store = Store::connect(&url, root.path().join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        for id in ["warm", "legacy"] {
+            store
+                .insert_session(&crate::store::fixtures::session(id))
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            store.backfill_subagent_anchors("warm").await.unwrap(),
+            Some(0)
+        );
+        // The production file-backed pool uses WAL. Give the contender a
+        // zero busy timeout so attempting any writer admission fails, rather
+        // than using elapsed time as a regression assertion.
+        let StorageBackend::Sqlite(db) = &mut store.backend else {
+            unreachable!();
+        };
+        let writer_pool = db.pool.clone();
+        db.pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::from_str(&url)
+                    .unwrap()
+                    .busy_timeout(Duration::ZERO),
+            )
+            .await
+            .unwrap();
+        let writer = writer_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        assert_eq!(store.backfill_subagent_anchors("warm").await.unwrap(), None);
+        // An unfinished backfill must still be admitted through the writer.
+        let busy = store.backfill_subagent_anchors("legacy").await.unwrap_err();
+        assert_eq!(
+            busy.downcast_ref::<sqlx::Error>()
+                .and_then(sqlx::Error::as_database_error)
+                .and_then(sqlx::error::DatabaseError::code)
+                .as_deref(),
+            Some("5")
+        );
+        writer.rollback().await.unwrap();
+        assert_eq!(
+            store.backfill_subagent_anchors("legacy").await.unwrap(),
+            Some(0)
+        );
+    }
+}

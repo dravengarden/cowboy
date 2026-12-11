@@ -183,6 +183,8 @@ transcript_anchors(session_id REFERENCES sessions ON DELETE CASCADE,
 
 - Keys `subagent:<child>` and `call:<call_id>`; `backfill:v1` (seq 0) marks a
   session whose pre-table rows were scanned once.
+  SQLite checks this completed marker with a read before requesting the writer;
+  an absent marker is still checked again inside the backfill transaction.
 - Written in the same transaction as the event batch
   (`Store::upsert_event_batch_with_anchors`); the first anchor wins and never
   moves. Clearing a transcript deletes its anchors and writes the sentinel.
