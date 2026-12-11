@@ -39,7 +39,7 @@ Source: `components/sqlite-observe/src/hooks.rs`, `components/sqlite-observe/src
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_labeled_begin_reaches_holder`
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_action_guard_unwind_and_no_leak`
 - Verified-by: `test:src/logs/sqlite_metrics.rs::sqlite_observe_peak_holder_survives_daily_detail_exhaustion`
-- Verified-by: manual:planned separate-pool coverage, legacy main saturation and whole-Store observation lifetime tests; replace with exact anchors before close.
+- Verified-by: manual:Separate-pool marker coverage, legacy main saturation, reader replacement/whole-Store lifetime and bounded serialized daily-volume contracts passed in the complete gate at 38524c597d72494d83740fa75f34f66227edf308.
 
 ### req-y10002: Busy handling and separate process counters
 
@@ -70,7 +70,7 @@ Source: `components/sqlite-observe/src/{hooks,timeout,origin}.rs`,
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_process_counters_are_not_drained_with_pools`
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_slow_acquire_carries_source_callsite`
 - Verified-by: `test:components/store/src/store/observed_sql.rs::sqlite_observe_query_construction_retains_callsite_across_binds`
-- Verified-by: manual:planned lane-aware PoolTimedOut and acquisition attribution tests; replace with exact anchors before close.
+- Verified-by: manual:Lane-aware PoolTimedOut/busy separation and source acquisition attribution contracts passed in the complete gate at 38524c597d72494d83740fa75f34f66227edf308.
 
 ### req-y10003: Histogram aggregation without duplicate populations
 

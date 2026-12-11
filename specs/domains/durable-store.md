@@ -197,5 +197,5 @@ Source: `components/store/src/store/sqlite.rs`,
 `components/server-runtime/src/server/session_api/bootstrap.rs`,
 `src/core/session_residency.rs`, `src/logs/sqlite_metrics.rs`.
 
-- Verified-by: manual:planned real WAL saturated-writer and connection-recreation fixture, caller-lane and read-only cap tests, credential/revocation and per-pool observation regressions; replace with exact test anchors before close.
+- Verified-by: manual:Verified at released integrated revision 38524c597d72494d83740fa75f34f66227edf308: real WAL saturated-writer/recreation and committed snapshot contracts, actual secure-transport HTTP/WS fail-before/pass-after binding tests, fail-closed reserved-reader outage and main-pool issuance, PostgreSQL parity and the complete gate. Controller activation 1796988591931910377-38524c597d72. Main contains the corresponding executable test anchors.
 - Verified-by: `check:check-compact`
