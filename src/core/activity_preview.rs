@@ -43,7 +43,7 @@ fn activity_preview(events: &[Envelope]) -> String {
             .get("sessionUpdate")
             .and_then(serde_json::Value::as_str)
         {
-            Some("user_message_chunk" | "context_cleared") => break,
+            Some("user_message_chunk" | crate::context_rollover::CLEAR_UPDATE) => break,
             Some("agent_message_chunk") => {
                 if let Some(text) = update
                     .get("content")

@@ -85,6 +85,7 @@ pub use managed_calls::{
 pub mod preferences;
 pub mod provider_accounts;
 pub mod session_active_spec;
+pub mod session_agents;
 pub mod session_lineage;
 mod session_metadata;
 pub mod session_mutation;
@@ -110,6 +111,7 @@ pub mod cache_events;
 mod plugin_installations;
 mod plugin_operations;
 pub use plugin_operations::PluginOperationPage;
+pub use plugin_operations::UninstallPreEffectRefusal;
 mod provider_action_reads;
 mod read_only;
 mod restore;
@@ -1343,6 +1345,7 @@ impl Store {
 
     pub async fn migrate(&self) -> Result<()> {
         dispatch_storage!(self, migrate())?;
+        self.reconcile_session_agents().await?;
         memory_settings_migration::run(self).await
     }
 
@@ -1835,8 +1838,8 @@ impl Store {
         dispatch_storage!(self, reclaim_free_pages())
     }
 
-    /// `(machine_id, provider, generation)` pinned by soft-deleted sessions
-    /// that remain recoverable until the purge sweeper removes them.
+    /// `(machine_id, provider, generation)` pinned by every unpurged session
+    /// and its active or retired agents. The historical name is retained.
     pub async fn deleted_session_generations(&self) -> Result<Vec<(String, String, String)>> {
         dispatch_storage!(self, deleted_session_generations())
     }
@@ -2553,11 +2556,15 @@ impl PostgresStorage {
         expected: &serde_json::Value,
         prepared: &serde_json::Value,
     ) -> Result<bool> {
+        let mut tx = sql::begin(&self.pool).await?;
         let result = sql::query("UPDATE sessions SET execution_binding = $3, updated_at = now() WHERE id = $1 AND execution_binding = $2")
-            .bind(session_id).bind(expected).bind(prepared).execute(&self.pool).await?;
+            .bind(session_id).bind(expected).bind(prepared).execute(&mut *tx).await?;
         if result.rows_affected() == 1 {
+            session_agents::mirror_pg(&mut tx, session_id).await?;
+            sql::commit(tx).await?;
             return Ok(true);
         }
+        sql::rollback(tx).await?;
         self.execution_binding_matches(session_id, prepared).await
     }
 
@@ -5747,6 +5754,7 @@ impl PostgresStorage {
             .execute(&mut *tx)
             .await
             .with_context(|| format!("UPDATE session agent_session_id {session_id}"))?;
+        session_agents::mirror_pg(&mut tx, session_id).await?;
         sql::commit(tx).await?;
         Ok(())
     }
@@ -5761,12 +5769,15 @@ impl PostgresStorage {
     ) -> Result<()> {
         let mut preferences = preferences.clone();
         strip_nul(&mut preferences);
+        let mut tx = sql::begin(&self.pool).await?;
         sql::query("UPDATE sessions SET config_preferences = $1, updated_at = now() WHERE id = $2")
             .bind(preferences)
             .bind(session_id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .with_context(|| format!("UPDATE session config_preferences {session_id}"))?;
+        session_agents::mirror_pg(&mut tx, session_id).await?;
+        sql::commit(tx).await?;
         Ok(())
     }
 
@@ -5875,12 +5886,12 @@ impl PostgresStorage {
         let created_at_ms = chrono::Utc::now().timestamp_millis();
         for anchor in anchors {
             let sql = if anchor.rebase {
-                "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms) \
-                 VALUES ($1, $2, $3, $4) ON CONFLICT(session_id, anchor_key) DO UPDATE SET \
+                "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms, agent_no) \
+                 VALUES ($1, $2, $3, $4, COALESCE((SELECT agent_no FROM session_agents WHERE session_id=$1 AND state='active'),1)) ON CONFLICT(session_id, anchor_key) DO UPDATE SET \
                  seq = GREATEST(transcript_anchors.seq, EXCLUDED.seq), created_at_ms = EXCLUDED.created_at_ms"
             } else {
-                "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms) \
-                 VALUES ($1, $2, $3, $4) ON CONFLICT(session_id, anchor_key) DO NOTHING"
+                "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms, agent_no) \
+                 VALUES ($1, $2, $3, $4, COALESCE((SELECT agent_no FROM session_agents WHERE session_id=$1 AND state='active'),1)) ON CONFLICT(session_id, anchor_key) DO NOTHING"
             };
             sql::query(sql)
                 .bind(&anchor.session_id)
@@ -6216,11 +6227,14 @@ impl PostgresStorage {
     pub async fn deleted_session_generations(&self) -> Result<Vec<(String, String, String)>> {
         sql::query_as(
             "SELECT DISTINCT machine_id, provider, provider_generation_digest FROM sessions \
-             WHERE deleted_at IS NOT NULL AND provider_generation_digest <> ''",
+             WHERE provider_generation_digest <> '' \
+             UNION SELECT s.machine_id, a.provider, a.provider_generation_digest \
+             FROM session_agents a JOIN sessions s ON s.id=a.session_id \
+             WHERE a.provider_generation_digest <> ''",
         )
         .fetch_all(&self.pool)
         .await
-        .context("list soft-deleted session generations")
+        .context("list unpurged session agent generations")
     }
 
     // PostgreSQL reclaims through its own autovacuum; this backend owns no file.
@@ -8493,6 +8507,8 @@ impl SessionFolderRow {
 
 #[derive(sqlx::FromRow)]
 struct SessionRow {
+    active_agent_no: i32,
+    agent_count: i64,
     id: String,
     created_at_ms: i64,
     provider: String,

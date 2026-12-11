@@ -382,9 +382,8 @@ impl Hub {
                         break;
                     }
                 }
-                Some(
-                    "user_message_chunk" | "context_cleared" | crate::context_rollover::MARKER,
-                ) => break,
+                Some("user_message_chunk") => break,
+                Some(kind) if crate::context_rollover::is_boundary_update(kind) => break,
                 _ => {}
             }
         }

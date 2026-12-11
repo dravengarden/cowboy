@@ -305,7 +305,7 @@ fn removal_enforces_fence_quiescence_tombstone_replay_and_legacy_absence() {
     assert!(store.account_sandbox_remove(&request).is_err());
     assert!(home.exists());
     store
-        .record_account_worker_exit("sess-live", &account, launch)
+        .record_account_worker_exit_current("sess-live", &account, launch)
         .unwrap();
 
     // H7: Residual legacy account dir & system user prevent confirming both flags.
@@ -573,11 +573,17 @@ fn legacy_unit_checks_fail_closed_and_verify_jobs_cgroup_and_account_scope() {
     failing.begin_bound_account_worker(&launch).unwrap();
     assert!(
         failing
-            .confirm_session_account_units_gone("sess-missing-pkg")
+            .confirm_session_account_units_gone(&crate::provider_account::SessionAgentKey::new(
+                "sess-missing-pkg",
+                1
+            ))
             .is_err()
     );
     scoped_check
-        .confirm_session_account_units_gone("sess-missing-pkg")
+        .confirm_session_account_units_gone(&crate::provider_account::SessionAgentKey::new(
+            "sess-missing-pkg",
+            1,
+        ))
         .unwrap();
 }
 
@@ -1048,7 +1054,10 @@ fn active_empty_legacy_slice_confirms_account_and_pruned_session() {
         let active = with_slice_probe(&store, &slice, show, |_| None);
         active.confirm_account_cga_units_gone(&account).unwrap();
         active
-            .confirm_session_account_units_gone("sess-active-empty-slice")
+            .confirm_session_account_units_gone(&crate::provider_account::SessionAgentKey::new(
+                "sess-active-empty-slice",
+                1,
+            ))
             .unwrap();
     }
 }

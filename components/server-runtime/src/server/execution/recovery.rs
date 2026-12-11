@@ -436,6 +436,9 @@ pub async fn recover(
     if !grant.current() {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let Ok(_lifecycle) = state.hub.reserve_execution_maintenance(&session) else {
+        return StatusCode::CONFLICT.into_response();
+    };
     {
         let mut maintenance = state.execution_closures.lock();
         if maintenance.contains_key(&session) {
@@ -889,7 +892,7 @@ fn preparation_wait(record: &crate::execution_environment::ExecutionBinding) -> 
 pub async fn before_dispatch(
     state: &Arc<AppState>,
     session: &str,
-) -> Result<Option<RecoveryV1>, String> {
+) -> Result<Option<crate::supervisor::RecoveryHandoff>, String> {
     preflight(state, session, true).await
 }
 
@@ -897,7 +900,7 @@ async fn preflight(
     state: &Arc<AppState>,
     session: &str,
     allow_cached: bool,
-) -> Result<Option<RecoveryV1>, String> {
+) -> Result<Option<crate::supervisor::RecoveryHandoff>, String> {
     state
         .hub
         .ensure_resident(session, "execution_recovery")
@@ -908,11 +911,22 @@ async fn preflight(
         .hub
         .session_info(session)
         .ok_or("Session no longer exists")?;
+    let key = cowboy::session_agent_key::SessionAgentKey::new(session, info.meta.active_agent_no);
     let Some(record) = &info.meta.execution_binding else {
         return Ok(None);
     };
     if record.managed().is_some() {
         return Ok(None);
+    }
+    // Protect the read-only target query and any lost-state publication as
+    // well as the subsequent durable recovery; an advance cannot slip in.
+    let _lifecycle = reserve_auto_recovery(&state.hub, session)?;
+    if state
+        .hub
+        .session_info(session)
+        .is_none_or(|current| current.meta.active_agent_no != key.agent_no())
+    {
+        return Err(target_not_ready());
     }
     if !state.runtime_router.connected(&info.meta.machine_id) {
         return Err("runtime is not connected".into());
@@ -971,7 +985,7 @@ async fn preflight(
                 .execution_readiness
                 .ready(&state.machine_control, session, &previous)
         {
-            return worker_recovery_for_ready_target(state, session, &previous).await;
+            return worker_recovery_for_ready_target(state, session, &previous, key).await;
         }
         let target_connection = state
             .machine_control
@@ -996,7 +1010,7 @@ async fn preflight(
         match response {
             Response::Call { response: KeeperResponse::Ready { scope, .. } } if scope == Scope::from_binding(&previous) => {
                 state.execution_readiness.remember(&state.machine_control, session, &previous, target_connection);
-                return worker_recovery_for_ready_target(state, session, &previous).await;
+                return worker_recovery_for_ready_target(state, session, &previous, key).await;
             }
             Response::Refused { reason: crate::machine_protocol::execution::Refusal::EnvironmentLost } => {
                 record_lost(state, session, &previous);
@@ -1011,7 +1025,7 @@ async fn preflight(
             previous,
         }
     };
-    prepare_auto_recovery(state, session, intent, true).await
+    prepare_auto_recovery(state, session, intent, true, key).await
 }
 
 pub fn verified(state: &AppState, session: &str, binding: &BindingV1) -> bool {
@@ -1042,7 +1056,7 @@ pub async fn before_reload(
     state: &Arc<AppState>,
     session: &str,
     confirm_active_turn: bool,
-) -> Result<Option<RecoveryV1>, String> {
+) -> Result<Option<crate::supervisor::RecoveryHandoff>, String> {
     let meta = state
         .hub
         .session_info(session)
@@ -1088,7 +1102,7 @@ async fn reload_must_recover(state: &AppState, meta: &crate::core::SessionMeta) 
 pub async fn before_reset(
     state: &Arc<AppState>,
     session: &str,
-) -> Result<Option<RecoveryV1>, String> {
+) -> Result<Option<crate::supervisor::RecoveryHandoff>, String> {
     if let Some(info) = state.hub.session_info(session) {
         ensure_experiment_launch_supported(
             &state.machine_control,
@@ -1121,7 +1135,8 @@ async fn worker_recovery_for_ready_target(
     state: &Arc<AppState>,
     session: &str,
     binding: &BindingV1,
-) -> Result<Option<RecoveryV1>, String> {
+    key: cowboy::session_agent_key::SessionAgentKey,
+) -> Result<Option<crate::supervisor::RecoveryHandoff>, String> {
     let info = state
         .hub
         .session_info(session)
@@ -1148,7 +1163,15 @@ async fn worker_recovery_for_ready_target(
     }
     // A committed binding can outlive its Controller before worker replacement.
     // Observe the same target-owned receipt, then finish the original operation.
-    prepare_auto_recovery(state, session, intent, false).await
+    prepare_auto_recovery(state, session, intent, false, key).await
+}
+
+fn reserve_auto_recovery(
+    hub: &crate::core::Hub,
+    session: &str,
+) -> Result<crate::core::ExecutionMaintenanceGuard, String> {
+    hub.reserve_execution_maintenance(session)
+        .map_err(|_| target_not_ready())
 }
 
 async fn prepare_auto_recovery(
@@ -1156,7 +1179,15 @@ async fn prepare_auto_recovery(
     session: &str,
     intent: RecoveryV1,
     target_lost: bool,
-) -> Result<Option<RecoveryV1>, String> {
+    key: cowboy::session_agent_key::SessionAgentKey,
+) -> Result<Option<crate::supervisor::RecoveryHandoff>, String> {
+    if state
+        .hub
+        .session_info(session)
+        .is_none_or(|info| info.meta.active_agent_no != key.agent_no())
+    {
+        return Err(target_not_ready());
+    }
     {
         let mut maintenance = state.execution_closures.lock();
         // The reconciler and a prompt may race here: the loser waits and
@@ -1182,12 +1213,24 @@ async fn prepare_auto_recovery(
     tracing::info!(session, "prepared lost target for admitted prompt delivery");
     // Runtime worker replacement belongs to the same admission lease as the
     // prompt. Target readiness alone must never allocate a cold worker.
-    Ok(reload.then_some(intent))
+    Ok(reload.then_some(crate::supervisor::RecoveryHandoff { key, intent }))
 }
 
 #[cfg(test)]
 mod dispatch_safety_tests {
     use super::*;
+
+    #[test]
+    fn competing_recovery_preflight_is_a_retryable_wait() {
+        let hub = crate::core::Hub::new();
+        let owner = reserve_auto_recovery(&hub, "fixture").unwrap();
+        let Err(error) = reserve_auto_recovery(&hub, "fixture") else {
+            panic!("competing preflight admitted")
+        };
+        assert_eq!(error, target_not_ready());
+        drop(owner);
+        assert!(reserve_auto_recovery(&hub, "fixture").is_ok());
+    }
 
     #[test]
     fn a_target_that_is_not_ready_is_a_retried_wait_not_a_failed_send() {

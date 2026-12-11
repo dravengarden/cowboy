@@ -49,7 +49,9 @@ struct Inner {
     /// handover replay (`confirmed_receipt == true` -> `CrashedWorkerDrained` on
     /// capable Controller, or ownerless correction on downgraded Controller;
     /// `confirmed_receipt == false` -> ownerless correction only, R8-M5).
-    recently_drained: HashMap<String, (String, bool, Instant)>,
+    recently_drained: HashMap<String, (String, bool, Instant, Option<u32>)>,
+    /// Agent identity captured at handle registration, retained for its drain.
+    epoch_agents: HashMap<String, (String, Option<u32>)>,
     /// Last trusted Direct PID observed for `(session_id -> (epoch, pid))`,
     /// preserved across same-epoch reconnects and cleared on epoch change or
     /// confirmed process exit (R5-M5).
@@ -573,6 +575,9 @@ impl Broker {
         worker: &mut WorkerPeer,
     ) -> Vec<(String, String)> {
         let mut state = self.crashed_drains.inner.lock();
+        state
+            .epoch_agents
+            .insert(session_id.to_owned(), (epoch.to_owned(), worker.agent_no));
         let mut same_epoch = false;
         let remembered_same_epoch_pid = state
             .trusted_epoch_pids
@@ -592,7 +597,7 @@ impl Broker {
         if state
             .recently_drained
             .get(session_id)
-            .is_some_and(|(drained_epoch, _, _)| drained_epoch != epoch)
+            .is_some_and(|(drained_epoch, _, _, _)| drained_epoch != epoch)
         {
             state.recently_drained.remove(session_id);
         }
@@ -1380,6 +1385,7 @@ impl Broker {
             state.trusted_epoch_pids.remove(session_id);
             if permanent_delete {
                 state.receiptless_uncertain_effects.remove(session_id);
+                state.epoch_agents.remove(session_id);
             }
             drain_pending_for_session(&mut state.pending, session_id)
         };
@@ -1558,6 +1564,7 @@ mod tests {
         broker.sessions.lock().insert(
             session_id.into(),
             StartSession {
+                agent_no: None,
                 session_id: session_id.into(),
                 provider: "codex".into(),
                 cwd: "/tmp".into(),
@@ -1653,6 +1660,7 @@ mod tests {
         assert!(matches!(
             ctrl_rx.try_recv(),
             Ok(Frame::CrashedWorkerDrained {
+                agent_no: _,
                 ref session_id,
                 ref worker_epoch,
             }) if session_id == "s-1" && worker_epoch == "100-1"
@@ -1935,6 +1943,7 @@ mod tests {
         assert!(matches!(
             ctrl_rx.try_recv(),
             Ok(Frame::CrashedWorkerDrained {
+                agent_no: _,
                 ref session_id,
                 ref worker_epoch,
             }) if session_id == "s-ambig" && worker_epoch == "500-1"
@@ -1950,6 +1959,7 @@ mod tests {
         assert!(matches!(
             new_ctrl_rx.try_recv(),
             Ok(Frame::CrashedWorkerDrained {
+                agent_no: _,
                 ref session_id,
                 ref worker_epoch,
             }) if session_id == "s-ambig" && worker_epoch == "500-1"
@@ -2810,7 +2820,7 @@ mod tests {
             .inner
             .lock()
             .recently_drained
-            .insert("s-gone".into(), ("99-1".into(), true, Instant::now()));
+            .insert("s-gone".into(), ("99-1".into(), true, Instant::now(), None));
         let sessions = HashMap::new();
         let session_states = HashMap::new();
         let startup_failures = HashMap::new();
@@ -2830,6 +2840,7 @@ mod tests {
             if matches!(
                 frame,
                 Frame::CrashedWorkerDrained {
+                    agent_no: _,
                     ref session_id,
                     ref worker_epoch,
                 } if session_id == "s-gone" && worker_epoch == "99-1"

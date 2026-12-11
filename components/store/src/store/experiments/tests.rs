@@ -22,7 +22,7 @@ async fn test_store() -> (tempfile::TempDir, Store) {
     (dir, store)
 }
 
-async fn create_owner(store: &Store, id: &str, username: &str) {
+pub(super) async fn create_owner(store: &Store, id: &str, username: &str) {
     let now = chrono::Utc::now().timestamp_millis();
     store
         .insert_user(&ProductUser {
@@ -38,7 +38,7 @@ async fn create_owner(store: &Store, id: &str, username: &str) {
         .unwrap();
 }
 
-fn sample_cowboy_spec(id: &str) -> ExperimentSpec {
+pub(super) fn sample_cowboy_spec(id: &str) -> ExperimentSpec {
     serde_json::from_value(json!({
         "schema": 1,
         "id": id,
@@ -120,7 +120,7 @@ fn ready_cowboy_enrollment() -> SessionEnrollmentInput {
     }
 }
 
-fn sample_session(id: &str, owner: &str, provider: &str) -> SessionMeta {
+pub(super) fn sample_session(id: &str, owner: &str, provider: &str) -> SessionMeta {
     let mut meta = crate::store::fixtures::session(id);
     meta.owner_user_id = Some(owner.to_owned());
     meta.provider = provider.to_owned();
@@ -386,6 +386,7 @@ async fn atomic_enrollment_lineage_matrix_and_fk_account_deletion() {
 
     // 5. Closed-vocabulary sanitization & producer dedup (zero secret leakage!).
     let fact = ExperimentMcpCallFact {
+        agent_no: 1,
         session_id: s1.id.clone(),
         session_created_at_ms: assigned[0].session_created_at_ms,
         producer_kind: McpProducerKind::ControllerAgentApi,
@@ -884,7 +885,7 @@ async fn arm_delivery_compatibility_fails_closed_without_verified_shim_or_target
     );
 }
 
-async fn start_experiment_for_test(
+pub(super) async fn start_experiment_for_test(
     store: &Store,
     owner: &str,
     spec: &ExperimentSpec,
@@ -1068,6 +1069,7 @@ fn guardrail_window_excludes_blocking_wait_latency() {
     for (op, duration) in [("calls.wait", 60_000), ("calls.result", 20)] {
         fold_call_fact_row(
             RawFactRow {
+                agent_no: 1,
                 session_id: "s".into(),
                 session_created_at_ms: 1,
                 subagent_id: None,
@@ -1090,7 +1092,7 @@ fn guardrail_window_excludes_blocking_wait_latency() {
             &mut BTreeMap::new(),
         );
     }
-    let calls = &state.window_calls_by_session[&("s".into(), 1)];
+    let calls = &state.window_calls_by_session[&("s".into(), 1, 1)];
     assert_eq!(calls.len(), 2);
     assert_eq!(
         calls.iter().filter_map(|c| c.3).collect::<Vec<_>>(),
@@ -1130,4 +1132,64 @@ fn closed_vocabulary_normalizers_classify_agent_api_codes_and_ops_safely() {
         assert_eq!(normalize_inner_op(op), op, "{op}");
     }
     assert_eq!(normalize_inner_op("calls.status"), "other");
+}
+
+#[tokio::test]
+async fn delayed_experiment_fact_keeps_admitted_agent() {
+    let (_dir, store) = test_store().await;
+    let id = "delayed-experiment";
+    store
+        .insert_session(&crate::store::fixtures::session(id))
+        .await
+        .unwrap();
+    let fact = ExperimentMcpCallFact {
+        agent_no: 1,
+        session_id: id.into(),
+        session_created_at_ms: store.load_restore_index().await.unwrap()[0]
+            .meta
+            .created_at_ms
+            .unwrap(),
+        producer_kind: McpProducerKind::ControllerAgentApi,
+        event_id: "delayed-event".into(),
+        subagent_id: None,
+        occurred_at_ms: 100,
+        ingested_at_ms: 200,
+        provider: "codex".into(),
+        model_bucket: "other".into(),
+        server: McpServerKind::Cowboy,
+        tool_name: "cowboy_read".into(),
+        mode: McpCallMode::Help,
+        inner_op: "other".into(),
+        inner_call_bucket: "1".into(),
+        help_topic: None,
+        is_repeat_help: false,
+        is_paginated: false,
+        discovery_source: None,
+        status: McpCallStatus::Error,
+        error_code: None,
+        truncated: false,
+        response_bytes: 0,
+        duration_ms: 1,
+        safety_flag: None,
+    };
+    crate::store::fixtures::advance_agent(&store, id, 2, "codex", "default", None).await;
+    assert_eq!(
+        store
+            .insert_experiment_mcp_call_facts_batch(&[fact])
+            .await
+            .unwrap()
+            .inserted,
+        1
+    );
+    let crate::store::StorageBackend::Sqlite(db) = &store.backend else {
+        unreachable!()
+    };
+    let agent: i32 = crate::store::observed_sql::query_scalar(
+        "SELECT agent_no FROM experiment_mcp_call_facts WHERE session_id=$1",
+    )
+    .bind(id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(agent, 1);
 }

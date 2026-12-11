@@ -34,7 +34,7 @@ async fn assert_preparation_and_spawn_retry(
 ) {
     let store = &broker.args.provider_store;
     let previous = store
-        .account_worker_exit(&session.session_id)
+        .account_worker_exit_current(&session.session_id)
         .unwrap()
         .unwrap();
     assert!(previous.tree_exited);
@@ -92,7 +92,9 @@ async fn assert_preparation_and_spawn_retry(
                     "portable Provider credentials changed before worker spawn"
                 );
                 assert_eq!(
-                    store.account_worker_exit(&session.session_id)?.unwrap(),
+                    store
+                        .account_worker_exit_current(&session.session_id)?
+                        .unwrap(),
                     previous
                 );
             }
@@ -104,13 +106,17 @@ async fn assert_preparation_and_spawn_retry(
     assert_eq!(spawns.get(), 1);
     assert_ne!(previous.launch, launch);
     let receipt = store
-        .account_worker_exit(&session.session_id)
+        .account_worker_exit_current(&session.session_id)
         .unwrap()
         .unwrap();
     assert_eq!(receipt.launch, launch);
     assert!(!receipt.tree_exited);
     store
-        .record_account_worker_exit(&session.session_id, &session.provider_account_id, launch)
+        .record_account_worker_exit_current(
+            &session.session_id,
+            &session.provider_account_id,
+            launch,
+        )
         .unwrap();
 }
 
@@ -143,7 +149,7 @@ async fn assert_exhausted_and_nonretryable(
 ) {
     let store = &broker.args.provider_store;
     let previous = store
-        .account_worker_exit(&session.session_id)
+        .account_worker_exit_current(&session.session_id)
         .unwrap()
         .unwrap();
     let generation = Cell::new(6);
@@ -162,7 +168,7 @@ async fn assert_exhausted_and_nonretryable(
     assert!(!worker_generation_failure_allows_fallback(&error));
     assert_eq!(
         store
-            .account_worker_exit(&session.session_id)
+            .account_worker_exit_current(&session.session_id)
             .unwrap()
             .unwrap(),
         previous
@@ -198,7 +204,7 @@ async fn assert_exhausted_and_nonretryable(
     );
     assert!(
         store
-            .account_worker_exit(&session.session_id)
+            .account_worker_exit_current(&session.session_id)
             .unwrap()
             .unwrap()
             .tree_exited
@@ -273,7 +279,9 @@ async fn gated_attempt(
         None,
     )?;
     let launch = launch.unwrap();
-    let receipt = store.account_worker_exit(&session.session_id)?.unwrap();
+    let receipt = store
+        .account_worker_exit_current(&session.session_id)?
+        .unwrap();
     // Supply a captured-unit receipt without invoking the real systemd user
     // manager. release_gate re-persists it and executes the real token fence.
     store.bind_account_worker_systemd(
@@ -310,7 +318,11 @@ async fn gated_attempt(
     // The fixture's only process has exited: emulate finish_launch's exact
     // tree proof, or an unconfirmed settlement, before reporting to startup.
     let settlement = if settle {
-        store.record_account_worker_exit(&session.session_id, &session.provider_account_id, launch)
+        store.record_account_worker_exit_current(
+            &session.session_id,
+            &session.provider_account_id,
+            launch,
+        )
     } else {
         Err(anyhow::anyhow!("fixture unit exit unconfirmed"))
     };
@@ -352,7 +364,7 @@ async fn assert_gate_retry(
         broker
             .args
             .provider_store
-            .account_worker_exit(&session.session_id)
+            .account_worker_exit_current(&session.session_id)
             .unwrap()
             .unwrap()
             .tree_exited
@@ -377,12 +389,12 @@ async fn assert_gate_retry(
     assert!(!worker_generation_failure_allows_fallback(&error));
     let store = &broker.args.provider_store;
     let receipt = store
-        .account_worker_exit(&session.session_id)
+        .account_worker_exit_current(&session.session_id)
         .unwrap()
         .unwrap();
     assert!(!receipt.tree_exited);
     store
-        .record_account_worker_exit(
+        .record_account_worker_exit_current(
             &session.session_id,
             &session.provider_account_id,
             receipt.launch,

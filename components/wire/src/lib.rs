@@ -23,5 +23,7 @@ pub mod provider_account;
 pub mod runtime_trace;
 pub mod runtime_wire;
 pub mod service_identity;
+pub mod session_agent_advance;
+pub mod session_agent_key;
 pub mod worker_task;
 pub mod wrap_up;

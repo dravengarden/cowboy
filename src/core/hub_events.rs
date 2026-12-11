@@ -393,7 +393,9 @@ impl Hub {
                     .and_then(serde_json::Value::as_str)
                 {
                     Some("user_message_chunk" | session_fork::FORK_ORIGIN_UPDATE) => *proven = true,
-                    Some("context_cleared" | crate::context_rollover::MARKER) => *proven = false,
+                    Some(kind) if crate::context_rollover::is_boundary_update(kind) => {
+                        *proven = crate::context_rollover::resumes_native(update)
+                    }
                     _ => {}
                 }
             }
@@ -560,7 +562,7 @@ impl Hub {
         }
     }
 
-    fn apply_canonical_hot_log(s: &mut Session, seq: u64, canonical: Envelope) {
+    pub(super) fn apply_canonical_hot_log(s: &mut Session, seq: u64, canonical: Envelope) {
         match s
             .log
             .binary_search_by_key(&canonical.seq, |entry| entry.seq)
@@ -583,7 +585,7 @@ impl Hub {
         }
     }
 
-    fn finish_pushed_event(
+    pub(super) fn finish_pushed_event(
         &self,
         session_id: &str,
         envelope: Envelope,

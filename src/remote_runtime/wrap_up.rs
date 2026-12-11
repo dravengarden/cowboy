@@ -475,6 +475,7 @@ mod tests {
 
     fn busy_snapshot(session_id: &str, epoch: &str, wrap_up: bool) -> WorkerSnapshot {
         WorkerSnapshot {
+            agent_no: None,
             session_id: session_id.into(),
             worker_epoch: epoch.into(),
             generation: "g1".into(),
@@ -779,6 +780,7 @@ mod tests {
                     runtime.refresh_wrap_up_steering();
                     check();
                     runtime.project_trace_fixture(Frame::WorkerEvent {
+                        agent_no: None,
                         session_id: "s1".into(),
                         worker_epoch: "e1".into(),
                         runtime_seq: seq,
@@ -1607,6 +1609,7 @@ mod tests {
         }]);
         let mut good_worker = busy_snapshot("s-bound", "epoch-good", true);
         good_worker.launch = Some(crate::runtime_wire::StartSession {
+            agent_no: None,
             session_id: "s-bound".into(),
             provider: "antigravity".into(),
             provider_version: String::new(),
@@ -2213,6 +2216,7 @@ mod tests {
         }]);
         let mut good = busy_snapshot("s-ev-bound", "epoch-good", true);
         good.launch = Some(crate::runtime_wire::StartSession {
+            agent_no: None,
             session_id: "s-ev-bound".into(),
             provider: "antigravity".into(),
             provider_version: String::new(),
@@ -2244,6 +2248,7 @@ mod tests {
         // Mismatched epoch sends Ready with hijacked native session ID -> MUST be rejected!
         rt_ev
             .project_trace_fixture(Frame::WorkerEvent {
+                agent_no: None,
                 session_id: "s-ev-bound".into(),
                 worker_epoch: "epoch-bad".into(),
                 runtime_seq: 1,
@@ -2300,6 +2305,7 @@ mod tests {
         old_worker.state = WorkerState::Running;
         old_worker.current_turn_id = None;
         old_worker.launch = Some(crate::runtime_wire::StartSession {
+            agent_no: None,
             session_id: "s-rec".into(),
             provider: "antigravity".into(),
             provider_version: String::new(),

@@ -6,6 +6,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 pub mod account_removals;
+pub mod agent_stops;
 pub mod browser_revocations;
 mod completion;
 pub mod discovery;
@@ -35,8 +36,17 @@ pub struct OperationTarget {
 #[serde(deny_unknown_fields)]
 pub struct SessionTarget {
     pub session_id: String,
+    #[serde(default = "legacy_agents", skip_serializing_if = "only_legacy_agent")]
+    pub agent_nos: Vec<u32>,
     /// Missing placement must be reconciled; it does not mean no worker exists.
     pub machine_id: Option<String>,
+}
+
+fn legacy_agents() -> Vec<u32> {
+    vec![1]
+}
+fn only_legacy_agent(agents: &[u32]) -> bool {
+    agents == [1]
 }
 
 /// A Machine browser placement of the account; the Machine deletes its
@@ -74,7 +84,7 @@ impl Plan {
         account: &ProviderAccountId,
         logins: Vec<(String, String)>,
         grants: Vec<(String, String)>,
-        sessions: Vec<(String, Option<String>)>,
+        sessions: Vec<(String, Option<String>, i32)>,
         browsers: Vec<(String, String)>,
     ) -> Result<Self> {
         let mut plan = Self {
@@ -83,10 +93,22 @@ impl Plan {
             grants: Vec::new(),
             sessions: sessions
                 .into_iter()
-                .map(|(session_id, machine_id)| SessionTarget {
-                    session_id,
-                    machine_id,
-                })
+                .fold(
+                    std::collections::BTreeMap::<String, SessionTarget>::new(),
+                    |mut targets, (session_id, machine_id, agent_no)| {
+                        targets
+                            .entry(session_id.clone())
+                            .or_insert_with(|| SessionTarget {
+                                session_id,
+                                machine_id,
+                                agent_nos: Vec::new(),
+                            })
+                            .agent_nos
+                            .push(u32::try_from(agent_no).expect("positive agent number"));
+                        targets
+                    },
+                )
+                .into_values()
                 .collect(),
             browsers: browsers
                 .into_iter()
@@ -153,7 +175,7 @@ mod tests {
             &account,
             vec![],
             vec![("grant".into(), encoded.clone())],
-            vec![("session".into(), None)],
+            vec![("session".into(), None, 1)],
             vec![("ovh".into(), "b-1".into())],
         )
         .unwrap();
@@ -175,6 +197,7 @@ mod tests {
             plan.sessions,
             vec![SessionTarget {
                 session_id: "session".into(),
+                agent_nos: vec![1],
                 machine_id: None
             }]
         );
@@ -199,4 +222,226 @@ mod tests {
             .is_err()
         );
     }
+}
+
+#[cfg(test)]
+async fn retired_revocation_fixture(
+    url: &str,
+    retire_first: bool,
+    revoke_now: bool,
+) -> (tempfile::TempDir, crate::store::Store, ProviderAccountId) {
+    use super::{Change, Mutation, MutationResult};
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::store::Store::connect(url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let MutationResult::Applied(created) = store
+        .mutate_provider_accounts(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "create",
+            &Mutation {
+                expected_revision: 0,
+                change: Change::Create {
+                    provider_id: "claude-code".into(),
+                    label: "fixture".into(),
+                },
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    let account = created.account_id;
+    let mut meta = crate::store::fixtures::session("retired");
+    meta.owner_user_id = Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into());
+    meta.provider = "claude-code".into();
+    meta.provider_account_id = account.clone();
+    // The owner FK requires a user row.
+    store
+        .insert_user(&crate::store::ProductUser {
+            id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            username: "owner".into(),
+            password_algo: "argon2id".into(),
+            password_hash: "fixture".into(),
+            created_at_ms: 0,
+            updated_at_ms: 0,
+            disabled_at_ms: None,
+        })
+        .await
+        .unwrap();
+    store.insert_session(&meta).await.unwrap();
+    if retire_first {
+        crate::store::fixtures::advance_agent(&store, "retired", 2, "codex", "default", None).await;
+    }
+    if revoke_now {
+        let MutationResult::Applied(_) = store
+            .mutate_provider_accounts(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "revoke",
+                &Mutation {
+                    expected_revision: created.registry.revision,
+                    change: Change::BeginRevocation {
+                        id: account.clone(),
+                    },
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+    }
+    (dir, store, account)
+}
+#[cfg(test)]
+#[tokio::test]
+async fn switch_back_refuses_retired_target_captured_by_pending_revocation() {
+    use crate::store::session_agents::advance::AgentRef;
+    let (_dir, store, account) = retired_revocation_fixture("sqlite::memory:", true, true).await;
+    let key = crate::session_agent_key::SessionAgentKey::new("retired", 2);
+    let from = AgentRef {
+        agent_no: 2,
+        provider: "codex".into(),
+        provider_account_id: "default".into(),
+    };
+    let to = AgentRef {
+        agent_no: 1,
+        provider: "claude-code".into(),
+        provider_account_id: account.as_str().into(),
+    };
+    assert!(
+        store
+            .plan_agent_advance(&key, "switch-back", &from, &to)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("target account revocation pending")
+    );
+    assert!(store.pending_agent_advances().await.unwrap().is_empty());
+    // Reverse the interleaving: once the target activation is durably planned,
+    // a new revocation cannot capture stale retirement evidence.
+    let (_dir, store, account) = retired_revocation_fixture("sqlite::memory:", true, false).await;
+    let to = AgentRef {
+        provider_account_id: account.as_str().into(),
+        ..to
+    };
+    store
+        .plan_agent_advance(&key, "switch-back", &from, &to)
+        .await
+        .unwrap();
+    let outcome = store
+        .mutate_provider_accounts(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "revoke",
+            &super::Mutation {
+                expected_revision: 1,
+                change: super::Change::BeginRevocation { id: account },
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome,
+        super::MutationResult::Invalid("session_agent_advance_pending")
+    );
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn advance_settles_revocation_that_captured_the_active_agent() {
+    let (_dir, store, _account) = retired_revocation_fixture("sqlite::memory:", false, true).await;
+    let key = crate::session_agent_key::SessionAgentKey::new("retired", 1);
+    assert!(
+        store
+            .provider_account_agent_stop("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "revoke", &key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    crate::store::fixtures::advance_agent(&store, "retired", 2, "codex", "default", None).await;
+    assert!(
+        store
+            .provider_account_agent_stop("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "revoke", &key)
+            .await
+            .unwrap()
+            .unwrap()
+            .retired()
+    );
+}
+
+#[cfg(test)]
+async fn begin_revocation_captures_retired_agents_on_the_account_contract(url: &str) {
+    let (_dir, store, _account) = retired_revocation_fixture(url, true, true).await;
+    let plan = store
+        .provider_account_receipt("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "revoke")
+        .await
+        .unwrap()
+        .unwrap()
+        .revocation
+        .unwrap();
+    assert_eq!(plan.sessions[0].session_id, "retired");
+    assert_eq!(plan.sessions[0].agent_nos, vec![1]);
+    // Legacy agent-one receipt bytes have no new field.
+    assert!(
+        serde_json::to_value(&plan.sessions[0])
+            .unwrap()
+            .get("agent_nos")
+            .is_none()
+    );
+}
+#[cfg(test)]
+async fn retired_agent_target_is_stopped_from_exit_evidence_contract(url: &str) {
+    let (_dir, store, _account) = retired_revocation_fixture(url, true, true).await;
+    let proof = store
+        .provider_account_agent_stop(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "revoke",
+            &crate::session_agent_key::SessionAgentKey::new("retired", 1),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(proof.retired());
+    let readiness = store
+        .provider_revocation_readiness("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "revoke")
+        .await
+        .unwrap();
+    assert!(
+        !readiness
+            .missing
+            .iter()
+            .any(|m| m.kind.starts_with("session_"))
+    );
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn begin_revocation_captures_retired_agents_on_the_account() {
+    begin_revocation_captures_retired_agents_on_the_account_contract("sqlite::memory:").await;
+}
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+async fn postgres_begin_revocation_captures_retired_agents_on_the_account() {
+    begin_revocation_captures_retired_agents_on_the_account_contract(
+        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
+    )
+    .await;
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn retired_agent_target_is_stopped_from_exit_evidence() {
+    retired_agent_target_is_stopped_from_exit_evidence_contract("sqlite::memory:").await;
+}
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+async fn postgres_retired_agent_target_is_stopped_from_exit_evidence() {
+    retired_agent_target_is_stopped_from_exit_evidence_contract(
+        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
+    )
+    .await;
 }

@@ -1,6 +1,6 @@
 //! Durable per-session account-stop intent, not proof of process exit or logout.
-use super::{MachinePluginStore, atomic_write, native_identity};
-use crate::provider_account::{ProviderAccountId, prepare_private_directory};
+use super::{MachinePluginStore, native_identity};
+use crate::provider_account::{ProviderAccountId, SessionAgentKey};
 use anyhow::{Result, ensure};
 use sha2::{Digest as _, Sha256};
 use std::{fs, path::PathBuf};
@@ -50,7 +50,10 @@ pub(super) fn marker_name_for_test(session: &str) -> String {
     marker_name(session)
 }
 
-fn decode_marker(bytes: &[u8]) -> Result<(String, ProviderAccountId, Option<String>)> {
+fn decode_marker(
+    bytes: &[u8],
+    key: &SessionAgentKey,
+) -> Result<(String, ProviderAccountId, Option<String>)> {
     #[derive(serde::Deserialize)]
     #[serde(untagged)]
     enum Record {
@@ -84,7 +87,7 @@ fn decode_marker(bytes: &[u8]) -> Result<(String, ProviderAccountId, Option<Stri
                     command
                         == crate::provider_account::account_stop_command_id(
                             &format!("migration:{}", admission.operation),
-                            &session,
+                            key,
                             &account
                         ),
                     "released stop operation mismatch"
@@ -94,7 +97,8 @@ fn decode_marker(bytes: &[u8]) -> Result<(String, ProviderAccountId, Option<Stri
         }
     };
     ensure!(
-        !session.is_empty()
+        session == key.session_id()
+            && !session.is_empty()
             && session.len() <= 512
             && !session.contains('\0')
             && !account.is_default(),
@@ -105,52 +109,97 @@ fn decode_marker(bytes: &[u8]) -> Result<(String, ProviderAccountId, Option<Stri
 
 impl MachinePluginStore {
     /// Validate the complete recovery set before any process-stop effect.
-    pub fn account_stops(&self) -> Result<Vec<(String, ProviderAccountId)>> {
-        let root = self.account_stop_root();
-        match fs::symlink_metadata(&root) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            result => ensure!(result?.is_dir(), "invalid account stop namespace"),
-        }
+    pub fn account_stops(&self) -> Result<Vec<(SessionAgentKey, ProviderAccountId)>> {
         let mut stops = Vec::new();
-        for (index, entry) in fs::read_dir(&root)?.enumerate() {
-            ensure!(index < 65536, "account stop recovery budget exceeded");
-            let entry = entry?;
-            let name = entry
-                .file_name()
-                .into_string()
-                .map_err(|_| anyhow::anyhow!("invalid account stop filename"))?;
-            // Uncommitted atomic-write staging files have no authority.
-            if name.starts_with('.') && name.ends_with(".partial") {
-                continue;
+        let legacy = self.account_stop_root();
+        for (root, legacy_slot) in [
+            (legacy, true),
+            (self.session_agents_root().join("account-stops"), false),
+        ] {
+            match fs::symlink_metadata(&root) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                result => ensure!(result?.is_dir(), "invalid account stop namespace"),
             }
-            let bytes = native_identity::read_login_file(&root, &name, 4096)?;
-            let (session, account, _) = decode_marker(&bytes)?;
-            ensure!(
-                !session.is_empty()
-                    && session.len() <= 512
-                    && !session.contains('\0')
-                    && !account.is_default()
-                    && marker_name(&session) == name,
-                "invalid account stop recovery record"
-            );
-            if managed_marker(&bytes)?.is_none_or(|(_, stopped)| stopped) {
-                stops.push((session, account));
+            for (index, entry) in fs::read_dir(&root)?.enumerate() {
+                ensure!(index < 65536, "account stop recovery budget exceeded");
+                let name = entry?
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("invalid account stop filename"))?;
+                if name.starts_with('.') && name.ends_with(".partial") {
+                    continue;
+                }
+                let raw = native_identity::read_login_file(&root, &name, 8192)?;
+                let (number, value) = if legacy_slot {
+                    (1, serde_json::from_slice::<serde_json::Value>(&raw)?)
+                } else {
+                    let wrapper: super::session_agents::AgentRecord<serde_json::Value> =
+                        serde_json::from_slice(&raw)?;
+                    ensure!(
+                        wrapper.schema == 1 && wrapper.agent_no > 1,
+                        "invalid agent stop wrapper"
+                    );
+                    (wrapper.agent_no, wrapper.record)
+                };
+                let session = value
+                    .get(1)
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| anyhow::anyhow!("invalid account stop record"))?;
+                let key = SessionAgentKey::new(session, number);
+                ensure!(
+                    Self::agent_record_name(&key, &marker_name(session)) == name,
+                    "invalid account stop recovery record"
+                );
+                let bytes = serde_json::to_vec(&value)?;
+                let (_, account, _) = decode_marker(&bytes, &key)?;
+                if managed_marker(&bytes)?.is_none_or(|(_, stopped)| stopped) {
+                    stops.push((key, account));
+                }
             }
         }
-        stops.sort();
+        stops.sort_by(|(left, _), (right, _)| {
+            (left.session_id(), left.agent_no()).cmp(&(right.session_id(), right.agent_no()))
+        });
         Ok(stops)
     }
 
+    fn read_account_stop_record(&self, key: &SessionAgentKey) -> Result<Option<Vec<u8>>> {
+        let value: Option<serde_json::Value> = self.read_agent_record(
+            key,
+            "account-stops",
+            self.account_stop_root(),
+            &marker_name(key.session_id()),
+            8192,
+        )?;
+        value
+            .map(|value| serde_json::to_vec(&value).map_err(Into::into))
+            .transpose()
+    }
+
+    fn write_account_stop_record<T: serde::Serialize>(
+        &self,
+        key: &SessionAgentKey,
+        record: &T,
+    ) -> Result<()> {
+        self.write_agent_record(
+            key,
+            "account-stops",
+            self.account_stop_root(),
+            &marker_name(key.session_id()),
+            record,
+            8192,
+        )
+    }
+
     pub fn account_stop_matches(&self, session: &str, account: &ProviderAccountId) -> Result<bool> {
+        let key = self.current_agent_key(session)?;
         if !self.account_session_stopped(session)? {
             return Ok(false);
         }
-        let bytes = native_identity::read_login_file(
-            &self.account_stop_root(),
-            &marker_name(session),
-            4096,
-        )?;
-        let (record_session, record_account, _) = decode_marker(&bytes)?;
+        let Some(bytes) = self.read_account_stop_record(&key)? else {
+            return Ok(false);
+        };
+        let (record_session, record_account, _) = decode_marker(&bytes, &key)?;
         Ok(record_session == session && record_account == *account)
     }
 
@@ -159,16 +208,16 @@ impl MachinePluginStore {
         session: &str,
         account: &ProviderAccountId,
     ) -> Result<Option<String>> {
+        let key = self.current_agent_key(session)?;
         if !self.account_stop_matches(session, account)? {
             return Ok(None);
         }
-        let bytes = native_identity::read_login_file(
-            &self.account_stop_root(),
-            &marker_name(session),
-            4096,
-        )?;
-        Ok(decode_marker(&bytes)?.2)
+        let Some(bytes) = self.read_account_stop_record(&key)? else {
+            return Ok(None);
+        };
+        Ok(decode_marker(&bytes, &key)?.2)
     }
+
     fn account_stop_root(&self) -> PathBuf {
         self.auth_base.join("session-account-stops")
     }
@@ -176,39 +225,27 @@ impl MachinePluginStore {
     /// Any present marker (including damaged state) refuses admission. No
     /// account-bearing launch declaration is needed to fence a reconnecting peer.
     pub fn account_session_stopped(&self, session: &str) -> Result<bool> {
-        let root = self.account_stop_root();
-        match fs::symlink_metadata(&root) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            result => ensure!(result?.is_dir(), "invalid account stop namespace"),
+        let key = self.current_agent_key(session)?;
+        let bytes = match self.read_account_stop_record(&key) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return Ok(false),
+            Err(_) => return Ok(true), // damaged evidence continues fencing
+        };
+        let Ok((record_session, account, _)) = decode_marker(&bytes, &key) else {
+            return Ok(true);
+        };
+        if record_session != session {
+            return Ok(true);
         }
-        let file = root.join(marker_name(session));
-        match fs::symlink_metadata(file) {
-            Ok(_) => {
-                let Ok(bytes) =
-                    native_identity::read_login_file(&root, &marker_name(session), 4096)
-                else {
-                    return Ok(true);
-                };
-                // Malformed records continue to fence rather than granting access.
-                let Ok((record_session, account, _)) = decode_marker(&bytes) else {
-                    return Ok(true);
-                };
-                if record_session != session {
-                    return Ok(true);
-                }
-                let Some((admission, stopped)) = managed_marker(&bytes)? else {
-                    return Ok(true);
-                };
-                if stopped {
-                    return Ok(true);
-                }
-                Ok(!self.account_worker_exit(session)?.is_some_and(|worker| {
-                    worker.account == account && worker.binding.as_ref() == Some(&admission.binding)
-                }))
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error.into()),
+        let Some((admission, stopped)) = managed_marker(&bytes)? else {
+            return Ok(true);
+        };
+        if stopped {
+            return Ok(true);
         }
+        Ok(!self.account_worker_exit(&key)?.is_some_and(|worker| {
+            worker.account == account && worker.binding.as_ref() == Some(&admission.binding)
+        }))
     }
 
     /// Persist intent before the broker reports or attempts a stop. Replays are
@@ -253,28 +290,18 @@ impl MachinePluginStore {
         account: &ProviderAccountId,
         command: Option<&str>,
     ) -> Result<()> {
-        let root = self.account_stop_root();
-        prepare_private_directory(&root)?;
-        // A retry also re-syncs a marker left by an uncertain first commit.
-        // Presence is intentionally sufficient to fence; never repair or
-        // replace an existing malformed marker in the stop path.
-        let file = root.join(marker_name(session));
-        let previous = match fs::symlink_metadata(&file) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            result => {
-                ensure!(result?.is_file(), "invalid account stop file");
-                let bytes = native_identity::read_login_file(&root, &marker_name(session), 4096)?;
-                let (record_session, record_account, _) = decode_marker(&bytes)?;
-                ensure!(
-                    record_session == session && record_account == *account,
-                    "account stop scope mismatch"
-                );
-                Some(bytes)
-            }
-        };
+        let key = self.current_agent_key(session)?;
+        let previous = self.read_account_stop_record(&key)?;
+        if let Some(bytes) = &previous {
+            let (record_session, record_account, _) = decode_marker(bytes, &key)?;
+            ensure!(
+                record_session == session && record_account == *account,
+                "account stop scope mismatch"
+            );
+        }
         let current_command = previous
             .as_ref()
-            .map(|bytes| decode_marker(bytes))
+            .map(|bytes| decode_marker(bytes, &key))
             .transpose()?
             .and_then(|record| record.2);
         let admission = previous
@@ -282,31 +309,35 @@ impl MachinePluginStore {
             .map(|bytes| managed_marker(bytes))
             .transpose()?
             .flatten();
-        if !file.exists()
+        if previous.is_none()
             || admission.as_ref().is_some_and(|(_, stopped)| !stopped)
             || command.is_some_and(|command| current_command.as_deref() != Some(command))
         {
-            let bytes = if let Some((admission, _)) = admission {
-                serde_json::to_vec(&(
-                    3u32,
-                    session,
-                    account,
-                    command
-                        .or(current_command.as_deref())
-                        .ok_or_else(|| anyhow::anyhow!("missing managed stop command"))?,
-                    admission,
-                    true,
-                ))?
+            if let Some((admission, _)) = admission {
+                self.write_account_stop_record(
+                    &key,
+                    &(
+                        3u32,
+                        session,
+                        account,
+                        command
+                            .or(current_command.as_deref())
+                            .ok_or_else(|| anyhow::anyhow!("missing managed stop command"))?,
+                        admission,
+                        true,
+                    ),
+                )?;
+            } else if let Some(command) = command {
+                self.write_account_stop_record(&key, &(2u32, session, account, command))?;
             } else {
-                match command {
-                    Some(command) => serde_json::to_vec(&(2u32, session, account, command))?,
-                    None => serde_json::to_vec(&(1u32, session, account))?,
-                }
-            };
-            atomic_write(&file, &bytes, 0o600)?;
+                self.write_account_stop_record(&key, &(1u32, session, account))?;
+            }
+        } else {
+            // A retry re-syncs the committed marker after a lost response.
+            let root = self.agent_record_root(&key, "account-stops", self.account_stop_root());
+            fs::File::open(&root)?.sync_all()?;
+            fs::File::open(root.parent().expect("stop root parent"))?.sync_all()?;
         }
-        fs::File::open(&root)?.sync_all()?;
-        fs::File::open(&self.auth_base)?.sync_all()?;
         Ok(())
     }
 }
@@ -338,7 +369,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             store.account_stops().unwrap(),
-            vec![("session".into(), account.clone())]
+            vec![(SessionAgentKey::new("session", 1), account.clone())]
         );
         assert!(store.account_stop_matches("session", &account).unwrap());
         let other = uuid::Uuid::new_v4().to_string().try_into().unwrap();

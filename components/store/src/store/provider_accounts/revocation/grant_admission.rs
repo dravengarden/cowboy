@@ -92,7 +92,7 @@ impl Store {
         replay: &mut (dyn FnMut(&LocalWipe) -> bool + Send),
         cleanup: &mut (dyn FnMut(&grants::Receipt) -> Result<Option<LocalWipe>> + Send),
     ) -> Result<()> {
-        macro_rules! revoke { ($db:expr) => {{
+        macro_rules! revoke { ($db:expr, $satisfied:path) => {{
             let mut tx = sql::begin(&$db.pool).await?;
             let locked = sqlite_observe::query_origin("provider_accounts::grant_admission", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
                 .bind(owner).execute(&mut *tx)).await?;
@@ -119,15 +119,7 @@ impl Store {
                 return Ok(());
             }
             let plan = revocation.revocation.as_ref().ok_or_else(|| anyhow::anyhow!("revocation_plan_missing"))?;
-            for target in &plan.sessions {
-                let value: Option<String> = sql::query_scalar("SELECT value FROM provider_account_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3")
-                    .bind(owner).bind(operation).bind(&target.session_id).fetch_optional(&mut *tx).await?;
-                let stopped: super::stops::Evidence = serde_json::from_str(
-                    &value.ok_or_else(|| anyhow::anyhow!("session_stop_unconfirmed"))?)?;
-                ensure!(stopped.account_id == revocation.account_id && stopped.session_id == target.session_id
-                    && target.machine_id.as_ref() == Some(&stopped.machine_id), "session_stop_scope_mismatch");
-                stopped.require_tree_exit()?;
-            }
+            ensure!($satisfied(&mut tx, owner, operation, &revocation, plan).await?, "session_tree_exit_unconfirmed");
             for target in &plan.logins {
                 let value: String = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
                     .bind(owner).bind(&target.operation_id).fetch_one(&mut *tx).await?;
@@ -150,8 +142,8 @@ impl Store {
             sql::commit(tx).await?;
         }}; }
         match &self.backend {
-            StorageBackend::Postgres(db) => revoke!(db),
-            StorageBackend::Sqlite(db) => revoke!(db),
+            StorageBackend::Postgres(db) => revoke!(db, super::agent_stops::all_satisfied_pg),
+            StorageBackend::Sqlite(db) => revoke!(db, super::agent_stops::all_satisfied_sqlite),
         }
         Ok(())
     }

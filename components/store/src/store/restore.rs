@@ -248,7 +248,7 @@ where
 impl PostgresStorage {
     pub(super) async fn load_restore_index(&self) -> Result<Vec<RestoreIndexRow>> {
         let session_rows: Vec<SessionRow> = sql::query_as::<_, SessionRow>(&format!(
-            "SELECT id, round(extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, provider, provider_version, provider_generation_digest, \
+            "SELECT id, COALESCE((SELECT agent_no FROM session_agents WHERE session_id=sessions.id AND state='active'),1) AS active_agent_no, (SELECT COUNT(*) FROM session_agents WHERE session_id=sessions.id) AS agent_count, round(extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, provider, provider_version, provider_generation_digest, \
              provider_account_id, provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, workspace_source_path, \
              execution_binding, cwd, title, origin, status, agent_session_id, \
              system, next_seq, queue, drafts, \
@@ -258,9 +258,9 @@ impl PostgresStorage {
              (SELECT count(*) FROM events WHERE session_id = sessions.id) AS event_count, \
              (SELECT min(seq) FROM events WHERE session_id = sessions.id) AS first_event_seq, \
              (SELECT max(seq) FROM events WHERE session_id = sessions.id) AS last_event_seq, \
-             (SELECT payload->'update'->>'sessionUpdate' FROM events \
+             (SELECT CASE WHEN payload->'update'->>'sessionUpdate' = '{switch_marker}' AND payload->'update'->>'resumesNative' = 'true' THEN 'user_message_chunk' ELSE payload->'update'->>'sessionUpdate' END FROM events \
               WHERE session_id = sessions.id AND payload->>'kind' = 'update' \
-                AND payload->'update'->>'sessionUpdate' IN ('user_message_chunk','cowboy_fork_origin','context_cleared','context_rolled_over') \
+                AND payload->'update'->>'sessionUpdate' IN ('user_message_chunk','cowboy_fork_origin',{boundaries}) \
               ORDER BY seq DESC LIMIT 1) AS context_marker, \
              EXISTS(SELECT 1 FROM events WHERE session_id = sessions.id AND ( \
                 payload->>'kind' IS NULL \
@@ -276,6 +276,8 @@ impl PostgresStorage {
               ORDER BY seq DESC LIMIT 1) AS last_event_at_ms \
              FROM sessions WHERE deleted_at IS NULL ORDER BY position ASC NULLS LAST, created_at ASC",
             crate::model::NON_ACTIVITY_SESSION_UPDATES_SQL,
+            boundaries = crate::context_rollover::boundary_updates_sql(),
+            switch_marker = crate::context_rollover::AGENT_SWITCH_UPDATE,
         ))
         .fetch_all(&self.pool)
         .await

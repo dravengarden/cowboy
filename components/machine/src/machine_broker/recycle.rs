@@ -193,7 +193,11 @@ impl Broker {
             tracing::error!(session = session_id, %error, "worker boot evidence unconfirmed");
             return false;
         }
-        match self.args.provider_store.account_worker_exit(session_id) {
+        match self
+            .args
+            .provider_store
+            .account_worker_exit_current(session_id)
+        {
             Ok(Some(receipt)) if !receipt.tree_exited => return false,
             Err(error) => {
                 tracing::error!(session = session_id, %error, "worker exit journal unconfirmed");
@@ -861,7 +865,12 @@ impl Broker {
 
     /// A replay or a known read-only refusal must not revoke the incumbent's
     /// dispatch fence. Repeat these checks after obtaining the lifecycle gate.
-    fn reset_admission_ready(&self, session_id: &str, command_id: &str, use_staged: bool) -> bool {
+    pub(super) fn reset_admission_ready(
+        &self,
+        session_id: &str,
+        command_id: &str,
+        use_staged: bool,
+    ) -> bool {
         if !lease_active(self) || self.replay_recorded_reset_outcome(session_id, command_id) {
             return false;
         }
@@ -901,15 +910,16 @@ impl Broker {
         use_staged: bool,
     ) -> bool {
         let id = &session.session_id;
-        if !self.reset_admission_ready(id, command_id, use_staged) {
-            return false;
-        }
         let _account = self
             .lock_optional_account_fence(&session.provider_account_id)
             .await;
         let gate = self.session_lifecycle_gate(id);
+        let guard = gate.lock().await;
+        if !self.validate_reset_admission(session, command_id, use_staged) {
+            return false;
+        }
         let _guard = match self
-            .wait_for_crashed_drain_before_reset(id, &gate, gate.lock().await)
+            .wait_for_crashed_drain_before_reset(id, &gate, guard)
             .await
         {
             Ok(guard) => guard,
@@ -925,7 +935,7 @@ impl Broker {
                 return false;
             }
         };
-        if !self.reset_admission_ready(id, command_id, use_staged) {
+        if !self.validate_reset_admission(session, command_id, use_staged) {
             return false;
         }
         let staged = if use_staged {
@@ -951,6 +961,7 @@ impl Broker {
         resolved.adopt_only = false;
         if resolved.provider != session.provider
             || resolved.provider_account_id != session.provider_account_id
+            || resolved.agent_key() != session.agent_key()
         {
             self.command_rejected(
                 id,
@@ -978,20 +989,14 @@ impl Broker {
             }
         };
         if required
-            && (!self
+            && !self
                 .preflight_serialized_reset(session, peeked_seq, command_id, use_staged)
                 .await
-                || !self.reset_admission_ready(&session.session_id, command_id, use_staged))
         {
             return None;
         }
-        match self.claim_worker_replacement(session) {
-            Ok(lease) => Some(lease),
-            Err(error) => {
-                self.reject_admission_command(&session.session_id, command_id.to_owned(), &error);
-                None
-            }
-        }
+        self.claim_current_reset_worker(session, command_id, use_staged, required)
+            .await
     }
 
     fn resolve_reset_target_locked(
@@ -1039,6 +1044,12 @@ impl Broker {
     ) {
         let session_id = session.session_id.clone();
         session.adopt_only = false;
+        if !self
+            .verify_reset_agent_preflight(&mut session, &command_id)
+            .await
+        {
+            return;
+        }
         let Some(admission) = self
             .claim_reset_admission(&session, peeked_staged_seq, &command_id, use_staged)
             .await
@@ -1075,17 +1086,20 @@ impl Broker {
                 return;
             }
         };
-        if !lease_active(self) {
+        if !lease_active(self) || !self.verify_reset_agent(&mut session, &command_id) {
             return;
         }
         if let Some(lease) = &admission
-            && let Err(error) =
-                lease.check_worker(&session.provider, &session.provider_account_id, &session_id)
+            && let Err(error) = lease.check_worker(
+                &session.provider,
+                &session.provider_account_id,
+                &session.agent_key(),
+            )
         {
             self.reject_admission_command(&session_id, command_id, &error);
             return;
         }
-        let Some((resolved, incumbent_epoch)) = self.resolve_reset_target_locked(
+        let Some((mut resolved, incumbent_epoch)) = self.resolve_reset_target_locked(
             &session_id,
             &command_id,
             peeked_staged_seq,
@@ -1094,6 +1108,9 @@ impl Broker {
         ) else {
             return;
         };
+        if !self.verify_reset_agent(&mut resolved, &command_id) {
+            return;
+        }
         if admission_scope
             != (
                 resolved.provider.clone(),

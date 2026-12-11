@@ -57,16 +57,16 @@ pub(super) struct SessionTurnAgg {
     pub observed_model: Option<String>,
 }
 
-pub(super) type WindowCallMap = BTreeMap<(String, i64), Vec<(bool, bool, bool, Option<u64>)>>;
+pub(super) type WindowCallMap = BTreeMap<(String, i64, i32), Vec<(bool, bool, bool, Option<u64>)>>;
 
 /// Raw pre-loaded database rows for `compute_experiment_metrics_report`.
 pub(super) struct RawMetricsInputs {
     pub exp: ExperimentRecord,
     pub spec: ExperimentSpec,
     pub assignments: Vec<SessionExperimentAssignmentRecord>,
-    pub session_provider_map: BTreeMap<(String, i64), String>,
-    pub call_aggs: BTreeMap<(String, i64), SessionCallAgg>,
-    pub turn_aggs: BTreeMap<(String, i64), SessionTurnAgg>,
+    pub session_provider_map: BTreeMap<(String, i64, i32), String>,
+    pub call_aggs: BTreeMap<(String, i64, i32), SessionCallAgg>,
+    pub turn_aggs: BTreeMap<(String, i64, i32), SessionTurnAgg>,
     pub window_calls_by_session: WindowCallMap,
     pub subagent_calls: u64,
     pub subagent_errors: u64,
@@ -75,7 +75,7 @@ pub(super) struct RawMetricsInputs {
 
 #[derive(Debug, Default)]
 pub(super) struct CallAggState {
-    pub call_aggs: BTreeMap<(String, i64), SessionCallAgg>,
+    pub call_aggs: BTreeMap<(String, i64, i32), SessionCallAgg>,
     pub window_calls_by_session: WindowCallMap,
     pub subagent_calls: u64,
     pub subagent_errors: u64,
@@ -83,6 +83,7 @@ pub(super) struct CallAggState {
 }
 
 pub(super) struct RawFactRow {
+    pub agent_no: i32,
     pub session_id: String,
     pub session_created_at_ms: i64,
     pub subagent_id: Option<String>,
@@ -105,7 +106,7 @@ pub(super) fn fold_call_fact_row(
     row: RawFactRow,
     window_start_ms: i64,
     state: &mut CallAggState,
-    streak_state: &mut BTreeMap<(String, i64), (String, u32)>,
+    streak_state: &mut BTreeMap<(String, i64, i32), (String, u32)>,
 ) {
     if row.safety_flag.is_some() {
         state.confirmed_safety_breaches += 1;
@@ -118,7 +119,7 @@ pub(super) fn fold_call_fact_row(
         return;
     }
 
-    let key = (row.session_id, row.session_created_at_ms);
+    let key = (row.session_id, row.session_created_at_ms, row.agent_no);
     let agg = state.call_aggs.entry(key.clone()).or_default();
     agg.total_calls += 1;
     let is_err = row.status != "ok";
@@ -226,7 +227,7 @@ fn filter_randomized_and_evaluate_guardrail<'a>(
         if let Some(pf) = provider_filter {
             let sp = inputs
                 .session_provider_map
-                .get(&(a.session_id.clone(), a.session_created_at_ms))
+                .get(&(a.session_id.clone(), a.session_created_at_ms, a.agent_no))
                 .map_or("", String::as_str);
             if sp != pf {
                 continue;
@@ -256,10 +257,11 @@ fn filter_randomized_and_evaluate_guardrail<'a>(
                 entry.3 = w;
             }
         }
-        if let Some(calls) = inputs
-            .window_calls_by_session
-            .get(&(a.session_id.clone(), a.session_created_at_ms))
-        {
+        if let Some(calls) = inputs.window_calls_by_session.get(&(
+            a.session_id.clone(),
+            a.session_created_at_ms,
+            a.agent_no,
+        )) {
             let (stats, durs) = if arm_id == control_arm.id {
                 (&mut ctrl_window, &mut ctrl_window_durs)
             } else if arm_id == treatment_arm.id {
@@ -322,7 +324,7 @@ fn summarize_arms(
                 ExposureState::AssignedUnexposed => unexposed += 1,
                 ExposureState::AssignedPending | ExposureState::Fenced => {}
             }
-            let key = (a.session_id.clone(), a.session_created_at_ms);
+            let key = (a.session_id.clone(), a.session_created_at_ms, a.agent_no);
             let ca = inputs.call_aggs.get(&key);
             let ta = inputs.turn_aggs.get(&key);
             if ca.is_none_or(|c| c.total_calls == 0) {
@@ -407,7 +409,7 @@ fn collect_cell_samples(
 ) -> CellSamples {
     let mut s = CellSamples::default();
     for a in randomized {
-        let key = (a.session_id.clone(), a.session_created_at_ms);
+        let key = (a.session_id.clone(), a.session_created_at_ms, a.agent_no);
         let prov = inputs
             .session_provider_map
             .get(&key)

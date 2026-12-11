@@ -5229,6 +5229,7 @@ fn provider_reload_reconciles_interrupted_reset_without_migrating_native_identit
         super::runtime_reconciliation_tests::worker_snapshot(&before.id, "surviving-worker");
     worker.agent_session_id.clone_from(&before.agent_session_id);
     worker.launch = Some(crate::runtime_wire::StartSession {
+        agent_no: None,
         session_id: before.id.clone(),
         provider: before.provider.clone(),
         provider_version: "actual".to_owned(),

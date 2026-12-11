@@ -61,10 +61,10 @@ pub fn run(store: Store) {
 
 #[derive(Default)]
 struct Collector {
-    dispatches: HashMap<String, Dispatch>,
-    handoffs: HashMap<(String, String), Handoff>,
-    turns: HashMap<(String, String), Turn>,
-    progress: HashMap<(String, String), ProgressHistory>,
+    dispatches: HashMap<(String, i32), Dispatch>,
+    handoffs: HashMap<(String, i32, String), Handoff>,
+    turns: HashMap<(String, i32, String), Turn>,
+    progress: HashMap<(String, i32, String), ProgressHistory>,
 }
 
 #[derive(Default)]
@@ -153,7 +153,7 @@ impl Collector {
                             .is_some_and(|(bucket, _)| bucket * 30_000 > now - DAY_MS)
                     });
                 }
-                let key = (binding.owner, binding.session);
+                let key = (binding.owner, binding.agent_no, binding.session);
                 if self.progress.len() < 512 || self.progress.contains_key(&key) {
                     self.progress
                         .entry(key)
@@ -174,7 +174,7 @@ impl Collector {
                 }
                 if self.handoffs.len() < CAPACITY {
                     self.handoffs.insert(
-                        (binding.session, cmid),
+                        (binding.session, binding.agent_no, cmid),
                         Handoff {
                             owner: binding.owner,
                             at_ms: now,
@@ -196,7 +196,9 @@ impl Collector {
                 at_ms,
                 usage,
             } => {
-                if let Some(pending) = self.turns.get_mut(&(binding.session.clone(), turn))
+                if let Some(pending) =
+                    self.turns
+                        .get_mut(&(binding.session.clone(), binding.agent_no, turn))
                     && pending.binding.owner == binding.owner
                     && pending.binding.provider == binding.provider
                     && pending.binding.account == binding.account
@@ -230,7 +232,10 @@ impl Collector {
         }
         let origin = wake_origin(cmid.as_deref());
         let handoff = cmid
-            .and_then(|cmid| self.handoffs.remove(&(binding.session.clone(), cmid)))
+            .and_then(|cmid| {
+                self.handoffs
+                    .remove(&(binding.session.clone(), binding.agent_no, cmid))
+            })
             .filter(|handoff| handoff.owner == binding.owner);
         let delegated = if origin == "ordinary" {
             self.active_delegation(store, &binding, now).await?
@@ -238,7 +243,7 @@ impl Collector {
             Some(handoff.map_or(Delegation::Unknown, |entry| entry.delegated))
         };
         self.dispatches.insert(
-            binding.session,
+            (binding.session, binding.agent_no),
             Dispatch {
                 owner: binding.owner,
                 at_ms: now,
@@ -263,7 +268,7 @@ impl Collector {
         }
         let dispatch = self
             .dispatches
-            .remove(&binding.session)
+            .remove(&(binding.session.clone(), binding.agent_no))
             .filter(|dispatch| dispatch.owner == binding.owner && now - dispatch.at_ms < 600_000);
         let (delegated, origin) = if let Some(dispatch) = dispatch {
             (dispatch.delegated, dispatch.origin)
@@ -274,7 +279,7 @@ impl Collector {
             )
         };
         self.turns
-            .entry((binding.session.clone(), turn))
+            .entry((binding.session.clone(), binding.agent_no, turn))
             .or_insert(Turn {
                 binding,
                 started: at_ms,
@@ -299,7 +304,11 @@ impl Collector {
         {
             let observed = self
                 .progress
-                .get(&(binding.owner.clone(), binding.session.clone()))
+                .get(&(
+                    binding.owner.clone(),
+                    binding.agent_no,
+                    binding.session.clone(),
+                ))
                 .and_then(|history| history.at(now));
             return Ok(Some(observed.unwrap_or_default()));
         }
@@ -309,17 +318,19 @@ impl Collector {
     async fn finish_ready(&mut self, store: &Store) {
         let now = chrono::Utc::now().timestamp_millis();
         let mut ready = Vec::new();
-        self.turns.retain(|(_, id), turn| {
+        self.turns.retain(|(session, agent, id), turn| {
             if turn.ended.is_some_and(|end| now >= end + EVIDENCE_DELAY_MS) {
-                ready.push((id.clone(), turn.binding.session.clone()));
+                ready.push((session.clone(), *agent, id.clone()));
             }
             now - turn.started < DAY_MS || turn.ended.is_some()
         });
-        for (id, session) in ready {
-            if let Some(turn) = self.turns.remove(&(session, id.clone())) {
-                let progress = self
-                    .progress
-                    .get(&(turn.binding.owner.clone(), turn.binding.session.clone()));
+        for (session, agent, id) in ready {
+            if let Some(turn) = self.turns.remove(&(session, agent, id.clone())) {
+                let progress = self.progress.get(&(
+                    turn.binding.owner.clone(),
+                    turn.binding.agent_no,
+                    turn.binding.session.clone(),
+                ));
                 if let Err(error) = finish_turn(store, &id, turn, progress).await {
                     tracing::warn!(%error, "planner wake telemetry write failed");
                 }
@@ -473,4 +484,57 @@ async fn wake_events(
         ));
     }
     Ok(events)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn delayed_turn_finalization_uses_the_original_binding() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect("sqlite::memory:", dir.path().to_owned())
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let id = "delayed-turn";
+    let mut meta = crate::store::fixtures::session(id);
+    meta.owner_user_id = Some("owner".into());
+    // The fixture has no user row; the collector binding only needs an owner
+    // for telemetry, which intentionally has no session or owner foreign key.
+    store
+        .insert_session(&crate::store::fixtures::session(id))
+        .await
+        .unwrap();
+    let binding = Binding::from_meta(meta).unwrap();
+    let stamp = chrono::Utc::now().timestamp_millis() - EVIDENCE_DELAY_MS - 1_000;
+    let mut collector = Collector::default();
+    collector
+        .receive(
+            &store,
+            Capture::Start {
+                binding: binding.clone(),
+                turn: "old-turn".into(),
+                at_ms: stamp,
+            },
+        )
+        .await
+        .unwrap();
+    collector
+        .receive(
+            &store,
+            Capture::End {
+                binding,
+                turn: "old-turn".into(),
+                at_ms: stamp,
+                usage: None,
+            },
+        )
+        .await
+        .unwrap();
+    crate::store::fixtures::advance_agent(&store, id, 2, "codex", "default", None).await;
+    collector.finish_ready(&store).await;
+    let facts = store
+        .heartbeat_events("owner", Some(id), stamp, stamp)
+        .await
+        .unwrap();
+    assert_eq!(facts.len(), 1);
+    assert_eq!(facts[0].agent_no, 1);
 }

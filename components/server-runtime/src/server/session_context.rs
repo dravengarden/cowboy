@@ -1445,6 +1445,7 @@ mod tests {
             _ => {
                 use crate::core::{ForkRecord, ForkState};
                 let record = ForkRecord {
+                    source_agent_no: None,
                     source_session_id: "echo-source".into(),
                     source_agent_session_id: "source-thread".into(),
                     message_id: (mode == "fork-from-turn").then(|| "source-answer".into()),

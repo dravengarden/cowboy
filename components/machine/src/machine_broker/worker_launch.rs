@@ -10,6 +10,17 @@ use std::os::unix::fs::DirBuilderExt as _;
 
 pub(super) type WorkerExit = oneshot::Receiver<Result<std::process::ExitStatus>>;
 
+/// Ownership changed while a cold launch was waiting. This is not a worker
+/// generation failure and must never trigger a fallback or crash projection.
+#[derive(Debug)]
+pub(super) struct DirectLaunchContended;
+impl std::fmt::Display for DirectLaunchContended {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Direct worker acquired a process owner during launch")
+    }
+}
+impl std::error::Error for DirectLaunchContended {}
+
 impl Broker {
     /// Release launch ownership only after readiness has been observed. A drain
     /// status received during startup could not admit its own cutover.
@@ -106,11 +117,14 @@ impl Broker {
             .lock()
             .insert(session.session_id.clone(), WorkerState::Starting);
         let _admission = self.admit_launch(&session.session_id).await?;
-        self.retry_portable_launch(&session.session_id, || async {
-            let worker_exit = self.spawn_worker(session).await?;
-            self.wait_worker_ready(session, worker_exit).await
-        })
-        .await
+        let result = self
+            .retry_portable_launch(&session.session_id, || async {
+                let worker_exit = self.spawn_worker(session).await?;
+                self.wait_worker_ready(session, worker_exit).await
+            })
+            .await;
+        self.settle_direct_launch_result(&session.session_id, result)
+            .await
     }
 
     pub(super) async fn wait_worker_ready(
@@ -200,6 +214,9 @@ impl Broker {
 
     pub(super) fn record_launch_failure(&self, session_id: &str, error: &anyhow::Error) -> String {
         let detail = format!("{error:#}");
+        if error.is::<DirectLaunchContended>() {
+            return detail;
+        }
         self.startup_failures
             .lock()
             .insert(session_id.to_owned(), detail.clone());
@@ -568,37 +585,93 @@ impl Broker {
         Ok(path)
     }
 
-    /// A Direct launch waits until the previous worker for this session has
-    /// no live process owner.
-    pub(super) async fn await_previous_direct_worker(&self, session: &StartSession) -> Result<()> {
-        let workers = Arc::clone(&self.direct_worker_pids);
-        let existing_pid = workers.lock().get(&session.session_id).copied();
-        if let Some(existing_pid) = existing_pid {
-            tracing::warn!(
-                session = %session.session_id,
-                pid = existing_pid,
-                "waiting for previous direct worker owner before launch"
-            );
-            ensure!(
-                enforce_direct_worker_exit(
-                    Arc::clone(&workers),
-                    session.session_id.clone(),
-                    existing_pid,
-                    DIRECT_WORKER_GRACEFUL_STOP_TIMEOUT,
-                    DIRECT_WORKER_TERM_TIMEOUT,
-                    DIRECT_WORKER_KILL_TIMEOUT,
-                )
-                .await,
-                "previous direct worker {} pid {} did not exit before replacement",
-                session.session_id,
-                existing_pid
-            );
+    /// A registered nonterminal peer satisfies a racing Ensure. The lifecycle
+    /// gate spans both adoption and registration; do not signal its group.
+    fn direct_launch_attached(&self, session: &str) -> bool {
+        self.workers.lock().get(session).is_some_and(|worker| {
+            !matches!(
+                worker.snapshot.state,
+                WorkerState::Exited | WorkerState::Crashed
+            )
+        })
+    }
+
+    pub(super) async fn settle_direct_launch_result(
+        &self,
+        session: &str,
+        result: Result<()>,
+    ) -> Result<()> {
+        if result
+            .as_ref()
+            .is_err_and(|error| error.is::<DirectLaunchContended>())
+        {
+            let gate = self.session_lifecycle_gate(session);
+            let _guard = gate.lock().await;
+            if let Some(snapshot) = self
+                .workers
+                .lock()
+                .get(session)
+                .map(|worker| worker.snapshot.clone())
+                && !matches!(snapshot.state, WorkerState::Exited | WorkerState::Crashed)
+            {
+                self.session_states
+                    .lock()
+                    .insert(session.into(), snapshot.state);
+                return Ok(());
+            }
         }
-        ensure!(
-            !workers.lock().contains_key(&session.session_id),
-            "direct worker {} still has a live process owner",
-            session.session_id
-        );
+        result
+    }
+
+    async fn signal_direct_launch_predecessor(
+        &self,
+        session: &str,
+        pid: u32,
+        signal: rustix::process::Signal,
+    ) -> Result<()> {
+        let gate = self.session_lifecycle_gate(session);
+        let _guard = gate.lock().await;
+        if self.direct_launch_attached(session) {
+            return Err(DirectLaunchContended.into());
+        }
+        if let Err(error) = signal_direct_worker(&self.direct_worker_pids, session, pid, signal) {
+            tracing::warn!(session, pid, %error, "direct launch predecessor signal failed");
+        }
+        Ok(())
+    }
+
+    /// A Direct launch waits until the previous worker for this session has
+    /// no live process owner. Unlike an explicit stop, a racing reconnect
+    /// satisfies the launch rather than authorizing termination.
+    pub(super) async fn await_previous_direct_worker(&self, session: &StartSession) -> Result<()> {
+        let id = &session.session_id;
+        {
+            let gate = self.session_lifecycle_gate(id);
+            let _guard = gate.lock().await;
+            if self.direct_launch_attached(id) {
+                return Err(DirectLaunchContended.into());
+            }
+        }
+        let workers = &self.direct_worker_pids;
+        let existing_pid = workers.lock().get(id).copied();
+        if let Some(pid) = existing_pid
+            && !wait_for_direct_worker_exit(workers, id, pid, DIRECT_WORKER_GRACEFUL_STOP_TIMEOUT)
+                .await
+        {
+            self.signal_direct_launch_predecessor(id, pid, rustix::process::Signal::TERM)
+                .await?;
+            if !wait_for_direct_worker_exit(workers, id, pid, DIRECT_WORKER_TERM_TIMEOUT).await {
+                self.signal_direct_launch_predecessor(id, pid, rustix::process::Signal::KILL)
+                    .await?;
+                ensure!(
+                    wait_for_direct_worker_exit(workers, id, pid, DIRECT_WORKER_KILL_TIMEOUT).await,
+                    "previous direct worker {id} pid {pid} did not exit before replacement"
+                );
+            }
+        }
+        if workers.lock().contains_key(id) {
+            return Err(DirectLaunchContended.into());
+        }
         Ok(())
     }
 }
@@ -706,7 +779,10 @@ pub(super) fn snapshot_matches_retained_launch(
     incoming.map_or_else(
         || !super::mcp_launch::requires_launch(previous) && previous.delegation_launch.is_none(),
         |launch| {
-            super::mcp_launch::binding_matches(previous, launch)
+            previous.agent_no.unwrap_or(1) == launch.agent_no.unwrap_or(1)
+                && previous.provider == launch.provider
+                && previous.provider_account_id == launch.provider_account_id
+                && super::mcp_launch::binding_matches(previous, launch)
                 && previous.delegation_launch == launch.delegation_launch
         },
     )

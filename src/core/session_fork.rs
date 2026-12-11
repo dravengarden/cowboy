@@ -29,6 +29,8 @@ pub enum ForkState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForkRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_agent_no: Option<u32>,
     pub source_session_id: String,
     pub source_agent_session_id: String,
     /// The message the caller asked to fork from; `None` asked for all of it.
@@ -158,7 +160,9 @@ impl Hub {
                 Some(("agent_message_chunk", Some(id))) if finished => {
                     return Some(id.to_owned());
                 }
-                Some(("context_cleared" | crate::context_rollover::MARKER, _)) => return None,
+                Some((kind, _)) if crate::context_rollover::is_boundary_update(kind) => {
+                    return None;
+                }
                 _ => {}
             }
         }
@@ -173,7 +177,9 @@ impl Hub {
         for envelope in session.log.iter().rev() {
             match update_kind(envelope) {
                 Some(("agent_message_chunk", Some(id))) => return Some(id.to_owned()),
-                Some(("context_cleared" | crate::context_rollover::MARKER, _)) => return None,
+                Some((kind, _)) if crate::context_rollover::is_boundary_update(kind) => {
+                    return None;
+                }
                 _ => {}
             }
         }
@@ -396,6 +402,7 @@ mod tests {
 
     fn record(message_id: Option<&str>) -> ForkRecord {
         ForkRecord {
+            source_agent_no: None,
             source_session_id: "source".to_owned(),
             source_agent_session_id: "native-source".to_owned(),
             message_id: message_id.map(str::to_owned),

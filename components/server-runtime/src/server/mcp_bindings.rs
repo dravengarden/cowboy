@@ -52,6 +52,8 @@ impl Default for Policies {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Placement {
+    #[serde(default = "legacy_agent_no", skip_serializing_if = "is_legacy_agent")]
+    agent_no: u32,
     runtime_machine: String,
     execution_machine: String,
     workspace: String,
@@ -59,6 +61,14 @@ struct Placement {
     provider: String,
     owner: Option<String>,
     execution_binding: Option<crate::execution_environment::ExecutionBinding>,
+}
+
+fn legacy_agent_no() -> u32 {
+    1
+}
+#[allow(clippy::trivially_copy_pass_by_ref)] // Serde passes a reference.
+fn is_legacy_agent(agent_no: &u32) -> bool {
+    *agent_no == 1
 }
 
 impl Placement {
@@ -100,6 +110,7 @@ impl Placement {
             ),
         };
         Ok(Self {
+            agent_no: meta.active_agent_no,
             runtime_machine: meta.machine_id.clone(),
             execution_machine,
             workspace,
@@ -130,8 +141,10 @@ impl Stored {
     }
 
     fn decode(value: serde_json::Value) -> Option<Self> {
+        let explicit_agent = value.pointer("/placement/agent_no").is_some();
         let stored: Self = serde_json::from_value(value).ok()?;
-        (stored.schema == 1
+        ((stored.schema == 1 && stored.placement.agent_no == 1
+            || stored.schema == 2 && explicit_agent && stored.placement.agent_no > 0)
             && valid_epoch(&stored.epoch)
             && validate_bindings(&stored.bindings).is_ok()
             && validate_app_grants(&stored.bindings, &stored.apps).is_ok())
@@ -190,7 +203,7 @@ impl Policies {
             return Err("epoch_conflict");
         }
         let stored = Stored {
-            schema: 1,
+            schema: if placement.agent_no == 1 { 1 } else { 2 },
             epoch: format!("{:032x}", rand::random::<u128>()),
             placement,
             bindings: update.bindings,
@@ -368,4 +381,27 @@ pub fn launch_mcp(
         return Ok(None);
     }
     hub.resolve_mcp_launch(session).map(Some)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn schema_two_placement_is_agent_scoped() {
+    let (_hub, mut meta, _policies, _store, _dir) = tests::fixture().await;
+    let legacy = Placement::from_meta(&meta).unwrap();
+    let json = serde_json::to_value(&legacy).unwrap();
+    assert!(json.get("agent_no").is_none());
+    meta.active_agent_no = 2;
+    let current = Placement::from_meta(&meta).unwrap();
+    assert_ne!(legacy, current);
+    let stored = Stored {
+        schema: 2,
+        epoch: "00000000000000000000000000000001".into(),
+        placement: current,
+        bindings: vec![],
+        apps: Default::default(),
+    };
+    assert_eq!(
+        Stored::decode(serde_json::to_value(&stored).unwrap()),
+        Some(stored)
+    );
 }

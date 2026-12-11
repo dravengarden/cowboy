@@ -225,6 +225,9 @@ impl PostgresStorage {
             let _ = sql::rollback(tx).await;
             return Ok(false);
         }
+        if result.rows_affected() == 1 {
+            super::session_agents::mirror_pg(&mut tx, &meta.id).await?;
+        }
         if let Some((key, value)) = prepared_setting {
             sql::query(
                 "INSERT INTO settings(key, value, updated_at) VALUES ($1, $2, now()) \
@@ -387,6 +390,7 @@ impl PostgresStorage {
         .await?;
         let applied = result.rows_affected() == 1;
         if applied {
+            super::session_agents::mirror_pg(&mut tx, &meta.id).await?;
             let key = rollback_setting_key_for_session(&meta.id);
             sql::query("DELETE FROM settings WHERE key = $1")
                 .bind(&key)
@@ -438,6 +442,9 @@ impl SqliteStorage {
         if result.rows_affected() != 1 && !meta.provider_account_id.is_default() {
             let _ = sql::rollback(tx).await;
             return Ok(false);
+        }
+        if result.rows_affected() == 1 {
+            super::session_agents::mirror_sqlite(&mut tx, &meta.id).await?;
         }
         if let Some((key, value)) = prepared_setting {
             sql::query(
@@ -602,6 +609,7 @@ impl SqliteStorage {
         .await?;
         let applied = result.rows_affected() == 1;
         if applied {
+            super::session_agents::mirror_sqlite(&mut tx, &meta.id).await?;
             let key = rollback_setting_key_for_session(&meta.id);
             sql::query("DELETE FROM settings WHERE key = ?1")
                 .bind(&key)

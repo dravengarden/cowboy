@@ -36,10 +36,7 @@ impl Store {
             .context("revocation_plan_missing")?;
         let mut missing = Vec::new();
         for target in &plan.sessions {
-            let stopped = self
-                .provider_account_stop(owner, operation, &target.session_id)
-                .await?;
-            missing.extend(session_missing(&receipt, target, stopped.as_ref()));
+            missing.extend(agent_session_missing(self, owner, operation, &receipt, target).await?);
         }
         for target in &plan.logins {
             let login = self
@@ -119,6 +116,52 @@ impl Store {
             completion_admission: "internal_only",
         })
     }
+}
+
+async fn agent_session_missing(
+    store: &Store,
+    owner: &str,
+    operation: &str,
+    receipt: &Receipt,
+    target: &super::SessionTarget,
+) -> Result<Vec<Missing>> {
+    ensure!(
+        !target.agent_nos.is_empty() && target.agent_nos.iter().all(|n| *n > 0),
+        "invalid revocation agent scope"
+    );
+    let mut missing = Vec::new();
+    let stopped = store
+        .provider_account_stop(owner, operation, &target.session_id)
+        .await?;
+    for agent in &target.agent_nos {
+        let evidence = store
+            .provider_account_agent_stop(
+                owner,
+                operation,
+                &crate::session_agent_key::SessionAgentKey::new(&target.session_id, *agent),
+            )
+            .await?;
+        match evidence {
+            Some(e) if e.retired() => {}
+            Some(super::agent_stops::AgentStop::Current { evidence }) => {
+                missing.extend(session_missing(
+                    receipt,
+                    target,
+                    Some(super::agent_stops::current_evidence(
+                        &evidence,
+                        stopped.as_ref(),
+                    )),
+                ));
+            }
+            _ => missing.extend(session_missing(
+                receipt,
+                target,
+                if *agent == 1 { stopped.as_ref() } else { None },
+            )),
+        }
+    }
+
+    Ok(missing)
 }
 
 #[cfg(test)]

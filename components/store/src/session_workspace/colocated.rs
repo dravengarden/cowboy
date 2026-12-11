@@ -1,5 +1,8 @@
 use super::*;
 
+mod advance;
+pub use advance::attest_existing_colocated;
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn create_worktree(
     request: PrepareWorkspaceRequest,
@@ -952,14 +955,20 @@ async fn attest_marker(
         base_session_id: pending.base_session_id.clone(),
         include_uncommitted: pending.include_uncommitted,
     };
+    write_worktree_marker(gitdir, &marker)?;
+    Ok(marker)
+}
+
+fn write_worktree_marker(gitdir: &Path, marker: &Marker) -> std::result::Result<(), Refusal> {
+    use Refusal::IoError;
     let temp = tempfile::NamedTempFile::new_in(gitdir).map_err(|_| IoError)?;
-    serde_json::to_writer(temp.as_file(), &marker).map_err(|_| IoError)?;
+    serde_json::to_writer(temp.as_file(), marker).map_err(|_| IoError)?;
     temp.as_file().sync_all().map_err(|_| IoError)?;
-    temp.persist_noclobber(path).map_err(|_| IoError)?;
+    temp.persist_noclobber(gitdir.join("cowboy-colocated.json"))
+        .map_err(|_| IoError)?;
     File::open(gitdir)
         .and_then(|dir| dir.sync_all())
-        .map_err(|_| IoError)?;
-    Ok(marker)
+        .map_err(|_| IoError)
 }
 
 #[cfg(test)]
@@ -1986,4 +1995,102 @@ mod in_place_tests {
         assert_eq!(std::fs::read(shared).unwrap(), b"shared data, not a marker");
         assert_eq!(std::fs::read(f.source.join("shared.txt")).unwrap(), b"keep");
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn attest_existing_dirty_session_worktree() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().canonicalize().unwrap().join("repo");
+    std::fs::create_dir(&source).unwrap();
+    git_output(&source, ["init"]).await.unwrap();
+    git_output(
+        &source,
+        [
+            "-c",
+            "user.name=Cowboy",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "initial",
+        ],
+    )
+    .await
+    .unwrap();
+    let roots = WorktreeRoots::single(temp.path().join("worktrees"));
+    let configured = [MachineWorkspace {
+        id: "repo".into(),
+        display_name: "repo".into(),
+        canonical_path: source.to_str().unwrap().into(),
+    }];
+    let pending: ColocatedPendingV1 = serde_json::from_value(serde_json::json!({
+        "schema":1, "phase":"colocated_pending_v1", "preparation_id":"advance-prep",
+        "session_id":"session", "machine_id":"machine", "workspace_id":"repo",
+        "source_path":source, "account_id":"86d71674-0063-4bb1-ada9-396e0c55bc7e",
+    }))
+    .unwrap();
+    let missing = roots.primary().join("session");
+    assert_eq!(
+        attest_existing_colocated(
+            pending.clone(),
+            missing.to_str().unwrap(),
+            &roots,
+            &configured,
+            false
+        )
+        .await,
+        Err(Refusal::WorktreeConflict),
+    );
+    assert!(!missing.exists());
+    let prepared = prepare(
+        PrepareWorkspaceRequest {
+            root: pending.source_path.clone(),
+            session_id: pending.session_id.clone(),
+            base_session_id: None,
+            include_uncommitted: None,
+            base_worktree: None,
+        },
+        roots.primary(),
+    )
+    .await
+    .unwrap();
+    let checkout = Path::new(&prepared.path);
+    std::fs::write(checkout.join("dirty.txt"), b"dirty session content").unwrap();
+    let before = git_output(checkout, ["status", "--porcelain"])
+        .await
+        .unwrap();
+    let binding =
+        attest_existing_colocated(pending.clone(), &prepared.path, &roots, &configured, false)
+            .await
+            .unwrap();
+    verify_colocated_launch(&binding, &roots, Some(&configured))
+        .await
+        .unwrap();
+    assert_eq!(
+        git_output(checkout, ["status", "--porcelain"])
+            .await
+            .unwrap(),
+        before
+    );
+    assert_eq!(
+        std::fs::read(checkout.join("dirty.txt")).unwrap(),
+        b"dirty session content"
+    );
+    let mut retry = pending;
+    retry.preparation_id = "replay-after-disconnect".into();
+    assert_eq!(
+        attest_existing_colocated(retry.clone(), &prepared.path, &roots, &configured, false)
+            .await
+            .unwrap(),
+        binding
+    );
+    git_output(checkout, ["checkout", "-b", "foreign-branch"])
+        .await
+        .unwrap();
+    assert_eq!(
+        attest_existing_colocated(retry, &prepared.path, &roots, &configured, false).await,
+        Err(Refusal::WorktreeConflict)
+    );
 }

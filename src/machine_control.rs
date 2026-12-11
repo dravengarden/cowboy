@@ -44,6 +44,7 @@ mod native_promotion;
 #[cfg(test)]
 mod projects_tests;
 mod reply;
+mod session_agents;
 mod session_reads;
 mod site;
 mod telemetry_export;
@@ -54,6 +55,7 @@ mod workspace;
 pub use background_command::BackgroundCommandRpcError;
 pub use browser::{BrowserCommandError, BrowserObserver, BrowserResultObserver};
 pub use reply::{Reply, ReplyKind};
+pub use session_agents::AgentRequest;
 pub use session_reads::SessionReadScope;
 pub use telemetry_resolution::TelemetryInstallationLease;
 pub use workflow::WorkflowRpcError;

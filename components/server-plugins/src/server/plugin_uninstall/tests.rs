@@ -697,3 +697,109 @@ fn foreign_or_incomplete_confirmation_does_not_consume_the_owner_preview() {
     .unwrap();
     assert!(plans.is_empty());
 }
+
+#[tokio::test]
+async fn pending_advance_refusal_releases_uninstall_fence_without_operation() {
+    use crate::store::session_agents::advance::AgentRef;
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::connect("sqlite::memory:", root.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let meta = crate::store::fixtures::session("sess-fenced");
+    store.insert_session(&meta).await.unwrap();
+    let key = cowboy::session_agent_key::SessionAgentKey::new(&meta.id, 1);
+    let from = AgentRef {
+        agent_no: 1,
+        provider: meta.provider.clone(),
+        provider_account_id: meta.provider_account_id.as_str().into(),
+    };
+    let to = AgentRef {
+        agent_no: 2,
+        provider: "claude-code".into(),
+        provider_account_id: "default".into(),
+    };
+    store
+        .plan_agent_advance(&key, "advance", &from, &to)
+        .await
+        .unwrap();
+    let mut intent = fixture("advance-fence");
+    intent.machine_id = meta.machine_id.clone();
+    intent.plugin_id = meta.provider.clone();
+    intent.session_ids = vec![meta.id];
+    intent.active_session_ids.clear();
+    intent.live_session_ids.clear();
+    let fences: PluginLifecycleFences = Arc::new(Default::default());
+    let slot = (intent.machine_id.clone(), intent.plugin_id.clone());
+    let mut fence = OperationFence::acquire(&fences, slot.clone()).unwrap();
+    assert!(
+        fence
+            .begin(&store, &intent)
+            .await
+            .unwrap_err()
+            .is::<crate::store::UninstallPreEffectRefusal>()
+    );
+    drop(fence);
+    assert!(!fences.read().contains_key(&slot));
+    assert!(
+        store
+            .plugin_uninstall_operation(&intent.operation_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    store
+        .phase_agent_advance(&key, "advance", "planned", "aborted", None)
+        .await
+        .unwrap();
+    // Each failure is before COMMIT, including a statement returning zero
+    // rows. A failed attempt must not strand an in-memory-only operation.
+    let mut expired = intent.clone();
+    expired.expires_at_ms = 1;
+    assert_pre_intent_fence_released(&store, &fences, &slot, &expired).await;
+    for (break_sql, restore_sql) in [
+        (
+            "ALTER TABLE session_agent_advances RENAME TO broken_advances",
+            "ALTER TABLE broken_advances RENAME TO session_agent_advances",
+        ),
+        (
+            "ALTER TABLE sessions RENAME COLUMN provider TO broken_provider",
+            "ALTER TABLE sessions RENAME COLUMN broken_provider TO provider",
+        ),
+        (
+            "CREATE TRIGGER refuse_uninstall_intent BEFORE INSERT ON plugin_uninstall_operations BEGIN SELECT RAISE(IGNORE); END",
+            "DROP TRIGGER refuse_uninstall_intent",
+        ),
+    ] {
+        store.execute_for_test(break_sql).await.unwrap();
+        assert_pre_intent_fence_released(&store, &fences, &slot, &intent).await;
+        store.execute_for_test(restore_sql).await.unwrap();
+    }
+    let mut retry = OperationFence::acquire(&fences, slot).unwrap();
+    retry.begin(&store, &intent).await.unwrap();
+}
+
+async fn assert_pre_intent_fence_released(
+    store: &Store,
+    fences: &PluginLifecycleFences,
+    slot: &(String, String),
+    intent: &UninstallIntent,
+) {
+    let mut fence = OperationFence::acquire(fences, slot.clone()).unwrap();
+    assert!(
+        fence
+            .begin(store, intent)
+            .await
+            .unwrap_err()
+            .is::<crate::store::UninstallPreEffectRefusal>()
+    );
+    drop(fence);
+    assert!(!fences.read().contains_key(slot));
+    assert!(
+        store
+            .plugin_uninstall_operation(&intent.operation_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

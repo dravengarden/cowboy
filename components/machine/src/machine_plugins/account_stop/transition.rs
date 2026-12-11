@@ -1,9 +1,6 @@
 //! Prepared binding evidence only. Preparation never removes a stop fence.
 #![allow(dead_code)] // Activated only with the complete broker readmission protocol.
-use super::{
-    Admission, MachinePluginStore, atomic_write, marker_name, native_identity,
-    prepare_private_directory,
-};
+use super::{Admission, MachinePluginStore, marker_name};
 use crate::provider_account::{PreparedBinding, account_stop_command_id};
 use anyhow::{Result, ensure};
 use std::fs;
@@ -17,6 +14,7 @@ impl MachinePluginStore {
         let target = &binding.target;
         ensure!(
             session.session_id == binding.stopped.request.session_id
+                && session.agent_no.unwrap_or(1) == binding.stopped.request.agent_no.unwrap_or(1)
                 && session.provider_account_id == target.account_id
                 && session.provider == target.provider_id
                 && session.provider_version == target.provider_version
@@ -61,6 +59,11 @@ impl MachinePluginStore {
         package: &super::super::ProviderPackage,
     ) -> Result<()> {
         let request = &binding.stopped.request;
+        let key = self.current_agent_key(&request.session_id)?;
+        ensure!(
+            request.agent_no.unwrap_or(1) == key.agent_no(),
+            "agent_identity_changed"
+        );
         ensure!(
             self.account_id.is_default()
                 && crate::managed_calls::valid_id(&binding.operation)
@@ -72,7 +75,7 @@ impl MachinePluginStore {
         );
         let command = account_stop_command_id(
             &format!("migration:{}", binding.operation),
-            &request.session_id,
+            &key,
             &request.account_id,
         );
         ensure!(
@@ -81,7 +84,7 @@ impl MachinePluginStore {
                     == Some(command),
             "prepared binding stop command mismatch"
         );
-        let exited = self.account_worker_exit(&request.session_id)?;
+        let exited = self.account_worker_exit(&key)?;
         ensure!(
             exited.is_some_and(|exit| exit.account == request.account_id
                 && exit.tree_exited
@@ -102,29 +105,22 @@ impl MachinePluginStore {
         scoped.ensure_native_release(package, target.generation, &target.generation_digest)?;
         scoped.native_profile_home(package, target.generation)?;
         let root = self.auth_base.join("session-account-preparations");
-        prepare_private_directory(&root)?;
         let name = marker_name(&serde_json::to_string(&(
             &request.session_id,
             &binding.operation,
         ))?);
-        let path = root.join(&name);
-        match fs::symlink_metadata(&path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                atomic_write(&path, &serde_json::to_vec(&(1u32, binding))?, 0o600)?;
-            }
-            result => {
-                ensure!(result?.is_file(), "invalid prepared binding file");
-                let (schema, previous): (u32, PreparedBinding) = serde_json::from_slice(
-                    &native_identity::read_login_file(&root, &name, 16384)?,
-                )?;
-                ensure!(
-                    schema == 1 && previous == *binding,
-                    "prepared binding conflict"
-                );
-            }
+        let previous: Option<(u32, PreparedBinding)> =
+            self.read_agent_record(&key, "preparations", root.clone(), &name, 16384)?;
+        if let Some((schema, previous)) = previous {
+            ensure!(
+                schema == 1 && previous == *binding,
+                "prepared binding conflict"
+            );
+            let path = self.agent_record_root(&key, "preparations", root);
+            fs::File::open(path)?.sync_all()?;
+        } else {
+            self.write_agent_record(&key, "preparations", root, &name, &(1u32, binding), 16384)?;
         }
-        fs::File::open(root)?.sync_all()?;
-        fs::File::open(&self.auth_base)?.sync_all()?;
         Ok(())
     }
 
@@ -137,6 +133,11 @@ impl MachinePluginStore {
     ) -> Result<()> {
         let _guard = self.auth_candidates.lock();
         let request = &binding.stopped.request;
+        let key = self.current_agent_key(&request.session_id)?;
+        ensure!(
+            request.agent_no.unwrap_or(1) == key.agent_no(),
+            "agent_identity_changed"
+        );
         let target = &binding.target;
         self.ensure_no_native_purge_active(&target.account_id)?;
         let admitted = Admission {
@@ -170,10 +171,10 @@ impl MachinePluginStore {
         );
         scoped.ensure_native_release(package, target.generation, &target.generation_digest)?;
         scoped.native_profile_home(package, target.generation)?;
-        let root = self.account_stop_root();
-        let name = marker_name(&request.session_id);
-        let bytes = native_identity::read_login_file(&root, &name, 4096)?;
-        let (session, account, command) = super::decode_marker(&bytes)?;
+        let bytes = self
+            .read_account_stop_record(&key)?
+            .ok_or_else(|| anyhow::anyhow!("readmission stop missing"))?;
+        let (session, account, command) = super::decode_marker(&bytes, &key)?;
         ensure!(
             session == request.session_id
                 && account == request.account_id
@@ -183,7 +184,8 @@ impl MachinePluginStore {
         if let Some((previous, stopped)) = super::managed_marker(&bytes)? {
             if !stopped {
                 ensure!(previous == admitted, "readmission conflict");
-                fs::File::open(&root)?.sync_all()?;
+                let root = self.agent_record_root(&key, "account-stops", self.account_stop_root());
+                fs::File::open(root)?.sync_all()?;
                 return Ok(());
             }
             ensure!(
@@ -193,7 +195,7 @@ impl MachinePluginStore {
         }
         self.prepare_account_binding_locked(binding, package)?;
         let mut worker = self
-            .account_worker_exit(&request.session_id)?
+            .account_worker_exit(&key)?
             .ok_or_else(|| anyhow::anyhow!("worker exit missing"))?;
         let old = worker
             .binding
@@ -210,13 +212,8 @@ impl MachinePluginStore {
         worker.readmission = Some(binding.operation.clone());
         // Durable binding first, release second. A crash in between remains
         // fenced and can only retry this exact operation and target.
-        self.persist_worker_exit(&worker)?;
-        atomic_write(
-            &root.join(name),
-            &serde_json::to_vec(&(3u32, session, account, command, admitted, false))?,
-            0o600,
-        )?;
-        fs::File::open(&root)?.sync_all()?;
+        self.persist_worker_exit(&key, &worker)?;
+        self.write_account_stop_record(&key, &(3u32, session, account, command, admitted, false))?;
         Ok(())
     }
 }

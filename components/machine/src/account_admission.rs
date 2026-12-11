@@ -15,7 +15,7 @@ use crate::cgroup::{Containment, ContainmentIdentity};
 use crate::machine_protocol::account_admission::{
     AccountBusy, AdmissionState, CONTAINMENT_UNAVAILABLE, Holder, HolderKind, SerializedAccount,
 };
-use crate::provider_account::ProviderAccountId;
+use crate::provider_account::{ProviderAccountId, SessionAgentKey};
 
 /// The auth/worker journals supply their existing exact-unit evidence;
 /// the reservation store deliberately does not depend on their implementation.
@@ -56,7 +56,7 @@ impl<T: ExitEvidence + Send> ExitEvidence for Arc<T> {
 }
 
 pub struct WorkerEvidence<'a> {
-    pub session: &'a str,
+    pub key: &'a SessionAgentKey,
     pub account: &'a SerializedAccount,
     pub launch_id: Option<uuid::Uuid>,
     pub containment: Option<&'a ContainmentIdentity>,
@@ -83,6 +83,11 @@ struct Reservation {
     fence: u64,
     holder_kind: HolderKind,
     session_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::provider_account::is_legacy_agent"
+    )]
+    agent_no: Option<u32>,
     launch_id: Option<uuid::Uuid>,
     request_id: Option<String>,
     boot_id: uuid::Uuid,
@@ -100,6 +105,12 @@ struct Reservation {
 }
 
 impl Reservation {
+    fn session_key(&self) -> Option<SessionAgentKey> {
+        self.session_id
+            .as_ref()
+            .map(|session| SessionAgentKey::new(session, self.agent_no.unwrap_or(1)))
+    }
+
     fn busy(&self) -> AccountBusy {
         AccountBusy {
             provider: self.account.provider.clone(),
@@ -215,7 +226,7 @@ impl Admissions {
         account: &ProviderAccountId,
         kind: HolderKind,
         operation: &str,
-        session: Option<&str>,
+        session: Option<&SessionAgentKey>,
     ) -> Result<Option<Lease>> {
         let account = SerializedAccount::new(provider, account);
         self.claim(account, kind, operation, session, false)
@@ -227,7 +238,7 @@ impl Admissions {
         &self,
         provider: &str,
         account: &ProviderAccountId,
-        session: &str,
+        session: &SessionAgentKey,
     ) -> Result<Option<Lease>> {
         self.claim(
             SerializedAccount::new(provider, account),
@@ -243,7 +254,7 @@ impl Admissions {
         account: SerializedAccount,
         kind: HolderKind,
         operation: &str,
-        session: Option<&str>,
+        session: Option<&SessionAgentKey>,
         replace: bool,
     ) -> Result<Option<Lease>> {
         let key = policy::key(&account);
@@ -267,7 +278,7 @@ impl Admissions {
         let mut record = if let Some(mut record) = record {
             if !replace
                 || record.holder_kind != HolderKind::Worker
-                || record.session_id.as_deref() != session
+                || record.session_key().as_ref() != session
                 || record.state == AdmissionState::Stopping
                 || (record.replacing
                     && state
@@ -290,7 +301,8 @@ impl Admissions {
                 holder_kind: kind,
                 operation_id: operation.to_owned(),
                 fence: self.next_fence(&key, 0)?,
-                session_id: session.map(str::to_owned),
+                session_id: session.map(|key| key.session_id().to_owned()),
+                agent_no: session.and_then(|key| (key.agent_no() != 1).then_some(key.agent_no())),
                 launch_id: None,
                 request_id: (kind != HolderKind::Worker).then(|| operation.to_owned()),
                 boot_id: boot_id.context("account admission boot identity unavailable")?,
@@ -339,13 +351,13 @@ impl Admissions {
         Ok(None)
     }
 
-    pub fn worker_holder(&self, session: &str) -> Result<Option<Holder>> {
-        for key in self.keys()? {
-            let gate = self.gate(&key);
+    pub fn worker_holder(&self, key: &SessionAgentKey) -> Result<Option<Holder>> {
+        for account_key in self.keys()? {
+            let gate = self.gate(&account_key);
             let _guard = gate.state.lock();
-            if let Some(record) = self.record(&key)?
+            if let Some(record) = self.record(&account_key)?
                 && record.holder_kind == HolderKind::Worker
-                && record.session_id.as_deref() == Some(session)
+                && record.session_key().as_ref() == Some(key)
             {
                 return Ok(Some(record.holder()));
             }
@@ -393,7 +405,7 @@ impl Lease {
         &self,
         provider: &str,
         account: &ProviderAccountId,
-        session: &str,
+        key: &SessionAgentKey,
     ) -> Result<()> {
         let gate = self.0.admissions.gate(&self.0.key);
         let _state = gate.state.lock();
@@ -401,7 +413,7 @@ impl Lease {
         ensure!(
             self.owns_account(provider, account)
                 && record.holder_kind == HolderKind::Worker
-                && record.session_id.as_deref() == Some(session),
+                && record.session_key().as_ref() == Some(key),
             "worker admission scope changed"
         );
         Ok(())

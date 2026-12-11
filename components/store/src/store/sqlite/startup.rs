@@ -6,6 +6,8 @@ use super::*;
 
 #[derive(sqlx::FromRow)]
 struct SqliteSessionRow {
+    active_agent_no: i32,
+    agent_count: i64,
     id: String,
     created_at_ms: i64,
     provider: String,
@@ -47,6 +49,8 @@ impl SqliteSessionRow {
         let last_usage =
             crate::store::session_metadata::decode_last_usage(self.last_usage, &self.id);
         SessionMeta {
+            active_agent_no: u32::try_from(self.active_agent_no).unwrap_or(1),
+            agent_count: u32::try_from(self.agent_count).unwrap_or(1).max(1),
             continued_from: None,
             handoff_resumed: false,
             forked_from: None,
@@ -138,7 +142,7 @@ const RESTORE_EVENT_COUNTS: &str = "SELECT session_id, count(*), min(seq), max(s
 impl SqliteStorage {
     pub(in crate::store) async fn load_restore_index(&self) -> Result<Vec<RestoreIndexRow>> {
         let session_rows: Vec<SqliteSessionRow> = sql::query_as(&format!(
-            "SELECT id, created_at_ms, provider, provider_version, provider_generation_digest, \
+            "SELECT id, CAST(COALESCE((SELECT agent_no FROM session_agents WHERE session_id=sessions.id AND state='active'),1) AS INTEGER) AS active_agent_no, (SELECT COUNT(*) FROM session_agents WHERE session_id=sessions.id) AS agent_count, created_at_ms, provider, provider_version, provider_generation_digest, \
              provider_account_id, provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, workspace_source_path, \
              execution_binding, cwd, title, origin, status, agent_session_id, \
              system, next_seq, queue, drafts, \
@@ -148,9 +152,9 @@ impl SqliteStorage {
              (SELECT ts_ms FROM events INDEXED BY events_session_activity_idx \
               WHERE session_id = sessions.id AND {activity_predicate} \
               ORDER BY seq DESC LIMIT 1) AS last_event_at_ms, \
-             (SELECT json_extract(payload, '$.update.sessionUpdate') FROM events INDEXED BY events_session_context_marker_idx \
+             (SELECT CASE WHEN json_extract(payload, '$.update.sessionUpdate') = '{switch_marker}' AND json_extract(payload, '$.update.resumesNative') = 1 THEN 'user_message_chunk' ELSE json_extract(payload, '$.update.sessionUpdate') END FROM events INDEXED BY events_session_context_marker_v2_idx \
               WHERE session_id = sessions.id AND json_extract(payload, '$.kind') = 'update' \
-                 AND json_extract(payload, '$.update.sessionUpdate') IN ('user_message_chunk','cowboy_fork_origin','context_cleared','context_rolled_over') \
+                 AND json_extract(payload, '$.update.sessionUpdate') IN ('user_message_chunk','cowboy_fork_origin',{boundaries}) \
               ORDER BY seq DESC LIMIT 1) AS context_marker, \
              EXISTS(SELECT 1 FROM events INDEXED BY events_session_turn_control_idx WHERE session_id = sessions.id AND ( \
                json_extract(payload, '$.kind') IS NULL \
@@ -163,6 +167,8 @@ impl SqliteStorage {
              FROM sessions WHERE deleted_at_ms IS NULL \
              ORDER BY position IS NULL, position ASC, created_at_ms ASC",
             activity_predicate = activity_predicate(),
+            boundaries = crate::context_rollover::boundary_updates_sql(),
+            switch_marker = crate::context_rollover::AGENT_SWITCH_UPDATE,
         ))
         .fetch_all(&self.pool)
         .await
@@ -388,4 +394,30 @@ mod tests {
         let loaded = storage.load_restore_index().await.unwrap();
         assert_eq!(loaded[0].last_event_at_ms, None);
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn restore_index_reads_agent_switched_through_the_v2_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    store
+        .insert_session(&crate::store::fixtures::session("switched"))
+        .await
+        .unwrap();
+    crate::store::fixtures::advance_agent(
+        &store,
+        "switched",
+        2,
+        "claude-code",
+        "default",
+        Some("resumed"),
+    )
+    .await;
+    let restored = store.load_restore_index().await.unwrap();
+    assert_eq!(restored[0].meta.active_agent_no, 2);
+    assert!(restored[0].context_has_user_message());
 }

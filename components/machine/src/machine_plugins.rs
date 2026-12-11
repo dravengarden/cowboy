@@ -30,6 +30,7 @@ mod installation;
 mod launch_context;
 mod machine_browser;
 mod service_trust;
+pub(crate) mod session_agents;
 pub use machine_browser::{
     BrowserDrain, DrainFuture, GenerationRetirement, MachineBrowserRuntimePlan,
 };

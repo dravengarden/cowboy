@@ -68,6 +68,10 @@ fn claimed_site(command: &MachineCommand) -> Option<ClaimedSite<'_>> {
         | MachineCommand::RenewPortableCredential { .. }
         | MachineCommand::NativeLogout { .. }
         | MachineCommand::QueryLoginStop { .. }
+        | MachineCommand::AdvanceSessionAgent { .. }
+        | MachineCommand::QuerySessionAgent { .. }
+        | MachineCommand::AbortSessionAgentAdvance { .. }
+        | MachineCommand::AttestExistingColocated { .. }
         | MachineCommand::QueryWorkerExit { .. }
         | MachineCommand::AccountSandboxFence { .. }
         | MachineCommand::AccountSandboxRemove { .. }

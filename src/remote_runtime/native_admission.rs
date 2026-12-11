@@ -1841,6 +1841,7 @@ mod tests {
         *runtime.shared.native_store.lock() = Some(("hawk".into(), store));
 
         let frame = super::super::Frame::WorkerEvent {
+            agent_no: None,
             session_id: session.id.clone(),
             worker_epoch: "epoch-1".into(),
             runtime_seq: 1,
@@ -1919,6 +1920,7 @@ mod tests {
         super::super::handle_frame(
             &runtime.shared,
             super::super::Frame::WorkerEvent {
+                agent_no: None,
                 session_id: session.id.clone(),
                 worker_epoch: "epoch-bad".into(),
                 runtime_seq: 1,
@@ -1996,6 +1998,7 @@ mod tests {
         super::super::handle_frame(
             &runtime.shared,
             super::super::Frame::WorkerEvent {
+                agent_no: None,
                 session_id: session.id.clone(),
                 worker_epoch: "epoch-corrupt-gen".into(),
                 runtime_seq: 1,
@@ -2065,6 +2068,7 @@ mod tests {
         store.close_for_test().await;
         let shared_highwaters = Arc::new(super::super::RuntimeHighwaters::new());
         let frame = super::super::Frame::WorkerEvent {
+            agent_no: None,
             session_id: session.id.clone(),
             worker_epoch: "epoch-outage".into(),
             runtime_seq: 1,

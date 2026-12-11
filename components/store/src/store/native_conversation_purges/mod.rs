@@ -180,6 +180,7 @@ pub enum NativeConversationPurgeClaim {
 /// `DELETE FROM sessions` cascades its child rows.
 #[derive(Debug, Clone)]
 pub(in crate::store) struct PurgedSessionNativeScope {
+    pub agent_no: i32,
     pub machine_id: String,
     pub provider_id: String,
     pub account_id: String,

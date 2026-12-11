@@ -54,7 +54,7 @@ async fn pass(state: &Arc<AppState>, shutdown: &tokio::sync::watch::Receiver<boo
         let replaced = {
             let fences = state.plugin_lifecycle_fences.read();
             (!provider_fenced(state, &meta.id, &fences) && idle_now(state, &meta.id))
-                .then(|| state.supervisor.recover_execution_session(&meta.id, intent))
+                .then(|| state.supervisor.recover_execution_handoff(&meta.id, intent))
         };
         match replaced {
             None => {}

@@ -56,6 +56,7 @@ mod prompt_tracking;
 mod protocol_gate;
 mod reset_admission;
 mod reset_lifecycle;
+pub mod session_agent_advance;
 mod startup_watch;
 pub mod turn_end;
 mod worker_authority;
@@ -158,6 +159,7 @@ pub struct Shared {
     hibernation_epoch_supported: AtomicBool,
     connection: Mutex<Option<crate::machine_control::ConnectionToken>>,
     account_stops: Mutex<HashMap<String, account_stop::Waiter>>,
+    account_stop_keys: Mutex<HashMap<String, crate::session_agent_key::SessionAgentKey>>,
     sent: Mutex<HashSet<String>>,
     /// Commands whose transport handoff has been attempted (`native_admission::send`).
     /// Never cleared on reconnect — only on `CommandAck` or command removal — so
@@ -362,6 +364,7 @@ impl RemoteRuntime {
                 hibernation_epoch_supported: AtomicBool::new(false),
                 connection: Mutex::new(None),
                 account_stops: Mutex::new(HashMap::new()),
+                account_stop_keys: Mutex::new(HashMap::new()),
                 sent: Mutex::new(HashSet::new()),
                 attempted_sends: Mutex::new(HashSet::new()),
                 retransmitted_sends: Mutex::new(HashSet::new()),
@@ -450,6 +453,7 @@ impl RemoteRuntime {
                 hibernation_epoch_supported: AtomicBool::new(false),
                 connection: Mutex::new(None),
                 account_stops: Mutex::new(HashMap::new()),
+                account_stop_keys: Mutex::new(HashMap::new()),
                 sent: Mutex::new(HashSet::new()),
                 attempted_sends: Mutex::new(HashSet::new()),
                 retransmitted_sends: Mutex::new(HashSet::new()),
@@ -2130,7 +2134,9 @@ async fn can_send_pending_command<W: tokio::io::AsyncWrite + Unpin + Send>(
     if shared.sent.lock().contains(key) {
         return Ok(false);
     }
-    if let Some(reason) = command_unsupported_reason(shared, command) {
+    if let Some(reason) = account_stop::pending_scope_error(shared, key, command)
+        .or_else(|| command_unsupported_reason(shared, command))
+    {
         if let Some(sid) = adopt_only_session {
             deferred.insert(sid.to_owned());
         }
@@ -2336,13 +2342,6 @@ async fn apply_command_ack(
                 .unwrap_or_else(|| "the subagent could not be stopped".to_owned()),
         );
     }
-    account_stop::acknowledge(
-        shared,
-        &command_id,
-        command.as_ref(),
-        accepted,
-        reason.as_deref(),
-    );
     if let Some(CoreCommand::Prompt {
         trace: Some(trace), ..
     }) = &command
@@ -2415,6 +2414,7 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
     };
     match frame {
         Frame::WorkerEvent {
+            agent_no,
             session_id,
             worker_epoch,
             runtime_seq,
@@ -2424,6 +2424,7 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
             highwaters::handle_worker_event(
                 shared,
                 session_id,
+                agent_no,
                 worker_epoch,
                 runtime_seq,
                 event,
@@ -2472,6 +2473,15 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
             ) else {
                 return Ok(());
             };
+            if account_stop::acknowledge(
+                shared,
+                &command_id,
+                command.as_ref(),
+                accepted,
+                reason.as_deref(),
+            ) {
+                return Ok(());
+            }
             apply_command_ack(
                 shared,
                 session_id,
@@ -2499,10 +2509,14 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
             inventory::project_standalone_snapshot(shared, &worker).await?;
         }
         Frame::CrashedWorkerDrained {
+            agent_no,
             session_id,
             worker_epoch,
         } => {
-            snapshot::handle_crashed_worker_drained_frame(shared, &session_id, &worker_epoch);
+            let _projection = shared.hub.runtime_projection_guard();
+            if shared.hub.matches_runtime_agent(&session_id, agent_no) {
+                snapshot::handle_crashed_worker_drained_frame(shared, &session_id, &worker_epoch);
+            }
         }
         Frame::Welcome {
             workers, protocol, ..
@@ -2518,6 +2532,20 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
 }
 
 async fn adopt_snapshot(shared: &Arc<Shared>, worker: &WorkerSnapshot) {
+    if !shared
+        .hub
+        .matches_runtime_agent(&worker.session_id, worker.agent_no)
+    {
+        return;
+    }
+    let gate = shared.hub.agent_advance_gate(&worker.session_id);
+    let _agent = gate.lock().await;
+    if !shared
+        .hub
+        .matches_runtime_agent(&worker.session_id, worker.agent_no)
+    {
+        return;
+    }
     if let Err(error) = shared
         .hub
         .ensure_resident(&worker.session_id, "worker_snapshot")
@@ -2897,7 +2925,7 @@ fn handle_rejected_command(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     // T6: the Controller names the worker incarnation of every subagent
@@ -3100,6 +3128,7 @@ mod tests {
         let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
         hub.set_background_tasks("s", 0);
         let mut worker = snapshot("s");
+        worker.launch.as_mut().unwrap().provider = "claude-code".to_owned();
         worker.state = WorkerState::Running;
         worker.current_turn_id = None;
         worker.background_tasks = Some(1);
@@ -4140,11 +4169,13 @@ mod tests {
 
     pub fn snapshot(session_id: &str) -> WorkerSnapshot {
         WorkerSnapshot {
+            agent_no: None,
             session_id: session_id.to_owned(),
             worker_epoch: "epoch-1".to_owned(),
             generation: "gen-1".to_owned(),
             executable: Some("/bin/false".to_owned()),
             launch: Some(StartSession {
+                agent_no: None,
                 session_id: session_id.to_owned(),
                 provider: "codex".to_owned(),
                 provider_version: String::new(),
@@ -5056,7 +5087,11 @@ mod tests {
             },
         );
         let _stop = runtime
-            .quiesce_account_session("revoke", "unlaunched", &account)
+            .quiesce_account_session(
+                "revoke",
+                &crate::session_agent_key::SessionAgentKey::new("unlaunched", 1),
+                &account,
+            )
             .unwrap();
         let commands = pending_wire_commands(&runtime).await;
         assert!(
@@ -5193,6 +5228,7 @@ mod tests {
             .insert("named".into(), session.clone());
         runtime.shared.protocol.store(2, Ordering::Release);
         let quiesce = CoreCommand::QuiesceAccountSession {
+            agent_no: None,
             session_id: "named".into(),
             command_id: "quiesce".into(),
             account_id: session.provider_account_id.clone(),
@@ -5309,8 +5345,163 @@ mod tests {
         runtime
     }
 
+    pub(super) fn active_two_fixture() -> Hub {
+        let hub = Hub::new();
+        hub.create_local_session(
+            "agent-fixture".into(),
+            "codex".into(),
+            "/tmp".into(),
+            "agent fixture".into(),
+            crate::model::SessionOrigin::Web,
+            false,
+        );
+        let mut meta = hub.session_info("agent-fixture").unwrap().meta;
+        meta.active_agent_no = 2;
+        meta.agent_count = 2;
+        meta.status = Status::Busy;
+        hub.restore_reconciling_runtime(vec![crate::core::RestoredSession {
+            meta,
+            log: vec![],
+            event_count: 0,
+            reached_start: true,
+            next_seq: 0,
+            queue: vec![],
+            drafts: vec![],
+            config_options: None,
+            config_preferences: serde_json::json!({}),
+            mobile_review_state: serde_json::Value::Null,
+            folder_id: None,
+            last_event_at_ms: None,
+        }]);
+        hub
+    }
+
+    #[tokio::test]
+    async fn cold_deferred_snapshot_from_retired_agent_does_not_block_successor() {
+        let hub = active_two_fixture();
+        let runtime = RemoteRuntime::for_test(hub.clone(), vec![]);
+        let mut stale = snapshot("agent-fixture");
+        stale.agent_no = None;
+        runtime.shared.pending_inventory.lock().insert(
+            "agent-fixture".into(),
+            (stale.clone(), crate::runtime_wire::PROTOCOL_VERSION, false),
+        );
+        inventory::drain_admitted_inventory(&runtime.shared)
+            .await
+            .unwrap();
+        assert!(
+            !runtime
+                .shared
+                .pending_inventory
+                .lock()
+                .contains_key("agent-fixture")
+        );
+        assert!(inventory::command_admitted(
+            &runtime.shared,
+            "agent-fixture"
+        ));
+    }
+
+    #[tokio::test]
+    async fn frame_and_snapshot_admission_refuse_retiring_agent_before_commit() {
+        let hub = active_two_fixture();
+        let mut current = snapshot("agent-fixture");
+        current.agent_no = Some(2);
+        current.launch.as_mut().unwrap().agent_no = Some(2);
+        let runtime = RemoteRuntime::for_test(hub.clone(), vec![current.clone()]);
+        hub.restore_agent_advance_reservations(vec![("agent-fixture".into(), "op".into())])
+            .unwrap();
+        let mut bytes = Vec::new();
+        handle_frame(
+            &runtime.shared,
+            Frame::WorkerEvent {
+                agent_no: Some(2),
+                session_id: "agent-fixture".into(),
+                worker_epoch: current.worker_epoch.clone(),
+                runtime_seq: 1,
+                event: RuntimeEvent::Status {
+                    state: WorkerState::Exited,
+                    detail: None,
+                },
+                diagnostics: vec![],
+            },
+            &mut bytes,
+        )
+        .await
+        .unwrap();
+        let mut late = current.clone();
+        late.state = WorkerState::Exited;
+        handle_frame(
+            &runtime.shared,
+            Frame::Snapshot {
+                worker: Box::new(late),
+            },
+            &mut bytes,
+        )
+        .await
+        .unwrap();
+        assert!(bytes.is_empty());
+        assert_eq!(runtime.worker_snapshot("agent-fixture"), Some(current));
+        assert_eq!(hub.status("agent-fixture"), Some(Status::Busy));
+    }
+
+    #[tokio::test]
+    async fn frames_from_a_retired_agent_are_rejected() {
+        let hub = active_two_fixture();
+        let mut current = snapshot("agent-fixture");
+        current.agent_no = Some(2);
+        current.launch.as_mut().unwrap().agent_no = Some(2);
+        let runtime = RemoteRuntime::for_test(hub.clone(), vec![current.clone()]);
+        let mut retired = current.clone();
+        retired.agent_no = None;
+        retired.launch.as_mut().unwrap().agent_no = None;
+        retired.worker_epoch = "retired-epoch".into();
+        let mut bytes = Vec::new();
+        handle_frame(
+            &runtime.shared,
+            Frame::Snapshot {
+                worker: Box::new(retired),
+            },
+            &mut bytes,
+        )
+        .await
+        .unwrap();
+        handle_frame(
+            &runtime.shared,
+            Frame::CrashedWorkerDrained {
+                agent_no: None,
+                session_id: "agent-fixture".into(),
+                worker_epoch: current.worker_epoch.clone(),
+            },
+            &mut bytes,
+        )
+        .await
+        .unwrap();
+        handle_frame(
+            &runtime.shared,
+            Frame::WorkerEvent {
+                agent_no: None,
+                session_id: "agent-fixture".into(),
+                worker_epoch: current.worker_epoch.clone(),
+                runtime_seq: 1,
+                event: RuntimeEvent::Status {
+                    state: WorkerState::Exited,
+                    detail: None,
+                },
+                diagnostics: vec![],
+            },
+            &mut bytes,
+        )
+        .await
+        .unwrap();
+        assert!(bytes.is_empty());
+        assert_eq!(runtime.worker_snapshot("agent-fixture"), Some(current));
+        assert_eq!(hub.status("agent-fixture"), Some(Status::Busy));
+    }
+
     fn wakeup_frame(session_id: &str) -> Frame {
         Frame::WorkerEvent {
+            agent_no: None,
             session_id: session_id.to_owned(),
             worker_epoch: "attacker".to_owned(),
             diagnostics: Vec::new(),
@@ -5503,6 +5694,7 @@ mod tests {
             handle_frame(
                 &runtime.shared,
                 Frame::WorkerEvent {
+                    agent_no: None,
                     session_id: "s".into(),
                     worker_epoch: snapshot("s").worker_epoch,
                     runtime_seq: 1,
@@ -5529,6 +5721,7 @@ mod tests {
                     }
                 } else {
                     Frame::WorkerEvent {
+                        agent_no: None,
                         session_id: "s".into(),
                         worker_epoch: snapshot("s").worker_epoch,
                         runtime_seq: 2,
@@ -5948,6 +6141,7 @@ mod tests {
         handle_frame(
             &runtime.shared,
             Frame::WorkerEvent {
+                agent_no: None,
                 session_id: "dormant".into(),
                 worker_epoch: "epoch-1".into(),
                 runtime_seq: 5,
@@ -7440,6 +7634,7 @@ mod tests {
         handle_frame(
             &runtime.shared,
             Frame::WorkerEvent {
+                agent_no: None,
                 session_id: "s".to_owned(),
                 worker_epoch: "old-worker".to_owned(),
                 diagnostics: Vec::new(),
@@ -8076,6 +8271,7 @@ mod tests {
         handle_frame(
             &runtime.shared,
             Frame::WorkerEvent {
+                agent_no: None,
                 session_id: "s".to_owned(),
                 worker_epoch: "epoch-1".to_owned(),
                 diagnostics: Vec::new(),
@@ -8236,6 +8432,7 @@ mod tests {
             handle_frame(
                 &runtime.shared,
                 Frame::WorkerEvent {
+                    agent_no: None,
                     session_id: "s".to_owned(),
                     worker_epoch: epoch.clone(),
                     runtime_seq,
@@ -8278,6 +8475,7 @@ mod tests {
             handle_frame(
                 &runtime.shared,
                 Frame::WorkerEvent {
+                    agent_no: None,
                     session_id: "s".to_owned(),
                     worker_epoch: epoch.clone(),
                     runtime_seq,
@@ -8305,6 +8503,7 @@ mod tests {
         write_frame(
             &mut broker,
             &Frame::WorkerEvent {
+                agent_no: None,
                 session_id: "s".into(),
                 worker_epoch: "epoch-1".into(),
                 runtime_seq: 1,
@@ -8460,11 +8659,13 @@ mod tests {
             serde_json::to_value(&binding_v1).expect("serialize binding"),
         );
         let worker = WorkerSnapshot {
+            agent_no: None,
             session_id: "s".to_owned(),
             worker_epoch: "epoch-exit".to_owned(),
             generation: "gen-1".to_owned(),
             executable: Some("/bin/false".to_owned()),
             launch: Some(StartSession {
+                agent_no: None,
                 session_id: "s".to_owned(),
                 provider: "antigravity".to_owned(),
                 provider_version: "1.0.0".to_owned(),
@@ -8538,6 +8739,7 @@ mod tests {
             handle_frame(
                 &runtime.shared,
                 Frame::WorkerEvent {
+                    agent_no: None,
                     session_id: "s".to_owned(),
                     worker_epoch: "epoch-exit".to_owned(),
                     runtime_seq: 1,
@@ -8685,6 +8887,7 @@ mod tests {
         pending_prompt_count: u64,
     ) -> WorkerSnapshot {
         WorkerSnapshot {
+            agent_no: None,
             session_id: session_id.into(),
             worker_epoch: epoch.into(),
             generation: "gen-1".into(),
@@ -8794,6 +8997,7 @@ mod tests {
             handle_frame(
                 &shared,
                 Frame::WorkerEvent {
+                    agent_no: None,
                     session_id: "s-h1".into(),
                     worker_epoch: "epoch-h1".into(),
                     runtime_seq: 1,
@@ -8993,6 +9197,7 @@ mod tests {
 
         // Reconnect snapshot: Running with pending_prompt_count == 1 (accepted prompt waiting on config fence).
         let mut snap = WorkerSnapshot {
+            agent_no: None,
             session_id: "s-h5".into(),
             worker_epoch: "epoch-h5".into(),
             generation: "gen-1".into(),

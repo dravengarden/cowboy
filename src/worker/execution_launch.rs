@@ -57,6 +57,7 @@ pub(super) fn worker_launch_declaration(
     cache_protection: Option<bool>,
 ) -> crate::runtime_wire::StartSession {
     crate::runtime_wire::StartSession {
+        agent_no: None,
         session_id: args.session_id.clone(),
         provider: args.provider.clone(),
         provider_version: args.provider_version.clone(),

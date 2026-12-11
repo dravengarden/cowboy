@@ -584,7 +584,7 @@ mod tests {
             "unexpected error: {stale_err:#}"
         );
         store
-            .record_account_worker_exit("sess-donor-1", account, launch_id)
+            .record_account_worker_exit_current("sess-donor-1", account, launch_id)
             .unwrap();
     }
 

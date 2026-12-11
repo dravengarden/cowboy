@@ -1400,6 +1400,11 @@ impl ExposureState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionExperimentAssignmentRecord {
+    #[serde(
+        default = "legacy_assignment_agent",
+        skip_serializing_if = "is_legacy_assignment_agent"
+    )]
+    pub agent_no: i32,
     pub session_id: String,
     pub session_created_at_ms: i64,
     pub experiment_id: String,
@@ -1452,4 +1457,12 @@ pub struct ExperimentAuditRecord {
 pub struct FactBatchIngestResult {
     pub inserted: u64,
     pub duplicates_ignored: u64,
+}
+
+fn legacy_assignment_agent() -> i32 {
+    1
+}
+#[allow(clippy::trivially_copy_pass_by_ref)] // Serde skip_serializing_if passes a reference.
+fn is_legacy_assignment_agent(agent: &i32) -> bool {
+    *agent == 1
 }

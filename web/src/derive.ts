@@ -10,7 +10,7 @@ import { isRecoverableLiveTurnFailure } from "./turnRecovery";
 import type { Envelope } from "./protocol";
 import { shouldPaintTranscriptLifecycle } from "./transcriptLoadingPresentation";
 import { isTurnActivityUpdate } from "./turnWaiting";
-import { contextBoundaryItem } from "./contextBoundaries";
+import { contextBoundaryItem, isContextBoundary } from "./contextBoundaries";
 import { resultStatus } from "./tools/result";
 import {
   mergeSubagent,
@@ -81,11 +81,8 @@ export function derive(timeline: Envelope[]): RenderItem[] {
   const cached = DERIVE_CACHE.get(timeline);
   if (cached) return cached;
   const items: RenderItem[] = [];
-  const toolIndex = new Map<string, number>();
-  const terminalAliases = new Map<string, string>();
+  const nativeTools = new ContextTools(items);
   const permIndex = new Map<string, number>();
-  // toolCallId -> index of the permission marker that asked for it.
-  const permByTool = new Map<string, number[]>();
   const compactionIndex = new Map<string, number>();
   const subagentIndex = new Map<string, number>();
   // The seq that last informed each subagent row: the Controller's receipt seq
@@ -122,6 +119,14 @@ export function derive(timeline: Envelope[]): RenderItem[] {
     switch (env.kind) {
       case "update": {
         const u = env.update;
+        if (isContextBoundary(u.sessionUpdate) || u.sessionUpdate === "cowboy_fork_origin") {
+          if (isContextBoundary(u.sessionUpdate)) nativeTools.nextContext();
+          const item = contextBoundaryItem(u, String(env.seq));
+          if (item) items.push(item);
+          if (item && item.kind !== "cleared") cursor = null;
+          userCmid = undefined;
+          break;
+        }
         switch (u.sessionUpdate) {
           case "agent_message_chunk":
           case "user_message_chunk": {
@@ -207,20 +212,20 @@ export function derive(timeline: Envelope[]): RenderItem[] {
               rawInput: toolInputOf(u),
               content: toolContentOf(u),
             });
-            toolIndex.set(id, items.length - 1);
-            rememberTerminalAliases(u, id, terminalAliases);
+            nativeTools.index.set(id, items.length - 1);
+            rememberTerminalAliases(u, id, nativeTools.aliases);
             break;
           }
           case "tool_call_update": {
             const id = u.toolCallId ?? "";
-            rememberTerminalAliases(u, id, terminalAliases);
-            const idx = toolIndex.get(id);
+            rememberTerminalAliases(u, id, nativeTools.aliases);
+            const idx = nativeTools.index.get(id);
             const existing = idx === undefined ? undefined : items[idx];
             if (u.status === "completed" || u.status === "failed") {
               // The request's own resolution row can be missing; a tool that
               // reached a terminal status is no longer asking.
               const tKey = scopedToolKey(u, id);
-              for (const asked of (tKey !== null ? permByTool.get(tKey) : undefined) ?? []) {
+              for (const asked of (tKey !== null ? nativeTools.permissions.get(tKey) : undefined) ?? []) {
                 const marker = items[asked];
                 if (marker?.kind === "permission" && !marker.resolved) marker.resolved = true;
               }
@@ -324,15 +329,6 @@ export function derive(timeline: Envelope[]): RenderItem[] {
             callIndex.set(callId, items.length - 1);
             break;
           }
-          case "cowboy_fork_origin":
-          case "context_cleared":
-          case "context_rolled_over": {
-            // Where the agent's native context starts over (fork, Clear, renewal).
-            const item = contextBoundaryItem(u, String(env.seq));
-            if (item) items.push(item);
-            if (item && item.kind !== "cleared") cursor = null;
-            break;
-          }
           // `plan` is NOT rendered inline — it's surfaced by the pinned PlanDock
           // above the composer (see latestPlan). It updates latest-wins anyway,
           // so an inline card would just be a duplicate that scrolls away.
@@ -359,7 +355,7 @@ export function derive(timeline: Envelope[]): RenderItem[] {
         permIndex.set(env.request_id, items.length - 1);
         const asking = scopedToolKey(env.tool_call, toolCallIdOf(env.tool_call));
         if (asking !== null) {
-          (permByTool.get(asking) ?? permByTool.set(asking, []).get(asking)!).push(
+          (nativeTools.permissions.get(asking) ?? nativeTools.permissions.set(asking, []).get(asking)!).push(
             items.length - 1,
           );
         }
@@ -391,7 +387,7 @@ export function derive(timeline: Envelope[]): RenderItem[] {
   // forever, even after the turn ended, because that render path isn't gated on
   // session status. The transient "thinking, no text yet" state is covered by
   // the trailing indicator instead, so an empty thought carries nothing.
-  const filtered = collapseTerminalRows(items, toolIndex, terminalAliases).filter(
+  const filtered = nativeTools.finish().filter(
     (it) => it.kind !== "thought" || it.sections.some((section) => section.trim() !== ""),
   );
   finalizeRows(filtered, subagentSeen, workerBoundarySeq);
@@ -439,20 +435,43 @@ function rememberTerminalAliases(
   }
 }
 
-function collapseTerminalRows(
-  items: RenderItem[],
-  tools: Map<string, number>,
-  aliases: Map<string, string>,
-): RenderItem[] {
-  return items.filter((item) => {
-    if (item.kind !== "tool") return true;
-    const target = aliases.get(item.id);
-    const index = target === undefined ? undefined : tools.get(target);
-    const real = index === undefined ? undefined : items[index];
-    if (real?.kind !== "tool") return true;
-    if (real.content === undefined) real.content = item.content;
-    return false;
-  });
+/** Native tool identities and terminal aliases are local to a context.
+ * Resolve terminal associations before retiring each scope without shifting
+ * row indices used by the rest of the fold. */
+class ContextTools {
+  readonly index = new Map<string, number>();
+  readonly aliases = new Map<string, string>();
+  readonly permissions = new Map<string, number[]>();
+  private readonly hidden = new Set<RenderItem>();
+  private start = 0;
+
+  constructor(private readonly items: RenderItem[]) {}
+
+  nextContext(): void {
+    this.collapse();
+    this.index.clear();
+    this.aliases.clear();
+    this.permissions.clear();
+    this.start = this.items.length;
+  }
+
+  finish(): RenderItem[] {
+    this.collapse();
+    return this.items.filter((item) => !this.hidden.has(item));
+  }
+
+  private collapse(): void {
+    for (let i = this.start; i < this.items.length; i++) {
+      const item = this.items[i];
+      if (item?.kind !== "tool") continue;
+      const target = this.aliases.get(item.id);
+      const index = target === undefined ? undefined : this.index.get(target);
+      const real = index === undefined ? undefined : this.items[index];
+      if (real?.kind !== "tool") continue;
+      if (real.content === undefined) real.content = item.content;
+      this.hidden.add(item);
+    }
+  }
 }
 
 function foldLifecycleEnvelope(

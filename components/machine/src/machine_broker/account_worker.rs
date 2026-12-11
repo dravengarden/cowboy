@@ -14,8 +14,13 @@ impl super::Broker {
     /// wait for or stop a worker that might still be serving the old release.
     pub(super) async fn reconcile_dormant_account_worker_exit(
         &self,
+        key: &crate::provider_account::SessionAgentKey,
         session: &StartSession,
     ) -> Result<bool> {
+        anyhow::ensure!(
+            *key == session.agent_key(),
+            "worker exit agent scope mismatch"
+        );
         if session.adopt_only || session.provider_account_id.is_default() {
             return Ok(false);
         }
@@ -33,7 +38,7 @@ impl super::Broker {
             return Ok(false);
         }
         let store = &self.args.provider_store;
-        let Some(previous) = store.account_worker_exit(id)? else {
+        let Some(previous) = store.account_worker_exit(key)? else {
             return Ok(false);
         };
         if previous.tree_exited || previous.account != session.provider_account_id {
@@ -41,7 +46,7 @@ impl super::Broker {
         }
         store.reconcile_account_worker_boot(id)?;
         let receipt = store
-            .account_worker_exit(id)?
+            .account_worker_exit(key)?
             .context("worker launch missing")?;
         if receipt.launch != previous.launch || receipt.account != previous.account {
             return Ok(false);
@@ -77,7 +82,7 @@ impl super::Broker {
             .account_stop_matches(session, account)
             .unwrap_or(false)
             || store
-                .account_worker_exit(session)
+                .account_worker_exit_current(session)
                 .ok()
                 .flatten()
                 .is_some_and(|receipt| receipt.account == *account)
@@ -301,7 +306,7 @@ fn spawn_reserved(
             // recording this fact fails; never remove the reservation first.
             if let Some(launch) = launch {
                 store
-                    .record_account_worker_exit(session, account, launch)
+                    .record_account_worker_exit_current(session, account, launch)
                     .with_context(|| {
                         format!("spawn failed ({error}); recording non-start failed")
                     })?;
@@ -372,20 +377,32 @@ mod tests {
         let account = uuid::Uuid::new_v4().to_string().try_into().unwrap();
         let mut missing = Command::new(temp.path().join("missing-worker"));
         assert!(spawn(&mut missing, &store, "s", &account).is_err());
-        let failed = store.account_worker_exit("s").unwrap().unwrap();
+        let failed = store.account_worker_exit_current("s").unwrap().unwrap();
         assert!(failed.tree_exited);
         drop(store);
         let store = MachinePluginStore::new(temp.path(), Platform::Linux, "x86_64".into()).unwrap();
         let (mut child, launch) = spawn(&mut Command::new("true"), &store, "s", &account).unwrap();
         assert!(child.wait().await.unwrap().success());
         assert_ne!(launch.unwrap(), failed.launch);
-        assert!(!store.account_worker_exit("s").unwrap().unwrap().tree_exited);
+        assert!(
+            !store
+                .account_worker_exit_current("s")
+                .unwrap()
+                .unwrap()
+                .tree_exited
+        );
         // Even a successful child exit is not a tree observation.
         assert!(spawn(&mut missing, &store, "s", &account).is_err());
-        assert!(!store.account_worker_exit("s").unwrap().unwrap().tree_exited);
+        assert!(
+            !store
+                .account_worker_exit_current("s")
+                .unwrap()
+                .unwrap()
+                .tree_exited
+        );
         assert!(
             store
-                .record_account_worker_exit("s", &account, failed.launch)
+                .record_account_worker_exit_current("s", &account, failed.launch)
                 .is_err()
         );
     }

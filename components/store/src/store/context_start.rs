@@ -70,12 +70,15 @@ macro_rules! implementation {
                 &self,
                 session_id: &str,
             ) -> Result<Option<serde_json::Value>> {
-                sql::query_scalar(concat!(
-                    "SELECT payload FROM events ",
-                    $index,
-                    " WHERE session_id = $1 AND ",
-                    $update_kind,
-                    " IN ('context_cleared', 'context_rolled_over') ORDER BY seq DESC LIMIT 1"
+                sql::query_scalar(&format!(
+                    concat!(
+                        "SELECT payload FROM events ",
+                        $index,
+                        " WHERE session_id = $1 AND ",
+                        $update_kind,
+                        " IN ({}) ORDER BY seq DESC LIMIT 1"
+                    ),
+                    crate::context_rollover::boundary_updates_sql()
                 ))
                 .bind(session_id)
                 .fetch_optional(&self.pool)
@@ -88,10 +91,13 @@ macro_rules! implementation {
                 session_id: &str,
                 before: i64,
             ) -> Result<Vec<(i64, serde_json::Value)>> {
-                let boundary: Option<i64> = sql::query_scalar(concat!(
-                    "SELECT MAX(seq) FROM events WHERE session_id = $1 AND seq < $2 AND ",
-                    $update_kind,
-                    " IN ('context_cleared', 'context_rolled_over')"
+                let boundary: Option<i64> = sql::query_scalar(&format!(
+                    concat!(
+                        "SELECT MAX(seq) FROM events WHERE session_id = $1 AND seq < $2 AND ",
+                        $update_kind,
+                        " IN ({})"
+                    ),
+                    crate::context_rollover::boundary_updates_sql()
                 ))
                 .bind(session_id)
                 .bind(before)
@@ -120,5 +126,5 @@ implementation!(PostgresStorage, "payload->'update'->>'sessionUpdate'", "");
 implementation!(
     SqliteStorage,
     "json_extract(payload, '$.update.sessionUpdate')",
-    "INDEXED BY events_context_boundary_idx"
+    "INDEXED BY events_context_boundary_v2_idx"
 );

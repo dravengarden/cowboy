@@ -143,6 +143,8 @@ mod metrics_egress;
 #[cfg(feature = "full")]
 pub use cowboy_store::model;
 #[cfg(feature = "full")]
+pub use cowboy_store::session_agent_key;
+#[cfg(feature = "full")]
 pub mod native_configuration;
 #[cfg(feature = "full")]
 pub mod observability;

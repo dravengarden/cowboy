@@ -49,6 +49,7 @@ const MAX_RECENT_TURNS: usize = 100;
 pub enum ResumeCause {
     /// Cowboy explicitly rolled over context (`context_rolled_over`).
     ContextRenewal,
+    AgentSwitch,
     /// Durable `Lifecycle { Exited, detail: "hibernated" }` receipt between turns.
     HibernationResume,
     /// Non-hibernation native thread resume/switch correlated via `agent_session_id`.
@@ -65,6 +66,7 @@ impl ResumeCause {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ContextRenewal => "context_renewal",
+            Self::AgentSwitch => "agent_switch",
             Self::HibernationResume => "hibernation_resume",
             Self::NativeResume => "native_resume",
             Self::WorkerEpochChange => "worker_epoch_change",
@@ -80,6 +82,7 @@ impl ResumeCause {
 pub struct ResumeCauseInput<'a> {
     pub has_prior_turn: bool,
     pub renewed: bool,
+    pub agent_switched: bool,
     pub compacted: bool,
     pub prev_compacted: bool,
     pub hibernated_between: bool,
@@ -108,6 +111,9 @@ pub fn classify_resume_cause(input: &ResumeCauseInput<'_>) -> Option<ResumeCause
     }
     if input.renewed {
         return Some(ResumeCause::ContextRenewal);
+    }
+    if input.agent_switched {
+        return Some(ResumeCause::AgentSwitch);
     }
     if input.hibernated_between {
         return Some(ResumeCause::HibernationResume);

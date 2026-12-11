@@ -183,7 +183,7 @@ async fn crashed_owner_recovers_only_its_journaled_worker() {
     .unwrap();
     assert!(
         !store
-            .account_worker_exit("crash")
+            .account_worker_exit_current("crash")
             .unwrap()
             .unwrap()
             .tree_exited
@@ -192,7 +192,7 @@ async fn crashed_owner_recovers_only_its_journaled_worker() {
     store.terminate_account_worker_tree("crash").await.unwrap();
     assert!(
         store
-            .account_worker_exit("crash")
+            .account_worker_exit_current("crash")
             .unwrap()
             .unwrap()
             .tree_exited

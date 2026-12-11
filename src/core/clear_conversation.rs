@@ -45,7 +45,8 @@ impl Hub {
             let session = sessions
                 .get_mut(session_id)
                 .ok_or("session no longer exists")?;
-            if session.trash_pending
+            if self.agent_advance_reserved(session_id)
+                || session.trash_pending
                 || session.meta.trashed_at_ms.is_some()
                 || session.clear_pending
                 || session.cold_tail.is_some()
@@ -78,6 +79,10 @@ impl Hub {
         let cleared_worker =
             discarded_worker.map(|epoch| self.worker_fence_discarding(session_id, epoch));
         let (ack_id, rx) = self.inner.store_acks.allocate();
+        let merged_fence = std::sync::Arc::new(parking_lot::Mutex::new(None));
+        self.inner
+            .store_acks
+            .register_clear_fence(ack_id, &merged_fence);
         let sent = tx.send(StoreWrite::ClearEvents {
             session_id: session_id.to_owned(),
             calls_before_ms: chrono::Utc::now().timestamp_millis(),
@@ -95,6 +100,7 @@ impl Hub {
             rx,
             ClearCommit {
                 fence,
+                merged_fence,
                 turn_lost,
                 cleared_worker,
             },
@@ -119,9 +125,21 @@ impl Hub {
         {
             self.with_settings_mut(|settings| Self::commit_setting_locked(settings, key, workers));
         }
+        if let Some(commit) = &commit
+            && let Some(merged) = commit.merged_fence.lock().clone()
+        {
+            self.with_settings_mut(|settings| {
+                Self::commit_setting_locked(settings, commit.fence.0.clone(), merged)
+            });
+        }
         let (fence_key, fence) = self.reset_context(session_id, commit.is_none());
         if let Some(commit) = commit
-            && commit.fence != (fence_key.clone(), fence.clone())
+            && commit
+                .merged_fence
+                .lock()
+                .as_ref()
+                .unwrap_or(&commit.fence.1)
+                != &fence
             && let Some(tx) = self.inner.store_tx.as_ref()
         {
             let _ = tx.send(StoreWrite::ClearAgentSession {
@@ -279,6 +297,7 @@ pub struct ClearEpoch(u64);
 
 /// The fence a durable Clear committed.
 pub struct ClearCommit {
+    merged_fence: std::sync::Arc<parking_lot::Mutex<Option<serde_json::Value>>>,
     fence: (String, serde_json::Value),
     turn_lost: super::owner_turn_loss::TurnLost,
     cleared_worker: Option<(String, serde_json::Value)>,
@@ -349,6 +368,27 @@ mod tests {
         assert!(hub.admit_runtime_epoch("s", "old", Some("native-1")));
         while rx.try_recv().is_ok() {}
         (hub, rx)
+    }
+
+    #[tokio::test]
+    async fn hub_installs_the_merged_fence_returned_by_clear() {
+        let (hub, mut writes) = hub_with_writes();
+        let (ack, commit) = hub.begin_clear_conversation("s").unwrap().unwrap();
+        let StoreWrite::ClearEvents {
+            ack_id: Some(id), ..
+        } = writes.try_recv().unwrap()
+        else {
+            panic!("Clear write")
+        };
+        hub.store_ack_sink()
+            .complete_clear_fence(id, serde_json::json!(["native-1", "retired-native"]));
+        hub.store_ack_sink().complete(id, Ok(true));
+        assert!(ack.await.unwrap().unwrap());
+        hub.finish_clear_conversation("s", Some(commit));
+        assert_eq!(
+            hub.setting("session_cleared_native:s"),
+            Some(serde_json::json!(["native-1", "retired-native"]))
+        );
     }
 
     #[tokio::test]

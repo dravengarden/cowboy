@@ -38,14 +38,25 @@ pub(super) async fn resolve_fork_scopes_pg(
     value: &serde_json::Value,
 ) -> Result<std::collections::BTreeSet<(String, String, String)>> {
     let mut scopes = std::collections::BTreeSet::new();
-    for candidate in [fork_destination_id(key), fork_source_session_id(value)]
-        .into_iter()
-        .flatten()
-    {
+    for (candidate, number) in [
+        (fork_destination_id(key), 1i32),
+        (
+            fork_source_session_id(value),
+            value
+                .get("source_agent_no")
+                .and_then(serde_json::Value::as_i64)
+                .and_then(|n| i32::try_from(n).ok())
+                .unwrap_or(1),
+        ),
+    ] {
+        let Some(candidate) = candidate else {
+            continue;
+        };
         if let Some(scope) = sql::query_as::<_, (String, String, String)>(
-            "SELECT machine_id, provider, provider_account_id FROM sessions WHERE id = $1",
+            "SELECT s.machine_id, a.provider, a.provider_account_id FROM sessions s JOIN session_agents a ON a.session_id=s.id WHERE s.id = $1 AND a.agent_no=$2",
         )
         .bind(candidate)
+        .bind(number)
         .fetch_optional(&mut **tx)
         .await
         .context("resolve PG fork setting scope")?
@@ -62,14 +73,25 @@ pub(super) async fn resolve_fork_scopes_sqlite(
     value: &serde_json::Value,
 ) -> Result<std::collections::BTreeSet<(String, String, String)>> {
     let mut scopes = std::collections::BTreeSet::new();
-    for candidate in [fork_destination_id(key), fork_source_session_id(value)]
-        .into_iter()
-        .flatten()
-    {
+    for (candidate, number) in [
+        (fork_destination_id(key), 1i32),
+        (
+            fork_source_session_id(value),
+            value
+                .get("source_agent_no")
+                .and_then(serde_json::Value::as_i64)
+                .and_then(|n| i32::try_from(n).ok())
+                .unwrap_or(1),
+        ),
+    ] {
+        let Some(candidate) = candidate else {
+            continue;
+        };
         if let Some(scope) = sql::query_as::<_, (String, String, String)>(
-            "SELECT machine_id, provider, provider_account_id FROM sessions WHERE id = ?1",
+            "SELECT s.machine_id, a.provider, a.provider_account_id FROM sessions s JOIN session_agents a ON a.session_id=s.id WHERE s.id = ?1 AND a.agent_no=?2",
         )
         .bind(candidate)
+        .bind(number)
         .fetch_optional(&mut **tx)
         .await
         .context("resolve SQLite fork setting scope")?
@@ -121,12 +143,12 @@ pub(in crate::store) async fn check_references_pg_tx(
     let anchor_key = format!("{SUBAGENT_PREFIX}{native_conversation_id}");
     let session_ref: bool = sql::query_scalar(
         "SELECT EXISTS ( \
-           SELECT 1 FROM sessions s \
+           SELECT 1 FROM sessions s JOIN session_agents a ON a.session_id=s.id \
            WHERE s.machine_id = $1 \
-             AND s.provider = $2 \
-             AND s.provider_account_id = $3 \
+             AND a.provider = $2 \
+             AND a.provider_account_id = $3 \
              AND ( \
-               s.agent_session_id = $4 \
+               a.agent_session_id = $4 \
                OR EXISTS (SELECT 1 FROM subagent_events se WHERE se.session_id = s.id AND se.child_id = $4) \
                OR EXISTS (SELECT 1 FROM transcript_anchors ta WHERE ta.session_id = s.id AND ta.anchor_key = $5) \
                OR ( \
@@ -212,12 +234,12 @@ pub(in crate::store) async fn check_references_sqlite_tx(
     let anchor_key = format!("{SUBAGENT_PREFIX}{native_conversation_id}");
     let session_ref: i64 = sql::query_scalar(
         "SELECT EXISTS ( \
-           SELECT 1 FROM sessions s \
+           SELECT 1 FROM sessions s JOIN session_agents a ON a.session_id=s.id \
            WHERE s.machine_id = ?1 \
-             AND s.provider = ?2 \
-             AND s.provider_account_id = ?3 \
+             AND a.provider = ?2 \
+             AND a.provider_account_id = ?3 \
              AND ( \
-               s.agent_session_id = ?4 \
+               a.agent_session_id = ?4 \
                OR EXISTS (SELECT 1 FROM subagent_events se WHERE se.session_id = s.id AND se.child_id = ?4) \
                OR EXISTS (SELECT 1 FROM transcript_anchors ta WHERE ta.session_id = s.id AND ta.anchor_key = ?5) \
                OR ( \

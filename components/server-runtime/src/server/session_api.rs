@@ -243,7 +243,7 @@ pub async fn api_session_reload(
             drop(maintenance);
             state
                 .supervisor
-                .recover_execution_session(&session_id, intent)
+                .recover_execution_handoff(&session_id, intent)
         }
         None => state
             .supervisor
