@@ -149,6 +149,11 @@ async fn record_at(
         return Ok(None);
     }
     if added {
+        if capture::enabled()
+            && let Some(info) = state.hub.session_info(sender)
+        {
+            capture_refusal(&info.meta, None, "refusal", Some((target, prompt)), now);
+        }
         tracing::info!(
             event_name = signal_codes::SignalCode::CowboyDelegationRefused.as_str(),
             code = "cyber_flag",

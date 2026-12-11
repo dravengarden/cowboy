@@ -85,13 +85,24 @@ fn catalog(actions: bool) -> &'static ToolCatalog {
     if actions { &ALL } else { &READ_ONLY }
 }
 
+/// Bytes of the resident tool definitions and initialization instructions
+/// advertised by the Matrix MCP shim.
+pub fn resident_footprint() -> (usize, usize) {
+    static FOOTPRINT: LazyLock<(usize, usize)> =
+        LazyLock::new(|| (catalog_bytes(catalog(true)), INSTRUCTIONS.len()));
+    *FOOTPRINT
+}
+
+fn catalog_bytes(catalog: &ToolCatalog) -> usize {
+    serde_json::to_vec(catalog.tools())
+        .expect("tool JSON")
+        .len()
+}
+
 fn validated_catalog(actions: bool) -> ToolCatalog {
     let catalog = ToolCatalog::from_wire(&tool_definitions(actions), RESIDENT_BUDGET)
         .expect("Cowboy resident tool definitions must be valid MCP");
-    let size = serde_json::to_vec(catalog.tools())
-        .expect("tool JSON")
-        .len()
-        + INSTRUCTIONS.len();
+    let size = catalog_bytes(&catalog) + INSTRUCTIONS.len();
     assert!(
         size < RESIDENT_BUDGET,
         "resident tool definitions exceed budget"

@@ -1,6 +1,10 @@
 //! Bounded, non-blocking Controller capture. Experiment MCP facts use the
 //! operational store in every mode. Evals facts use the separate ledger.
 
+mod enrichment;
+pub mod observations;
+
+use observations::Observation;
 use std::collections::HashSet;
 use std::sync::{
     Arc, OnceLock,
@@ -44,6 +48,7 @@ impl From<&SessionExperimentAssignmentRecord> for ExperimentExposure {
 
 enum Item {
     Fact(Box<EvalFact>),
+    Observation(Box<Observation>),
     Experiment(Box<(ExperimentMcpCallFact, Option<ExperimentExposure>)>),
     Flush(oneshot::Sender<()>),
 }
@@ -63,6 +68,8 @@ pub struct EvalCapture {
     rx: Mutex<Option<mpsc::Receiver<Item>>>,
     dirty_tx: mpsc::Sender<EvalSessionKey>,
     dirty_rx: parking_lot::Mutex<Option<mpsc::Receiver<EvalSessionKey>>>,
+    hmac_key: tokio::sync::OnceCell<[u8; 32]>,
+    inventory: Mutex<enrichment::Inventory>,
     emitted: AtomicU64,
     dropped: AtomicU64,
 }
@@ -79,6 +86,8 @@ impl EvalCapture {
             rx: Mutex::new(Some(rx)),
             dirty_tx,
             dirty_rx: parking_lot::Mutex::new(Some(dirty_rx)),
+            hmac_key: tokio::sync::OnceCell::new(),
+            inventory: Mutex::default(),
             emitted: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
         }
@@ -104,6 +113,12 @@ impl EvalCapture {
     pub fn emit(&self, fact: EvalFact) {
         if self.mode.enabled() {
             self.enqueue(|| Item::Fact(Box::new(fact)));
+        }
+    }
+
+    pub fn emit_observation(&self, observation: Observation) {
+        if self.mode.enabled() {
+            self.enqueue(|| Item::Observation(Box::new(observation)));
         }
     }
 
@@ -170,7 +185,7 @@ impl EvalCapture {
             tokio::select! {
                 biased;
                 () = async { let _ = shutdown.wait_for(|stopping| *stopping).await; } => break,
-                _ = tick.tick(), if self.mode.enabled() => {
+                _ = tick.tick() => {
                     interval = self.write_health(interval).await;
                 }
                 () = sleep_until(deadline), if !batch.is_empty() => self.write_batch(&mut batch).await,
@@ -194,7 +209,10 @@ impl EvalCapture {
     async fn receive(&self, batch: &mut Batch, item: Item) {
         match item {
             Item::Fact(fact) if fact.validate().is_ok() => batch.facts.push(*fact),
-            Item::Fact(_) => self.count_drops(1),
+            Item::Observation(item) if item.fact.validate().is_ok() => {
+                batch.observations.push(*item);
+            }
+            Item::Fact(_) | Item::Observation(_) => self.count_drops(1),
             Item::Experiment(item) => {
                 let (fact, exposure) = *item;
                 batch.experiments.push(fact);
@@ -205,12 +223,17 @@ impl EvalCapture {
                 let _ = done.send(());
             }
         }
-        if batch.facts.len() + batch.experiments.len() >= BATCH_SIZE {
+        if batch.facts.len() + batch.observations.len() + batch.experiments.len() >= BATCH_SIZE {
             self.write_batch(batch).await;
         }
     }
 
     async fn write_batch(&self, batch: &mut Batch) {
+        if !batch.observations.is_empty() {
+            batch
+                .facts
+                .extend(self.enrich_observations(&mut batch.observations).await);
+        }
         if !batch.facts.is_empty() && !retry(|| self.store.insert_eval_facts(&batch.facts)).await {
             self.count_drops(batch.facts.len());
         }
@@ -238,15 +261,15 @@ impl EvalCapture {
         let emitted = current.emitted.saturating_sub(previous.emitted);
         let dropped = current.dropped.saturating_sub(previous.dropped);
         if dropped > 0 {
-            // The capture emitters add the registry entry. Keep the warning
-            // visible while the collector runs with an earlier registry.
-            let code = signal_codes::SignalCode::parse("cowboy.evals.capture_loss");
             tracing::warn!(
                 target: "cowboy::evidence",
-                event_name = code.map(signal_codes::SignalCode::as_str),
-                emitted, dropped,
+                event_name = signal_codes::SignalCode::CowboyEvalsCaptureLoss.as_str(),
+                count = dropped,
                 "eval capture lost facts or projection notifications"
             );
+        }
+        if !self.mode.enabled() {
+            return (end, current);
         }
         let fact = EvalFact::new(
             Family::LaneHealth,
@@ -271,13 +294,14 @@ impl EvalCapture {
 #[derive(Default)]
 struct Batch {
     facts: Vec<EvalFact>,
+    observations: Vec<Observation>,
     experiments: Vec<ExperimentMcpCallFact>,
     exposures: HashSet<ExperimentExposure>,
 }
 
 impl Batch {
     fn is_empty(&self) -> bool {
-        self.facts.is_empty() && self.experiments.is_empty()
+        self.facts.is_empty() && self.observations.is_empty() && self.experiments.is_empty()
     }
 }
 
@@ -301,6 +325,11 @@ async fn expose(store: &Store, exposure: &ExperimentExposure) -> Result<bool> {
             &exposure.experiment_id,
         )
         .await
+}
+
+#[must_use]
+pub fn enabled() -> bool {
+    CAPTURE.get().is_some_and(|capture| capture.mode.enabled())
 }
 
 pub fn emit(fact: EvalFact) {

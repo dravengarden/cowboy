@@ -1008,11 +1008,7 @@ async fn start(
             Ok(turn) => turn,
             Err(refusal) => return replay::or_refuse(state, ledger, retry, refusal).await,
         };
-    let admission_ctx = review_routing::CallAdmissionCtx {
-        origin,
-        requested: submitted,
-        ask,
-    };
+    let admission_ctx = review_routing::CallAdmissionCtx::new(origin, submitted, ask);
     let (target, generation) = match review_routing::prepare_target(
         state,
         meta,
@@ -1031,7 +1027,7 @@ async fn start(
         Ok(ready) => ready,
         Err(refused) => return replay::or_refuse(state, ledger, retry, refused).await,
     };
-    let call_id = cowboy::model::short_id::mint_m("call");
+    let call_id = &admission_ctx.call_id;
     let child_id = state.supervisor.reserve_session_id();
     let choice = crate::managed_calls::service::Choice {
         preset: target.recorded_preset(),
@@ -1045,10 +1041,11 @@ async fn start(
     };
     let admission = preflight::admit(
         &state.machine_control,
+        meta,
         ledger,
         &target.agent,
         &request,
-        (&call_id, &child_id),
+        (call_id, &child_id),
         &choice,
     )
     .await;
@@ -1076,7 +1073,7 @@ async fn start(
     // crash before this push is repaired at the next start. Only the admission
     // that inserted the record writes it: an identical concurrent admission
     // observes the same record and must not replace its provenance.
-    if record.call_id == call_id {
+    if record.call_id == *call_id {
         review_routing::note_admitted_route(
             state, meta, &record, &request, submitted, preset, origin,
         )
@@ -1186,7 +1183,7 @@ pub async fn cancel_call(state: &Arc<AppState>, parent: &str, call: &str) -> Opt
             next.finished_at_ms = Some(next.updated_at_ms);
         }
         if store.advance_managed_call(&record, &next).await.ok()? {
-            super::runner::outcome::record(&next);
+            super::runner::outcome::record(&next, &state.hub);
             if next.state.terminal() {
                 super::wait_observation::settled(state, &next);
                 super::runner::outcome::notify_parent(state, &next).await;

@@ -1185,7 +1185,7 @@ fields = { "boundary" = "scalar", "bytes" = "scalar", "count" = "scalar", "durat
 [codes."cowboy.delegation.finished"]
 level = "info"
 channel = "tracing"
-owner = "components/server-runtime/src/server/peer_notices.rs"
+owner = "components/server-runtime/src/server/managed_calls/runner/outcome.rs"
 disposition = "info"
 description = "cowboy delegation finished"
 fingerprint = []
@@ -1208,6 +1208,15 @@ disposition = "info"
 description = "cowboy delegation started"
 fingerprint = []
 fields = {  }
+
+[codes."cowboy.evals.capture_loss"]
+level = "warning"
+channel = "tracing"
+owner = "components/store/src/store/eval_facts/capture.rs"
+disposition = "fix"
+description = "Controller eval capture lost facts or projection notifications"
+fingerprint = []
+fields = { "count" = "scalar" }
 
 [codes."cowboy.execution.backend_stopped"]
 level = "warning"
