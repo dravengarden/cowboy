@@ -132,6 +132,10 @@ fn next_day(ledger: &Ledger, today: i64) -> Option<i64> {
     (next < today).then_some(next)
 }
 
+fn settled_today(now: i64) -> i64 {
+    now.saturating_sub(SETTLE_MS).div_euclid(DAY_MS)
+}
+
 async fn tick(state: &Arc<AppState>) -> Result<bool> {
     if !state
         .service_config
@@ -141,7 +145,7 @@ async fn tick(state: &Arc<AppState>) -> Result<bool> {
     }
     let path = ledger_path(state)?;
     let now = chrono::Utc::now().timestamp_millis();
-    let today = now.div_euclid(DAY_MS);
+    let today = settled_today(now);
     let witness = Arc::clone(state);
     let next = checkpoint(path.clone(), move |ledger| {
         let before = (
@@ -160,7 +164,7 @@ async fn tick(state: &Arc<AppState>) -> Result<bool> {
     })
     .await?;
     if let Some(day) = next {
-        let collected = collect::collect(state, day).await;
+        let collected = collect::collect(state, day, now).await;
         checkpoint(path.clone(), move |ledger| {
             triage::apply_day(ledger, collected);
             Ok(((), true))
@@ -354,6 +358,12 @@ fn digest(ledger: &Ledger, query: DigestQuery, owner: Option<&str>) -> Value {
     let limit = query.limit.unwrap_or(40).clamp(1, 50);
     let findings = triage::findings(ledger, day, owner, triage::policy);
     let mut coverage = day.coverage.clone();
+    if !day.settled() || day.expected_sources.is_empty() {
+        coverage.push(Coverage::unavailable(
+            "settlement",
+            "settled_inventory_unproven",
+        ));
+    }
     // Coverage health remains visible, but no other owner's UI counts are.
     if owner.is_some() {
         for source in &mut coverage {
@@ -367,7 +377,7 @@ fn digest(ledger: &Ledger, query: DigestQuery, owner: Option<&str>) -> Value {
             }
         }
     }
-    let complete = coverage.iter().all(|c| c.complete && c.traffic > 0);
+    let complete = day.complete() && coverage.iter().all(|c| c.complete && c.traffic > 0);
     let unknown_code: u64 = day
         .rows
         .iter()

@@ -73,6 +73,7 @@ impl Default for UiLogPolicy {
 
 #[derive(Debug, Default)]
 pub struct UiLogHealth {
+    started_at_ms: Option<i64>,
     accepted_batches: AtomicU64,
     duplicate_batches: AtomicU64,
     accepted_events: AtomicU64,
@@ -87,6 +88,9 @@ pub struct UiLogHealth {
 }
 
 impl UiLogHealth {
+    pub fn started_at_ms(&self) -> Option<i64> {
+        self.started_at_ms
+    }
     pub fn accepted_batches(&self) -> u64 {
         self.accepted_batches.load(Ordering::Relaxed)
     }
@@ -195,7 +199,10 @@ impl UiLogWriter {
         write_policy_if_missing(&dir, &policy)?;
         let (tx, rx) = mpsc::channel(MAX_PENDING_BATCHES);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let health = Arc::new(UiLogHealth::default());
+        let health = Arc::new(UiLogHealth {
+            started_at_ms: Some(chrono::Utc::now().timestamp_millis()),
+            ..UiLogHealth::default()
+        });
         let handle = tokio::spawn(run_writer(
             dir.clone(),
             policy.clone(),
@@ -1403,14 +1410,23 @@ fn ui_inventory(dir: &Path, scan: &mut UiScan<'_>) -> Result<Vec<PathBuf>> {
         scan.report.segment_count += 1;
         scan.report.degraded_layout |= name == "active.prev.jsonl";
         let (oldest, newest) = segment_bounds(name, &meta);
-        if oldest <= scan.to {
+        // Segment names describe client event times. Daily signals use the
+        // server's arrival clock, so those bounds cannot exclude a segment
+        // containing a delayed upload. The existing scan budgets still
+        // bound the read; exhaustion is explicitly incomplete evidence.
+        if scan.digest.is_some() {
+            let arrival_order = meta.modified().ok().map_or(newest, |mtime| {
+                chrono::DateTime::<chrono::Utc>::from(mtime).timestamp_millis()
+            });
+            files.push((arrival_order, name.to_owned(), entry.path()));
+        } else if oldest <= scan.to {
             files.push((newest, name.to_owned(), entry.path()));
         }
     }
     files.sort_by(|a, b| b.cmp(a));
     Ok(files
         .into_iter()
-        .take_while(|(newest, _, _)| *newest >= scan.from)
+        .take_while(|(newest, _, _)| scan.digest.is_some() || *newest >= scan.from)
         .map(|(_, _, path)| path)
         .collect())
 }

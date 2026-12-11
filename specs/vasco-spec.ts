@@ -287,6 +287,8 @@ export default defineSpecConfig({
         "tools/signal-registry.ts",
         "tools/generate-signal-codes.ts",
         "tools/check-failure-signals.ts",
+        "tools/failure-signals-*.ts",
+        "tools/review-signal-risk.ts",
         "components/server-telemetry/**",
         "components/sqlite-observe/**",
         "src/observability*.rs",

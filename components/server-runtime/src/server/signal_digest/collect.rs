@@ -2,7 +2,7 @@ use super::model::{Builds, Coverage, DAY_MS, Day, MAX_ROWS, Notice, Row};
 use crate::server::AppState;
 use cowboy::logs::{Backend, Entry, Metrics, Operation, Page, Query, Source};
 use signal_codes::{SignalCode, bounded_submitted_code};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
 use std::path::Path;
 
@@ -57,6 +57,15 @@ fn source_issue(issues: &[String], truncated: bool, overflow: bool) -> Vec<Strin
     out
 }
 
+fn window_issues(oldest: Option<i64>, newest: Option<i64>, day: i64, issues: &mut Vec<String>) {
+    if oldest.is_none_or(|old| old > day * DAY_MS) {
+        issues.push("retained_window_unproven".into());
+    }
+    if newest.is_none_or(|newest| newest < (day + 1) * DAY_MS) {
+        issues.push("settled_window_unproven".into());
+    }
+}
+
 async fn metrics(
     source: &Source,
     day: i64,
@@ -76,13 +85,12 @@ async fn metrics(
     );
     let overflow = data.groups.contains_key("__other_groups__");
     let mut issues = source_issue(&data.coverage.issues, data.coverage.truncated, overflow);
-    if data
-        .coverage
-        .oldest_observed_ms
-        .is_none_or(|old| old > day * DAY_MS)
-    {
-        issues.push("retained_window_unproven".into());
-    }
+    window_issues(
+        data.coverage.oldest_observed_ms,
+        data.coverage.newest_observed_ms,
+        day,
+        &mut issues,
+    );
     let mut rows = Vec::new();
     for (group, series) in data.groups {
         let mut parts = group.splitn(3, '/');
@@ -197,13 +205,12 @@ async fn local_provenance(
         if !data.coverage.issues.is_empty() {
             issues.push("source_reported_incomplete".into());
         }
-        if data
-            .coverage
-            .oldest_observed_ms
-            .is_none_or(|old| old > day * DAY_MS)
-        {
-            issues.push("retained_window_unproven".into());
-        }
+        window_issues(
+            data.coverage.oldest_observed_ms,
+            data.coverage.newest_observed_ms,
+            day,
+            &mut issues,
+        );
         let had_cursor = data.next_cursor.is_some();
         for entry in data.items {
             let Some(row) = entry_row(entry, name, ui) else {
@@ -266,12 +273,14 @@ fn append(day: &mut Day, result: anyhow::Result<(Vec<Row>, Coverage)>, source: &
     }
 }
 
-pub(super) async fn collect(state: &AppState, day: i64) -> Day {
+pub(super) async fn collect(state: &AppState, day: i64, settled_at_ms: i64) -> Day {
     let mut out = Day {
         day,
         rows: Vec::new(),
         coverage: Vec::new(),
         notice: Notice::Unread,
+        settled_at_ms: Some(settled_at_ms),
+        expected_sources: vec!["controller".into(), "ui-otlp".into(), "ui".into()],
     };
     if let Some(dir) = state.logs_dir.as_ref() {
         let source = Source {
@@ -288,11 +297,26 @@ pub(super) async fn collect(state: &AppState, day: i64) -> Day {
             Ok((rows, coverage)) if coverage.complete => {
                 append(&mut out, Ok((rows, coverage)), "controller")
             }
-            _ => append(
-                &mut out,
-                metrics(&source, day, Some("cowboy-controller")).await,
-                "controller",
-            ),
+            incomplete => {
+                let mut issues = match incomplete {
+                    Ok((_, coverage)) => coverage.issues,
+                    Err(error) => {
+                        super::report_api_failure("provenance", &error);
+                        vec!["provenance_unavailable".into()]
+                    }
+                };
+                issues.push("provenance_incomplete".into());
+                let aggregate = metrics(&source, day, Some("cowboy-controller")).await.map(
+                    |(rows, mut coverage)| {
+                        coverage.complete = false;
+                        coverage.issues.extend(issues);
+                        coverage.issues.sort();
+                        coverage.issues.dedup();
+                        (rows, coverage)
+                    },
+                );
+                append(&mut out, aggregate, "controller");
+            }
         }
         append(
             &mut out,
@@ -342,11 +366,26 @@ pub(super) async fn collect(state: &AppState, day: i64) -> Day {
         let health = state.ui_logs.health();
         if (health.write_failures() > 0
             || health.dropped_batches() > 0
-            || health.maintenance_failures() > 0)
+            || health.maintenance_failures() > 0
+            || health.eviction_observation_failures() > 0
+            || health.evicted_segments() > 0)
             && let Some(coverage) = out.coverage.last_mut()
         {
             coverage.complete = false;
             coverage.issues.push("ui_writer_reported_loss".into());
+        }
+        if let Some(coverage) = out.coverage.last_mut() {
+            if health
+                .started_at_ms()
+                .is_none_or(|started| started > day * DAY_MS)
+            {
+                coverage.complete = false;
+                coverage.issues.push("ui_writer_lifetime_unproven".into());
+            }
+            if health.pending_bytes() > 0 {
+                coverage.complete = false;
+                coverage.issues.push("ui_writer_unsettled".into());
+            }
         }
     } else {
         out.coverage.push(Coverage::unavailable("ui", "disabled"));
@@ -372,10 +411,45 @@ async fn collect_machines(state: &AppState, day: &mut Day) {
         .as_ref()
         .map(|sources| sources.as_slice())
         .unwrap_or_default();
-    let mut ids = state.machine_control.connected_machine_ids();
-    ids.sort();
+    let connected: BTreeSet<_> = state
+        .machine_control
+        .connected_machine_ids()
+        .into_iter()
+        .collect();
+    let mut ids = connected.clone();
+    match state.store.as_ref() {
+        Some(store) => match store.list_machines().await {
+            Ok(machines) => ids.extend(
+                machines
+                    .into_iter()
+                    .filter(|machine| !machine.revoked)
+                    .map(|machine| machine.id),
+            ),
+            Err(error) => {
+                super::report_api_failure("machine_inventory", &error);
+                day.expected_sources.push("machines".into());
+                day.coverage.push(Coverage::unavailable(
+                    "machines",
+                    "machine_inventory_unavailable",
+                ));
+            }
+        },
+        None => {
+            day.expected_sources.push("machines".into());
+            day.coverage.push(Coverage::unavailable(
+                "machines",
+                "machine_inventory_unavailable",
+            ));
+        }
+    }
     for id in ids.iter().take(16) {
         let name = format!("machine:{id}");
+        day.expected_sources.push(name.clone());
+        if !connected.contains(id) {
+            day.coverage
+                .push(Coverage::unavailable(&name, "source_offline"));
+            continue;
+        }
         let Some(source) = sources.iter().find(|source| source.name == *id) else {
             day.coverage.push(Coverage::unavailable(
                 &name,
@@ -392,6 +466,13 @@ async fn collect_machines(state: &AppState, day: &mut Day) {
         append(day, metrics(&source, day.day, None).await, &name);
     }
     if ids.len() > 16 {
+        if !day
+            .expected_sources
+            .iter()
+            .any(|source| source == "machines")
+        {
+            day.expected_sources.push("machines".into());
+        }
         day.coverage
             .push(Coverage::unavailable("machines", "source_limit"));
     }

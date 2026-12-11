@@ -208,6 +208,7 @@ function checkTsLiterals(
 const telemetryTransports = new Set([
   "web/src/api/httpClient.ts",
   "web/src/uiTelemetry.ts",
+  "web/src/uiSignalPorts.ts",
   "web/src/otelTransport.ts",
   "web/src/performanceCapture.ts",
   "web/src/mainThreadStalls.ts",
@@ -348,4 +349,182 @@ export function sortedBaseline(baseline: Baseline): string {
       2,
     ) + "\n"
   );
+}
+
+/** Actual producers, separate from catalog references. A read-side match or
+ * a constant used only by an analytical query cannot replace a removed emit
+ * call. Severity is captured at the call site, not inferred solely from the
+ * registry's default. Dynamic emit ports retain a conservative inventory. */
+export type ProducerInventory = Record<string, Counts>;
+const severityNames: Record<string, string> = {
+  trace: "debug",
+  debug: "debug",
+  breadcrumb: "debug",
+  info: "info",
+  warn: "warning",
+  warning: "warning",
+  anomaly: "warning",
+  error: "error",
+  critical: "error",
+};
+
+function severity(arg: string | undefined, fallback: string): string {
+  const direct = literal(arg);
+  if (direct && severityNames[direct]) return severityNames[direct]!;
+  if (!arg) return fallback;
+  // A dynamic level is not proof of the old failure severity. Explicit
+  // choices are conservatively ranked at their lowest admitted level.
+  const ranked = ["debug", "info", "warning", "error"];
+  const choices = [...arg.matchAll(/["']([a-z]+)["']/g)]
+    .map((match) => severityNames[match[1]!])
+    .filter(Boolean) as string[];
+  return choices.length
+    ? choices.sort((a, b) => ranked.indexOf(a) - ranked.indexOf(b))[0]!
+    : "debug";
+}
+
+function producerNames(expression: string, registry: Registry, prefix?: string): string[] {
+  const byIdentifier = new Map(ordered(registry).map(([name]) => [identifier(name), name]));
+  const byName = new Map(
+    ordered(registry).flatMap(
+      ([name, row]) =>
+        [[name, name], ...(row.legacy_name ? [[row.legacy_name, name]] : [])] as [string, string][],
+    ),
+  );
+  const names = new Set<string>();
+  for (const match of expression.matchAll(
+    /(?:SignalCode|SignalCodes|Signal)\s*(?:::|\.)\s*([A-Z][A-Za-z0-9]*)/g,
+  )) {
+    const name = byIdentifier.get(match[1]!);
+    if (name) names.add(name);
+  }
+  for (const match of expression.matchAll(/["']([a-z][a-z0-9_.-]*)["']/g)) {
+    const name = byName.get(prefix ? `${prefix}.${match[1]}` : match[1]!);
+    if (name) names.add(name);
+  }
+  return [...names];
+}
+
+function addProducer(
+  out: ProducerInventory,
+  names: string[],
+  level: (name: string) => string,
+  unknown?: string,
+): void {
+  for (const name of names.length ? names : unknown ? [unknown] : [])
+    bump((out[name] ??= {}), level(name));
+}
+
+function rustProducers(
+  source: string,
+  code: string,
+  registry: Registry,
+  out: ProducerInventory,
+): void {
+  for (const match of code.matchAll(/\b(trace|debug|info|warn|error|event)\s*!\s*\(/g)) {
+    const args = callArguments(source, code, match.index! + match[0].length - 1);
+    const nameArg = args.find((arg) => /^event_name\s*=/.test(arg));
+    const names = producerNames(nameArg ?? "", registry);
+    const level =
+      match[1] === "event"
+        ? (severityNames[
+            args[0]?.match(/\b(TRACE|DEBUG|INFO|WARN|ERROR)\b/)?.[1]?.toLowerCase() ?? ""
+          ] ?? "debug")
+        : severityNames[match[1]!]!;
+    addProducer(out, names, () => level, "@rust_log");
+  }
+  for (const match of code.matchAll(
+    /\b(record_failure|observe|observed|observe_io|observe_stderr|entry)\s*\(/g,
+  )) {
+    const begin = match.index!;
+    if (/\bfn\s+$/.test(code.slice(Math.max(0, begin - 24), begin))) continue;
+    const args = callArguments(source, code, begin + match[0].length - 1);
+    const names = producerNames(match[1] === "entry" ? (args[0] ?? "") : args.join(","), registry);
+    if (match[1] === "entry") {
+      if (!names.length) continue;
+      const n = Number(args[1]);
+      addProducer(out, names, (name) =>
+        Number.isInteger(n)
+          ? n >= 17
+            ? "error"
+            : n >= 13
+              ? "warning"
+              : n >= 9
+                ? "info"
+                : "debug"
+          : (registry.codes[name]?.level ?? "debug"),
+      );
+    } else {
+      addProducer(
+        out,
+        names,
+        (name) => registry.codes[name]?.level ?? "warning",
+        match[1] === "record_failure" ? "@rust_failure" : undefined,
+      );
+    }
+  }
+}
+
+function tsProducers(
+  source: string,
+  code: string,
+  registry: Registry,
+  out: ProducerInventory,
+): void {
+  const calls =
+    /\b(recordUiEvent|recordUiAnomaly|recordUiBreadcrumb|emitAnomaly|reportClientLog|reportRecovery|reportSyncStorageFailure|networkDiagnostic|deliveryDiagnostic|record|anomaly|breadcrumb|log)\s*\(/g;
+  for (const match of code.matchAll(calls)) {
+    const before = code.slice(Math.max(0, match.index! - 40), match.index!);
+    if (/\bfunction\s+$/.test(before)) continue;
+    const args = callArguments(source, code, match.index! + match[0].length - 1);
+    const fn = match[1]!;
+    const generic = ["record", "anomaly", "breadcrumb", "log"].includes(fn);
+    const codeIndex = ["recordUiEvent", "deliveryDiagnostic", "record"].includes(fn)
+      ? 2
+      : fn === "reportSyncStorageFailure"
+        ? 0
+        : 1;
+    const prefix =
+      fn === "networkDiagnostic"
+        ? "network"
+        : fn === "deliveryDiagnostic"
+          ? literal(args[0])
+          : undefined;
+    const names = producerNames(args[codeIndex] ?? "", registry, prefix);
+    if (generic && !names.length) continue; // unrelated object methods
+    const levelIndex = ["recordUiEvent", "record"].includes(fn)
+      ? 1
+      : ["reportClientLog", "log"].includes(fn)
+        ? 0
+        : fn === "networkDiagnostic"
+          ? 3
+          : fn === "deliveryDiagnostic"
+            ? 4
+            : -1;
+    const fixed = ["recordUiBreadcrumb", "breadcrumb"].includes(fn) ? "debug" : "warning";
+    addProducer(
+      out,
+      names,
+      (name) =>
+        levelIndex >= 0
+          ? severity(
+              args[levelIndex],
+              fn.endsWith("Diagnostic") ? "info" : (registry.codes[name]?.level ?? "debug"),
+            )
+          : fixed,
+      generic ? undefined : `@${fn}`,
+    );
+  }
+}
+
+export function producerInventory(
+  path: string,
+  input: string,
+  registry: Registry,
+): ProducerInventory {
+  const source = sourceWithoutTests(path, input);
+  const out: ProducerInventory = {};
+  if (path.endsWith(".rs")) rustProducers(source, rustCode(source), registry, out);
+  else tsProducers(source, tsCode(source), registry, out);
+  return out;
 }

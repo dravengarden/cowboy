@@ -2,6 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub(super) const DAY_MS: i64 = 86_400_000;
+// A closed UTC day is not yet a settled diagnostic window. Give the
+// asynchronous writers a bounded grace period before making its rollup durable.
+pub(super) const SETTLE_MS: i64 = 5 * 60_000;
 pub(super) const RETENTION: i64 = 45;
 pub(super) const MAX_ROWS: usize = 3072;
 pub(super) const MAX_TRIAGE: usize = 4096;
@@ -60,6 +63,45 @@ pub(super) struct Day {
     pub rows: Vec<Row>,
     pub coverage: Vec<Coverage>,
     pub notice: Notice,
+    /// Older checkpoints did not prove the window was settled or inventory
+    /// all participating sources. Keep their rows, never upgrade their proof.
+    #[serde(default)]
+    pub settled_at_ms: Option<i64>,
+    #[serde(default)]
+    pub expected_sources: Vec<String>,
+}
+
+impl Day {
+    pub fn settled(&self) -> bool {
+        self.settled_at_ms.is_some_and(|at| {
+            at >= self
+                .day
+                .saturating_add(1)
+                .saturating_mul(DAY_MS)
+                .saturating_add(SETTLE_MS)
+        })
+    }
+
+    pub fn source_complete(&self, source: &str) -> bool {
+        if !self.settled() || !self.expected_sources.iter().any(|name| name == source) {
+            return false;
+        }
+        let mut matches = self
+            .coverage
+            .iter()
+            .filter(|coverage| coverage.source == source);
+        matches.next().is_some_and(|coverage| coverage.complete) && matches.next().is_none()
+    }
+
+    pub fn complete(&self) -> bool {
+        self.settled()
+            && !self.expected_sources.is_empty()
+            && self
+                .expected_sources
+                .iter()
+                .all(|source| self.source_complete(source))
+            && self.coverage.iter().all(|coverage| coverage.complete)
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

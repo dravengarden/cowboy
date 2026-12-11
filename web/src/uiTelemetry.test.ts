@@ -306,10 +306,125 @@ test("authentication pause preserves the exact batch until the same principal re
   status = 204;
   await client.flush();
   assertEquals(bodies.length, 1);
+  // A frozen page principal is not fresh authentication evidence.
+  // A different account (or an unqualified cookie-change event) cannot
+  // release the paused batch.
+  client.resumeAuthenticated("owner-b");
+  await client.flush();
+  assertEquals(bodies.length, 1);
   client.resumeAuthenticated();
+  await client.flush();
+  assertEquals(bodies.length, 1);
+  client.resumeAuthenticated("owner-a");
   await client.flush();
   assertEquals(bodies[1], bodies[0]);
   assertEquals(disk.state()?.batch, null);
+});
+
+test("dataset_invalidation_fences_persisted_and_memory_signal_uploads", async () => {
+  const disk = fakeSpool();
+  const authority = new AbortController();
+  let online = false;
+  const sent: string[] = [];
+  const options = {
+    principal: () => "owner-a",
+    dataset: async () => ({ id: "dataset-fixture", signal: authority.signal }),
+    online: () => online,
+    openSpool: async () => disk.bound,
+    send: (_url: string, body: string) => {
+      sent.push(body);
+      return 204;
+    },
+  };
+  const client = new UiTelemetryClient(options);
+  client.record("network", "warn", "network.anomaly.ws_error", "failure");
+  await client.flush();
+  authority.abort();
+  online = true;
+  await client.flush();
+  assertEquals(sent.length, 0);
+});
+
+test("cross_tab_signout_fences_stale_writer_instead_of_recreating_spool", async () => {
+  const disk = fakeSpool();
+  let epoch = "one",
+    online = false;
+  const sent: string[] = [];
+  const fence = () => ({
+    epoch: "one",
+    allowLegacy: true,
+    current: () => epoch === "one",
+    advance: () => {
+      epoch = "two";
+      return undefined;
+    },
+    end: () => {},
+  });
+  const options = {
+    principal: () => "owner-a",
+    online: () => online,
+    openSpool: async () => disk.bound,
+    send: (_url: string, body: string) => {
+      sent.push(body);
+      return 204;
+    },
+  };
+  const first = new UiTelemetryClient({ ...options, fence: fence() });
+  const stale = new UiTelemetryClient({ ...options, fence: fence() });
+  first.record("network", "warn", "network.anomaly.ws_error", "one");
+  await first.flush();
+  stale.record("network", "warn", "network.anomaly.ws_error", "stale");
+  await first.sealAndClear();
+  online = true;
+  await stale.flush();
+  assertEquals(sent.length, 0);
+  assertEquals(disk.state(), null);
+});
+
+test("delayed_old_tab_cleanup_preserves_new_shared_epoch", async () => {
+  const disk = fakeSpool();
+  let activeEpoch = "0:old";
+  const create = (epoch: string) =>
+    new UiTelemetryClient({
+      principal: () => "owner-a",
+      online: () => false,
+      openSpool: async () => disk.bound,
+      fence: {
+        epoch,
+        allowLegacy: epoch === "0:old",
+        current: () => activeEpoch === epoch,
+        advance: () => undefined,
+        end: () => {},
+      },
+    });
+  const old = create(activeEpoch);
+  old.record("network", "warn", "network.anomaly.ws_error", "old");
+  await old.flush();
+  activeEpoch = "1:new";
+  const next = create(activeEpoch);
+  next.record("network", "warn", "network.anomaly.ws_connect_timeout", "new");
+  await next.flush();
+  await old.sealFromPeer();
+  assertEquals(disk.state()?.epoch, "1:new");
+  assertEquals(
+    disk.state()?.items.map((item) => item.event.code),
+    ["network.anomaly.ws_connect_timeout"],
+  );
+});
+
+test("signal_upload_transport_receives_the_bound_dataset_identity", async () => {
+  const seen: (string | undefined)[] = [];
+  const authority = new AbortController();
+  const client = new UiTelemetryClient({
+    dataset: async () => ({ id: "dataset-fixture", signal: authority.signal }),
+    send: (_url, _body, _keepalive, _signal, datasetId) => {
+      seen.push(datasetId);
+      return 204;
+    },
+  });
+  client.record("network", "warn", "network.anomaly.ws_error", "fixture");
+  await client.flush();
+  assertEquals(seen, ["dataset-fixture"]);
 });
 test("permanent rejection drops poison batch and reports the bounded cause", async () => {
   const disk = fakeSpool();
@@ -336,11 +451,17 @@ test("ordinary traffic cannot consume the reserved failure ring", async () => {
   const client = new UiTelemetryClient({
     rateBudgetPerDomain: 1,
     scheduleIdle: () => () => {},
-    send: (_url, body) => { sent.push(JSON.parse(body)); },
+    send: (_url, body) => {
+      sent.push(JSON.parse(body));
+    },
   });
   client.record("network", "info", SignalCodes.NetworkHttpCompleted, "traffic");
   client.record("network", "info", SignalCodes.NetworkHttpCompleted, "more traffic");
   client.record("network", "warn", SignalCodes.NetworkHttpFailed, "failure");
   await client.flush();
-  assert(sent.flatMap((batch) => batch.events).some((event) => event.code === SignalCodes.NetworkHttpFailed));
+  assert(
+    sent
+      .flatMap((batch) => batch.events)
+      .some((event) => event.code === SignalCodes.NetworkHttpFailed),
+  );
 });

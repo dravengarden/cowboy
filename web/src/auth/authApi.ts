@@ -1,3 +1,4 @@
+import { announceVerifiedProductPrincipal } from "../productAuthEvents";
 import { apiFetch, apiParseJson } from "../api/httpClient";
 import {
   disableSystemNotifications,
@@ -290,7 +291,11 @@ function releaseNotificationsBeforeLogout(): Promise<void> {
 
 export const authApi = {
   request: authProtocolRequest,
-  status: () => fetchAuthStatus(),
+  status: async () => {
+    const probe = await fetchAuthStatus();
+    if (probe.kind === "ok" && probe.body.me?.user_id) announceVerifiedProductPrincipal(probe.body.me.user_id);
+    return probe;
+  },
   me: () => readJson<ProductMe>("/api/auth/me"),
   login: (account: string, password: string) =>
     readJson<ProductMe>("/api/auth/login", {

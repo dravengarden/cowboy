@@ -3,6 +3,7 @@
 import type { UiTelemetryRecord, UiTelemetryBatchPayload } from "./uiTelemetry";
 import { SignalCodes } from "./signalCodes.generated";
 import { newUuid } from "./uuid";
+import { epochOrder, type SignalPageFence } from "./uiSignalFence";
 export type SignalIdentity = Pick<UiTelemetryBatchPayload, "platform" | "surface" | "build">;
 export type DropCause =
   | "invalid_spool"
@@ -34,6 +35,7 @@ export interface SpoolBatch {
 }
 export interface SpoolState {
   version: 1;
+  epoch?: string;
   items: SpoolItem[];
   batch: SpoolBatch | null;
   seen: string[];
@@ -241,6 +243,8 @@ export function settleSpoolBatch(
 
 /** A single cache update is the merge/settlement transaction across tabs.
  * Failed IDB writes retain their immutable item ids in the memory fallback. */
+export class SignalSpoolFencedError extends Error {}
+
 export class SignalSpool {
   private memory = emptySpool();
   private bound: BoundSpool | undefined;
@@ -249,6 +253,7 @@ export class SignalSpool {
     private readonly limits: SpoolLimits,
     private readonly now: () => number,
     private readonly open?: () => Promise<BoundSpool | null>,
+    private readonly fence?: SignalPageFence,
   ) {}
   private lastPersistentPending = 0;
   private cleanupCache: SpoolCache | undefined;
@@ -258,7 +263,28 @@ export class SignalSpool {
   get key(): string | undefined {
     return this.bound?.key;
   }
+  private assertCurrent(): void {
+    if (this.fence && !this.fence.current())
+      throw new SignalSpoolFencedError("signal spool sealed");
+  }
+  private scoped(stored: SpoolState | null): SpoolState {
+    this.assertCurrent();
+    const state = safeState(stored);
+    const epoch = this.fence?.epoch;
+    if (!epoch) return state;
+    if (state.epoch && state.epoch !== epoch) {
+      const current = epochOrder(epoch),
+        prior = epochOrder(state.epoch);
+      if (current === undefined || prior === undefined || current <= prior)
+        throw new SignalSpoolFencedError("newer signal spool epoch");
+      return { ...emptySpool(), epoch };
+    }
+    if (!state.epoch && !this.fence?.allowLegacy) return { ...emptySpool(), epoch };
+    state.epoch = epoch;
+    return state;
+  }
   async append(items: SpoolItem[]): Promise<"memory" | "persistent" | "unavailable"> {
+    this.assertCurrent();
     appendSpool(this.memory, items, this.limits, this.now());
     if (!this.open) return "memory";
     try {
@@ -267,12 +293,13 @@ export class SignalSpool {
         this.lastFailure = new Error("storage unavailable");
         return "unavailable";
       }
+      this.assertCurrent();
       this.cleanupCache = this.bound.cache;
       const pending = this.memory.items.slice();
       const drops = this.memory.drops;
       const retry = this.memory.batch;
       await this.bound.cache.update((stored) => {
-        const state = safeState(stored);
+        const state = this.scoped(stored);
         if (retry && !state.batch) state.batch = retry;
         // If another tab has a retry already, preserve fallback's records in
         // the memory lane until it can settle rather than change a batch id.
@@ -283,23 +310,28 @@ export class SignalSpool {
         this.lastPersistentPending = state.items.length + (state.batch?.count ?? 0);
         return state;
       });
+      this.assertCurrent();
       this.memory = emptySpool();
       return "persistent";
     } catch (error) {
       // Strict cache errors do not acknowledge or drop the queued evidence.
       this.lastFailure = error;
       this.bound = undefined;
+      if (error instanceof SignalSpoolFencedError) throw error;
+      this.assertCurrent();
       return "unavailable";
     }
   }
   async update(change: (state: SpoolState) => void): Promise<SpoolState> {
+    this.assertCurrent();
     if (this.bound) {
       let next: SpoolState | undefined;
       await this.bound.cache.update((stored) => {
-        next = safeState(stored);
+        next = this.scoped(stored);
         change(next);
         return next;
       });
+      this.assertCurrent();
       if (!next) throw new Error("signal spool update was not committed");
       this.lastPersistentPending = next.items.length + (next.batch?.count ?? 0);
       return next;
@@ -307,13 +339,23 @@ export class SignalSpool {
     change(this.memory);
     return this.memory;
   }
-  async clear(): Promise<void> {
+  async clear(replacementEpoch?: string): Promise<void> {
     this.memory = emptySpool();
     const cache = this.cleanupCache;
     this.bound = undefined;
     this.cleanupCache = undefined;
     this.lastPersistentPending = 0;
-    if (cache) await cache.discard();
+    if (cache) {
+      const epoch = this.fence?.epoch;
+      if (!epoch) await cache.discard();
+      else
+        await cache.update((stored) => {
+          // A peer/new page may already own the replacement epoch. Never
+          // let a delayed old-page cleanup delete its new records.
+          if (stored?.epoch && stored.epoch !== epoch) return stored;
+          return replacementEpoch ? { ...emptySpool(), epoch: replacementEpoch } : null;
+        });
+    }
   }
   memoryLoss(): number {
     return this.memory.items.length + (this.memory.batch?.count ?? 0);

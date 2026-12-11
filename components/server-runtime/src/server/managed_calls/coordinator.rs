@@ -952,7 +952,7 @@ async fn start(
     if let Some(code) = agent_tools::capability_refusal(&policy, request.purpose.is_image()) {
         return error(code, "not_submitted");
     }
-    if let Err(refusal) = signal_risk::admit_review_risk(&request) {
+    if let Err(refusal) = signal_risk::admit_review_risk(state, meta, ledger, &request).await {
         return refusal;
     }
     let own_family = agent_tools::own_family(&policy, &request);

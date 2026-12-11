@@ -35,6 +35,7 @@ pub(super) struct Accumulator {
     counts: BTreeMap<SignalKey, SignalCount>,
     seen: BTreeSet<u64>,
     legacy_clock: bool,
+    newest_arrival: Option<i64>,
 }
 
 impl Accumulator {
@@ -48,6 +49,10 @@ impl Accumulator {
     ) {
         let fields = &row["fields"];
         let observed = fields["observed_ms"].as_i64();
+        self.legacy_clock |= observed.is_none();
+        if let Some(at) = observed {
+            self.newest_arrival = Some(self.newest_arrival.map_or(at, |newest| newest.max(at)));
+        }
         let Some(at) = observed.or_else(|| row["ts_ms"].as_i64()) else {
             report.issue("signal_time_invalid");
             return;
@@ -59,7 +64,6 @@ impl Accumulator {
         if at < from || at >= to || !self.seen.insert(query::content_hash(line)) {
             return;
         }
-        self.legacy_clock |= observed.is_none();
         let Some(owner) = fields["owner"]
             .as_str()
             .filter(|owner| owner.len() == 16 && owner.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -230,6 +234,9 @@ pub fn read_daily_signals(dir: &Path, from: i64, to: i64) -> Result<DailySignals
     if scan.report.degraded_layout || scan.report.oldest_record_ms.is_none_or(|at| at > from) {
         issues.push("retained_window_unproven".into());
     }
+    if acc.newest_arrival.is_none_or(|at| at < to) {
+        issues.push("settled_window_unproven".into());
+    }
     Ok(DailySignals {
         complete: issues.is_empty(),
         counts: acc.counts.into_iter().collect(),
@@ -275,5 +282,29 @@ mod tests {
         let daily = read_daily_signals(dir.path(), from, from + 86_400_000).unwrap();
         assert!(!daily.complete);
         assert_eq!(daily.counts[0].1.count, 1);
+    }
+
+    #[test]
+    fn daily_signal_rollup_reads_rotated_segments_by_arrival_not_event_bounds() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let from = chrono::Utc::now().timestamp_millis() - 60_000;
+        let event = from - 2 * 86_400_000;
+        let record = serde_json::json!({
+            "service": SERVICE_NAME, "ts_ms": event, "level":"warning",
+            "code":SignalCode::NetworkHttpFailed.as_str(),
+            "fields":{"owner":signal_owner_key("owner-one"), "observed_ms":from+10,
+                "build":"main-new.js","route_class":"session"}
+        });
+        fs::write(
+            dir.path()
+                .join(format!("seg-{event:019}-{event:019}-0000.jsonl")),
+            format!("{record}\n"),
+        )
+        .unwrap();
+        let rollup = read_daily_signals(dir.path(), from, from + 86_400_000).unwrap();
+        assert_eq!(rollup.counts.len(), 1);
+        assert_eq!(rollup.counts[0].1.count, 1);
     }
 }

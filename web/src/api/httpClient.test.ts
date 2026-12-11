@@ -54,4 +54,7 @@ test("records_typed_http_failures_by_kind", async () => {
   response = new Response("", { status: 503 });
   await request("/api/telemetry/ui-logs");
   assert.equal(records.length, 0);
+  response = new Response("", { status: 503 });
+  await request("/api/telemetry/binding");
+  assert.equal(records.pop()?.fields.kind, "http"); // product control, not ingestion
 });

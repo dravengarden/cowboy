@@ -187,6 +187,50 @@ fn no_store(mut response: Response) -> Response {
     response
 }
 
+// The v1 SPA shipped a closed, six-domain decoder. A cached PWA must be
+// able to read the rest of its evidence even after the Controller gains a
+// new registry domain. Modern clients opt into the full projection; no
+// record is removed from storage or the typed digest.
+fn extended_signal_domains(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-matrix-signal-domains")
+        .is_some_and(|value| value == "extended")
+}
+
+fn project_signal_domains(
+    mut value: serde_json::Value,
+    extended: bool,
+    field: &str,
+    omitted: &str,
+) -> serde_json::Value {
+    if extended {
+        return value;
+    }
+    let Some(rows) = value
+        .get_mut(field)
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return value;
+    };
+    let before = rows.len();
+    rows.retain(|row| {
+        matches!(
+            row["domain"].as_str(),
+            Some("transcript" | "richtext" | "draft" | "queue" | "delivery" | "network")
+        )
+    });
+    let removed = before - rows.len();
+    if removed > 0 {
+        value[omitted] = value[omitted]
+            .as_u64()
+            .unwrap_or(0)
+            .saturating_add(removed as u64)
+            .into();
+        value["omitted_extended_domains"] = removed.into();
+    }
+    value
+}
+
 pub(super) fn analytical_bad_request(message: &'static str) -> Response {
     no_store(
         (
@@ -251,7 +295,13 @@ pub async fn api_observability_overview(
             .overview(sources, scope, query)
             .await
         {
-            Ok(value) => Json(value).into_response(),
+            Ok(value) => Json(project_signal_domains(
+                value,
+                extended_signal_domains(&headers),
+                "anomaly_rollups",
+                "omitted_anomaly_rollups",
+            ))
+            .into_response(),
             Err(error) => analytical_read_error(error),
         },
     )
@@ -280,7 +330,13 @@ pub async fn api_observability_ui_anomalies(
             .ui_anomalies(state.ui_logs.clone(), scope, query)
             .await
         {
-            Ok(value) => Json(value).into_response(),
+            Ok(value) => Json(project_signal_domains(
+                value,
+                extended_signal_domains(&headers),
+                "items",
+                "omitted_items",
+            ))
+            .into_response(),
             Err(error) => analytical_read_error(error),
         },
     )
@@ -411,6 +467,16 @@ pub async fn api_ui_logs(
     let Ok(batch) = serde_json::from_slice::<crate::ui_logs::UiLogBatch>(&body) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
+    // Older clients have no dataset header. Every new spool upload binds to
+    // the exact Service/principal dataset it adopted, including retries of
+    // immutable legacy batch bodies. A replacement Service must not accept it.
+    if let Some(dataset) = headers.get("x-cowboy-dataset")
+        && !dataset.to_str().ok().is_some_and(|value| {
+            super::sync_dataset::matches(&state.service_id, &authenticated.principal, value)
+        })
+    {
+        return StatusCode::CONFLICT.into_response();
+    }
     match state
         .ui_logs
         .submit(&authenticated.principal.user_id, batch)
@@ -793,6 +859,89 @@ mod analytical_tests {
                 .unwrap(),
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn legacy_pwa_observability_projection_keeps_its_closed_domain_enum() {
+        let mut fixture = super::super::peer_notices::tests::fixture().await;
+        let dir = fixture._root.path().join("ui-evidence");
+        let writer = cowboy::ui_logs::UiLogWriter::start(dir.clone(), Default::default()).unwrap();
+        Arc::get_mut(&mut fixture.state).unwrap().ui_logs = writer;
+        let now = chrono::Utc::now().timestamp_millis() - 1000;
+        let owner = cowboy::ui_logs::signal_owner_key("observer-test");
+        let records = [
+            "signals.client_dropped",
+            "network.anomaly.ws_close_abnormal",
+        ]
+        .into_iter()
+        .map(|code| {
+            json!({"service":"cowboy-web-ui", "ts_ms":now,
+                "level":"warning","code":code,"msg":"fixture", "fields":{"owner":owner,
+                    "surface":"desktop","build":"fixture"}})
+            .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+            + "\n";
+        std::fs::write(dir.join("active.jsonl"), records).unwrap();
+        let app = Router::new()
+            .route(
+                "/api/observability/overview",
+                get(api_observability_overview),
+            )
+            .route(
+                "/api/observability/ui-anomalies",
+                get(api_observability_ui_anomalies),
+            )
+            .with_state(fixture.state.clone());
+        for (path, field) in [
+            ("/api/observability/ui-anomalies?window=1h", "items"),
+            ("/api/observability/overview?window=1h", "anomaly_rollups"),
+        ] {
+            let legacy = body(app.clone().oneshot(req(path)).await.unwrap()).await;
+            let rows = legacy[field].as_array().unwrap();
+            assert!(rows.iter().any(|row| row["domain"] == "network"));
+            assert!(rows.iter().all(|row| row["domain"] != "signals"));
+            let mut extended = req(path);
+            extended
+                .headers_mut()
+                .insert("x-matrix-signal-domains", "extended".parse().unwrap());
+            let extended = body(app.clone().oneshot(extended).await.unwrap()).await;
+            assert!(
+                extended[field]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row["domain"] == "signals")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn signal_upload_rejects_replaced_dataset_even_for_same_principal() {
+        let mut fixture = super::super::peer_notices::tests::fixture().await;
+        let writer = cowboy::ui_logs::UiLogWriter::start(
+            fixture._root.path().join("ui-evidence"),
+            Default::default(),
+        )
+        .unwrap();
+        Arc::get_mut(&mut fixture.state).unwrap().ui_logs = writer;
+        let app = Router::new()
+            .route("/api/telemetry/ui-logs", post(api_ui_logs))
+            .with_state(fixture.state.clone());
+        let mut request = req("/api/telemetry/ui-logs");
+        *request.method_mut() = axum::http::Method::POST;
+        request
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+        request.headers_mut().insert(
+            "x-cowboy-dataset",
+            format!("dataset-{}", "a".repeat(64)).parse().unwrap(),
+        );
+        *request.body_mut() = Body::from(json!({"principal":"observer-test","batch_id":"fixture-batch",
+            "events":[{"code":"signals.client_dropped","level":"warning","fields":{"cause":"overflow","count":1,"channel":"ui"}}]}).to_string());
+        let refused = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
     }
 
     #[tokio::test]

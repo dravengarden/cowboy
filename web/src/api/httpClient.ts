@@ -66,6 +66,7 @@ const routes: Record<string, RouteClass> = {
   usage: "usage",
   extensions: "extension",
   notifications: "settings",
+  telemetry: "settings",
 };
 function requestPath(input: RequestInfo | URL): string {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -85,7 +86,11 @@ function classify(path: string): RouteClass {
   return prefix && Object.hasOwn(routes, prefix) ? routes[prefix]! : "other";
 }
 function telemetryEndpoint(path: string): boolean {
-  return path.startsWith("/api/telemetry/") || path === "/api/observability/batches";
+  return (
+    path === "/api/telemetry/ui-logs" ||
+    /^\/api\/telemetry\/v1\/(?:logs|metrics|traces)$/.test(path) ||
+    path === "/api/observability/batches"
+  );
 }
 function reportHttp(fields: UiTelemetryFields, expected: boolean, completed: boolean): void {
   const code = completed ? SignalCodes.NetworkHttpCompleted : SignalCodes.NetworkHttpFailed;

@@ -1,9 +1,15 @@
 // Read-only semantic comparison. The evaluator belongs to the reviewed
 // release/database of rules, not to arbitrary code executed from the target.
-import { readFile, open, type FileHandle } from "node:fs/promises";
-import { constants } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { RoutedTree } from "./failure-signals-routing.ts";
+import { missingRuleApprovals } from "./failure-signals-approval.ts";
 import { Command } from "./lib/command.ts";
-import { production, signalInventory, type Baseline } from "./failure-signals-scan.ts";
+import {
+  production,
+  producerInventory,
+  signalInventory,
+  type Baseline,
+} from "./failure-signals-scan.ts";
 import { rustCode, stripRustTests, tsCode } from "./check-structure.ts";
 import {
   levels,
@@ -22,6 +28,10 @@ const baselinePath = "tools/failure-signals-baseline.json";
 export const protectedRules = new Set([
   "tools/check-failure-signals.ts",
   "tools/failure-signals-scan.ts",
+  "tools/failure-signals-routing.ts",
+  "tools/failure-signals-approval.ts",
+  "tools/check-structure.ts",
+  "tools/lib/command.ts",
   "tools/failure-signals-diff.ts",
   "tools/failure-signals-typecheck.ts",
   "tools/review-signal-risk.ts",
@@ -131,11 +141,34 @@ export function sourceReductions(
   newRegistry: Registry,
 ): Reduction[] {
   const out: Reduction[] = [];
-  const old = signalInventory(path, before, oldRegistry).emits;
-  const next = signalInventory(path, after, newRegistry).emits;
-  for (const [code, count] of Object.entries(old)) {
-    const removed = count - (next[code] ?? 0);
+  const old = producerInventory(path, before, oldRegistry);
+  const next = producerInventory(path, after, newRegistry);
+  for (const [code, counts] of Object.entries(old)) {
+    const current = next[code] ?? {};
+    const total = (entries: Record<string, number>) =>
+      Object.values(entries).reduce((a, b) => a + b, 0);
+    const removed = total(counts) - total(current);
     if (removed > 0) out.push({ kind: "emit_site_removed", path, detail: `${code}: ${removed}` });
+    // Compare the cumulative number at each severity. A lower site can never
+    // compensate for a removed higher one, even if a reader retains the code.
+    if (
+      levels.slice(1).some((level) => {
+        const atLeast = (entries: Record<string, number>) =>
+          levels.slice(levels.indexOf(level)).reduce((n, key) => n + (entries[key] ?? 0), 0);
+        return atLeast(counts) > atLeast(current) + Math.max(0, removed);
+      })
+    )
+      out.push({ kind: "emit_level_lowered", path, detail: code });
+  }
+  // Preserve visibility into dispatch-map edits for dynamically selected
+  // codes without treating every analytical code reference as an emit site.
+  if (Object.keys(old).some((code) => code.startsWith("@"))) {
+    const bindings = signalInventory(path, before, oldRegistry).emits;
+    const following = signalInventory(path, after, newRegistry).emits;
+    for (const [code, count] of Object.entries(bindings)) {
+      if (!old[code] && count > (following[code] ?? 0))
+        out.push({ kind: "signal_binding_removed", path, detail: code });
+    }
   }
   const a = exemptionCounts(path, before);
   for (const [kind, count] of Object.entries(exemptionCounts(path, after))) {
@@ -144,139 +177,86 @@ export function sourceReductions(
   return out;
 }
 
-const MAX_ROUTING_FILE = 2 * 1024 * 1024;
-const MAX_ROUTING_FILES = 256;
-const MAX_ROUTING_BYTES = 16 * 1024 * 1024;
-type Routing = { bytes: number };
-async function git(args: string[], routing?: Routing): Promise<string> {
-  const options = routing
-    ? {
-        args: [
-          "-c",
-          "core.fsmonitor=false",
-          "-c",
-          "core.hooksPath=/dev/null",
-          "-c",
-          "diff.autoRefreshIndex=false",
-          "-c",
-          "diff.external=",
-          ...args,
-        ],
-        clearEnv: true,
-        env: {
-          PATH: process.env.PATH ?? "",
-          GIT_OPTIONAL_LOCKS: "0",
-          GIT_TERMINAL_PROMPT: "0",
-          GIT_NO_LAZY_FETCH: "1",
-          GIT_ALLOW_PROTOCOL: "",
-          GIT_CONFIG_NOSYSTEM: "1",
-          GIT_CONFIG_GLOBAL: "/dev/null",
-        },
-        signal: AbortSignal.timeout(1500),
-        stdout: "piped" as const,
-        stderr: "null" as const,
-      }
-    : { args };
-  if (!routing) {
-    const result = await new Command("git", options).output();
-    if (!result.success) throw new Error(`git ${args[0]} failed`);
-    return new TextDecoder().decode(result.stdout);
-  }
-  const child = new Command("git", options).spawn();
-  const reader = child.stdout.getReader();
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  let value = "";
-  let bytes = 0;
-  try {
-    for (;;) {
-      const part = await reader.read();
-      if (part.done) break;
-      bytes += part.value.byteLength;
-      routing.bytes += part.value.byteLength;
-      if (bytes > MAX_ROUTING_FILE || routing.bytes > MAX_ROUTING_BYTES)
-        throw new Error("routing_read_limit");
-      value += decoder.decode(part.value, { stream: true });
-    }
-    value += decoder.decode();
-    if (!(await child.status).success) throw new Error("routing_git_failed");
-    return value;
-  } catch (error) {
-    child.kill();
-    throw error;
-  } finally {
-    reader.releaseLock();
-  }
+async function git(args: string[], routing?: RoutedTree): Promise<string> {
+  if (routing) return routing.git(args);
+  const result = await new Command("git", { args }).output();
+  if (!result.success) throw new Error(`git ${args[0]} failed`);
+  return new TextDecoder().decode(result.stdout);
 }
 
-async function atRevision(base: string, path: string, routing?: Routing): Promise<string> {
-  const entries = await git(["ls-tree", base, "--", path], routing);
+async function atRevision(base: string, path: string, routing?: RoutedTree): Promise<string> {
+  if (routing) return routing.before(path);
+  const entries = await git(["ls-tree", base, "--", path]);
   if (!entries.trim()) return "";
-  if (routing && !/^100(?:644|755) blob /.test(entries)) throw new Error("routing_nonregular_file");
-  // cat-file reads the committed blob; no text conversion or external diff.
-  return git(["cat-file", "blob", `${base}:${path}`], routing);
+  return git(["cat-file", "blob", `${base}:${path}`]);
 }
 
-/** Linux Controller reader: retain each parent directory descriptor, refuse
- * links/nonregular files and bound bytes before reading. No workspace-owned
- * executable or path outside the original observation is consulted. */
-async function readRouted(path: string, routing: Routing): Promise<string> {
-  const parts = path.split("/");
-  if (parts.some((part) => !part || part === "." || part === ".." || part.includes("\0")))
-    throw new Error("routing_invalid_path");
-  const dirFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
-  let dir: FileHandle = await open(".", dirFlags);
+async function working(path: string, routing?: RoutedTree): Promise<string> {
+  if (routing) return routing.after(path);
   try {
-    for (const part of parts.slice(0, -1)) {
-      const child = await open(`/proc/self/fd/${dir.fd}/${part}`, dirFlags);
-      await dir.close();
-      dir = child;
-    }
-    const file = await open(
-      `/proc/self/fd/${dir.fd}/${parts.at(-1)}`,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    );
-    try {
-      const stat = await file.stat();
-      if (
-        !stat.isFile() ||
-        stat.size > MAX_ROUTING_FILE ||
-        routing.bytes + stat.size > MAX_ROUTING_BYTES
-      )
-        throw new Error("routing_read_limit");
-      const data = Buffer.alloc(Math.min(stat.size + 1, MAX_ROUTING_FILE + 1));
-      // A concurrently growing file may not make the checker unbounded.
-      const { bytesRead } = await file.read(data, 0, data.length, 0);
-      if (bytesRead !== stat.size) throw new Error("routing_file_changed");
-      routing.bytes += bytesRead;
-      return new TextDecoder("utf-8", { fatal: true }).decode(data.subarray(0, bytesRead));
-    } finally {
-      await file.close();
-    }
-  } finally {
-    await dir.close();
-  }
-}
-async function working(path: string, routing?: Routing): Promise<string> {
-  try {
-    return routing ? await readRouted(path, routing) : await readFile(path, "utf8");
+    return await readFile(path, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
     throw error;
   }
 }
 
+function isRule(path: string): boolean {
+  return (
+    protectedRules.has(path) ||
+    path === "flake.nix" ||
+    path.includes("signal_digest") ||
+    path.includes("signal_triage")
+  );
+}
+function evaluatorWiring(source: string): string {
+  const start = source.indexOf("review-signal-checker-src =");
+  if (start < 0) return "";
+  const end = source.indexOf("cowboy-controller-deps =", start);
+  return source.slice(start, end < 0 ? undefined : end).trim();
+}
+export function ruleChanged(path: string, before: string, after: string): boolean {
+  if (path === registryPath)
+    return registryRulesChanged(
+      before ? parseRegistry(before) : null,
+      after ? parseRegistry(after) : null,
+    );
+  if (path === "flake.nix") return evaluatorWiring(before) !== evaluatorWiring(after);
+  return before !== after;
+}
+function isRelevant(path: string): boolean {
+  return path === registryPath || path === baselinePath || isRule(path) || production(path);
+}
+
 export async function compareAgainst(
   ref: string,
-  routeOnly = false,
+  reviewRoot?: string,
 ): Promise<{
   base: string;
   reductions: Reduction[];
   approval_required: string[];
   approval_missing: string[];
 }> {
-  const routing = routeOnly ? { bytes: 0 } : undefined;
+  const routing = reviewRoot === undefined ? undefined : await RoutedTree.open(reviewRoot);
+  try {
+    return await compareWithTree(ref, routing);
+  } finally {
+    if (routing) await routing.close();
+  }
+}
+
+async function compareWithTree(
+  ref: string,
+  routing?: RoutedTree,
+): Promise<{
+  base: string;
+  reductions: Reduction[];
+  approval_required: string[];
+  approval_missing: string[];
+}> {
   const base = (await git(["merge-base", "--", ref, "HEAD"], routing)).trim();
   if (!/^[0-9a-f]{40,64}$/.test(base)) throw new Error("invalid merge base");
+  const routedFiles = routing ? await routing.inventory(base, isRelevant) : undefined;
   const currentText = await working(registryPath, routing);
   const previousText = await atRevision(base, registryPath, routing);
   if (!currentText && !previousText)
@@ -288,27 +268,28 @@ export async function compareAgainst(
       approval_required: [registryPath],
       approval_missing: [],
     };
-  const files = new Set(
-    [
-      ...(
-        await git(
-          [
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--name-only",
-            "-z",
-            base,
-            "--",
-          ],
-          routing,
-        )
-      ).split("\0"),
-      ...(await git(["ls-files", "--others", "--exclude-standard", "-z"], routing)).split("\0"),
-    ].filter(Boolean),
-  );
-  if (routing && files.size > MAX_ROUTING_FILES) throw new Error("routing_file_limit");
+  const files =
+    routedFiles ??
+    new Set(
+      [
+        ...(
+          await git(
+            [
+              "diff",
+              "--no-ext-diff",
+              "--no-textconv",
+              "--no-renames",
+              "--name-only",
+              "-z",
+              base,
+              "--",
+            ],
+            routing,
+          )
+        ).split("\0"),
+        ...(await git(["ls-files", "--others", "--exclude-standard", "-z"], routing)).split("\0"),
+      ].filter(Boolean),
+    );
   const current = parseRegistry(currentText);
   const previous = previousText ? parseRegistry(previousText) : current;
   const reductions: Reduction[] = previousText ? registryReductions(previous, current) : [];
@@ -323,9 +304,8 @@ export async function compareAgainst(
   }
   for (const path of [...files].sort()) {
     if (
-      protectedRules.has(path) ||
-      path.includes("signal_digest") ||
-      path.includes("signal_triage")
+      isRule(path) &&
+      ruleChanged(path, await atRevision(base, path, routing), await working(path, routing))
     ) {
       reductions.push({ kind: "rule_edited", path, detail: "owner approval required" });
       approval_required.push(path);
@@ -349,69 +329,9 @@ export async function compareAgainst(
         );
     }
   }
-  const approval_missing: string[] = [];
-  if (!routeOnly && approval_required.length) {
-    const commits = (
-      await git(["log", "--no-merges", "--format=%H", `${base}..HEAD`, "--", ...approval_required])
-    )
-      .trim()
-      .split("\n")
-      .filter(Boolean);
-    for (const commit of commits) {
-      const changed = (
-        await git([
-          "diff-tree",
-          "--no-commit-id",
-          "--name-only",
-          "-r",
-          commit,
-          "--",
-          ...approval_required,
-        ])
-      )
-        .trim()
-        .split("\n");
-      // A registry created during this range can have ordinary code additions
-      // in later commits. Do not charge those rows with the schema's approval.
-      if (changed.every((path) => path === registryPath)) {
-        const before = await atRevision(commit + "^", registryPath);
-        const after = await atRevision(commit, registryPath);
-        if (
-          !registryRulesChanged(
-            before ? parseRegistry(before) : null,
-            after ? parseRegistry(after) : null,
-          )
-        )
-          continue;
-      }
-      const trailers = await git([
-        "show",
-        "-s",
-        "--format=%(trailers:key=Signal-Approval,valueonly)",
-        commit,
-      ]);
-      const approved = trailers.split("\n").some((value) => /^chg-[a-z0-9]+$/.test(value.trim()));
-      if (!approved) approval_missing.push(commit);
-    }
-    const dirty = (await git(["diff", "--name-only", "HEAD", "--", ...approval_required]))
-      .trim()
-      .split("\n")
-      .filter(Boolean);
-    const registryDirty =
-      approval_required.includes(registryPath) &&
-      registryRulesChanged(
-        (await atRevision("HEAD", registryPath))
-          ? parseRegistry(await atRevision("HEAD", registryPath))
-          : null,
-        current,
-      );
-    if (
-      dirty.some((path) => path !== registryPath) ||
-      registryDirty ||
-      approval_required.some((path) => !files.has(path) || !commits.length)
-    ) {
-      approval_missing.push("uncommitted");
-    }
-  }
+  const approval_missing =
+    !routing && approval_required.length
+      ? await missingRuleApprovals(base, approval_required, git, atRevision, ruleChanged, working)
+      : [];
   return { base, reductions, approval_required, approval_missing };
 }
