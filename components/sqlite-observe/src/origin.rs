@@ -43,8 +43,17 @@ pub struct ErrorScope {
     errors: Arc<crate::ErrorCounters>,
 }
 impl ErrorScope {
+    #[track_caller]
     pub fn new() -> Self {
-        let span = tracing::info_span!(target:"sqlite_observe","sqlite_error_scope");
+        Self::at(std::panic::Location::caller())
+    }
+
+    /// Source coordinates are compile-time evidence, never SQL text or bound
+    /// values. SQLx's slow-acquire warning inherits this span even when there
+    /// was no statement-level origin label and SQLite has not started a query.
+    pub fn at(site: &'static std::panic::Location<'static>) -> Self {
+        let span = tracing::info_span!(target:"sqlite_observe","sqlite_error_scope",
+            source_file = site.file(), source_line = site.line());
         let timeout = {
             let _entered = span.enter();
             ORIGINS.with(|s| s.borrow().last().and_then(|e| e.timeout.clone()))

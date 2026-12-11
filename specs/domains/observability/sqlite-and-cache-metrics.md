@@ -30,6 +30,11 @@ Handler timeouts are pool observations; driver BUSY without handler timeout
 and BUSY_SNAPSHOT are process-wide observations, not drained by each pool.
 Unknown classification must not double count a timeout.
 
+Slow acquisition warnings from the main Store's prepared queries and pool
+transaction boundaries carry their source file and line, including when no
+logical origin label has been assigned. Attribution contains no SQL values
+and does not change pool or transaction policy.
+
 Source: `components/sqlite-observe/src/{hooks,timeout,origin}.rs`.
 
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_count_based_schedule`
@@ -37,6 +42,8 @@ Source: `components/sqlite-observe/src/{hooks,timeout,origin}.rs`.
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_no_store_pragma_can_replace_the_handler`
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_busy_without_handler_is_counted`
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_process_counters_are_not_drained_with_pools`
+- Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_slow_acquire_carries_source_callsite`
+- Verified-by: `test:components/store/src/store/observed_sql.rs::sqlite_observe_query_construction_retains_callsite_across_binds`
 
 ### req-y10003: Histogram aggregation without duplicate populations
 

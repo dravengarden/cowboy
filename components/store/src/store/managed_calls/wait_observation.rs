@@ -68,7 +68,7 @@ async fn sqlite_counts(
     to_ms: i64,
     budget: Duration,
 ) -> Result<(i64, i64)> {
-    let mut conn = tokio::time::timeout(Duration::from_millis(250), pool.acquire()).await??;
+    let mut conn = tokio::time::timeout(Duration::from_millis(250), sql::acquire(&pool)).await??;
     let mut busy_timeout =
         sqlite_observe::BusyTimeoutGuard::new(&mut conn, Duration::from_millis(250)).await?;
     let conn = busy_timeout.connection();

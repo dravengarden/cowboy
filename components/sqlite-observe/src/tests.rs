@@ -15,6 +15,67 @@ async fn memory(observer: &Arc<Observer>) -> sqlx::SqliteConnection {
     observer.install(&mut conn).await;
     conn
 }
+
+#[tokio::test]
+async fn sqlite_observe_slow_acquire_carries_source_callsite() {
+    use std::io::Write;
+    use tracing_subscriber::prelude::*;
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+    impl Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let log = Log::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer({
+                    let log = log.clone();
+                    move || log.clone()
+                }),
+        )
+        .with(OriginLayer);
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .acquire_slow_threshold(Duration::from_millis(1))
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let held = pool.acquire().await.unwrap();
+    let expected_line = line!() + 1;
+    let scope = ErrorScope::new();
+    let wait = scope.run(sqlx::query_scalar::<_, i64>("SELECT 1").fetch_one(&pool));
+    let release = async {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        drop(held);
+    };
+    let (answer, ()) = tokio::join!(wait, release);
+    assert_eq!(answer.unwrap(), 1);
+    let bytes = log.0.lock().unwrap();
+    let output = String::from_utf8_lossy(&bytes);
+    let warning = output
+        .lines()
+        .find(|line| {
+            line.contains("time to acquire exceeded slow threshold")
+                && line.contains("sqlite_error_scope")
+        })
+        .expect("fixture should exercise SQLx's actual pool acquisition warning");
+    assert!(
+        warning.contains(&format!("source_file=\"{}\"", file!())),
+        "{warning}"
+    );
+    assert!(
+        warning.contains(&format!("source_line={expected_line}")),
+        "{warning}"
+    );
+}
 fn snapshot(observer: &Observer) -> Snapshot {
     let mut result = Snapshot::default();
     for conn in observer

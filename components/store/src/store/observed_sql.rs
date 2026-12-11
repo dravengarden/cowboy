@@ -8,26 +8,32 @@ use ::sqlx::{
 use ::sqlx::{Error, IntoArguments};
 use futures::{StreamExt, stream::BoxStream};
 use sqlite_observe::ErrorScope;
+use std::{future::Future, panic::Location};
 
 type Args<'q, D> = <D as Database>::Arguments<'q>;
-pub struct Observed<Q>(Q);
+type Site = &'static Location<'static>;
+pub struct Observed<Q>(Q, Site);
+#[track_caller]
 pub fn wrap<Q>(query: Q) -> Observed<Q> {
-    Observed(query)
+    Observed(query, Location::caller())
 }
 
+#[track_caller]
 pub fn query<D: Database>(sql: &str) -> Observed<Query<'_, D, Args<'_, D>>> {
-    Observed(::sqlx::query(sql))
+    Observed(::sqlx::query(sql), Location::caller())
 }
+#[track_caller]
 pub fn query_as<D: Database, O: for<'r> FromRow<'r, D::Row>>(
     sql: &str,
 ) -> Observed<QueryAs<'_, D, O, Args<'_, D>>> {
-    Observed(::sqlx::query_as(sql))
+    Observed(::sqlx::query_as(sql), Location::caller())
 }
+#[track_caller]
 pub fn query_scalar<D: Database, O>(sql: &str) -> Observed<QueryScalar<'_, D, O, Args<'_, D>>>
 where
     (O,): for<'r> FromRow<'r, D::Row>,
 {
-    Observed(::sqlx::query_scalar(sql))
+    Observed(::sqlx::query_scalar(sql), Location::caller())
 }
 
 // A single pinned driver future per execution: avoid duplicating large
@@ -36,8 +42,9 @@ where
 // retain a bounded future size even in large transaction state machines.
 fn result<D: Database, T>(
     future: impl Future<Output = Result<T, Error>>,
+    site: Site,
 ) -> impl Future<Output = Result<T, Error>> {
-    let scope = (D::NAME == "SQLite").then(ErrorScope::new);
+    let scope = (D::NAME == "SQLite").then(|| ErrorScope::at(site));
     let mut future = Box::pin(future);
     std::future::poll_fn(move |cx| {
         let _entered = scope.as_ref().map(ErrorScope::enter);
@@ -51,11 +58,12 @@ fn result<D: Database, T>(
 
 fn stream<'e, D: Database, T: 'e>(
     mut stream: BoxStream<'e, Result<T, Error>>,
+    site: Site,
 ) -> BoxStream<'e, Result<T, Error>> {
     if D::NAME != "SQLite" {
         return stream;
     }
-    let scope = ErrorScope::new();
+    let scope = ErrorScope::at(site);
     futures::stream::poll_fn(move |cx| {
         let _entered = scope.enter();
         let result = stream.as_mut().poll_next(cx);
@@ -70,7 +78,7 @@ fn stream<'e, D: Database, T: 'e>(
 macro_rules! bind {
     () => {
         pub fn bind<T: 'q + Encode<'q, D> + Type<D>>(self, value: T) -> Self {
-            Self(self.0.bind(value))
+            Self(self.0.bind(value), self.1)
         }
     };
 }
@@ -84,7 +92,7 @@ macro_rules! fetch {
             'q: 'e,
             $row: 'e,
         {
-            result::<D, _>(self.0.fetch_one(executor)).await
+            result::<D, _>(self.0.fetch_one(executor), self.1).await
         }
         pub async fn fetch_optional<'e, 'c: 'e, E: 'e + Executor<'c, Database = D>>(
             self,
@@ -94,7 +102,7 @@ macro_rules! fetch {
             'q: 'e,
             $row: 'e,
         {
-            result::<D, _>(self.0.fetch_optional(executor)).await
+            result::<D, _>(self.0.fetch_optional(executor), self.1).await
         }
         pub async fn fetch_all<'e, 'c: 'e, E: 'e + Executor<'c, Database = D>>(
             self,
@@ -104,7 +112,7 @@ macro_rules! fetch {
             'q: 'e,
             $row: 'e,
         {
-            result::<D, _>(self.0.fetch_all(executor)).await
+            result::<D, _>(self.0.fetch_all(executor), self.1).await
         }
         pub fn fetch<'e, 'c: 'e, E: 'e + Executor<'c, Database = D>>(
             self,
@@ -114,7 +122,7 @@ macro_rules! fetch {
             'q: 'e,
             $row: 'e,
         {
-            stream::<D, _>(self.0.fetch(executor))
+            stream::<D, _>(self.0.fetch(executor), self.1)
         }
     };
 }
@@ -131,7 +139,7 @@ where
     where
         'q: 'e,
     {
-        result::<D, _>(self.0.execute(executor)).await
+        result::<D, _>(self.0.execute(executor), self.1).await
     }
 }
 impl<'q, D: Database, O: Send + Unpin + for<'r> FromRow<'r, D::Row>>
@@ -151,29 +159,50 @@ where
     fetch!(O);
 }
 
-pub async fn begin<D: Database>(
+// An async fn cannot propagate #[track_caller]. Capture the site before
+// constructing the future, but enter the tracing scope when polled so an
+// explicit sqlite_origin label still encloses the acquire/BEGIN.
+#[track_caller]
+pub fn begin<D: Database>(
     pool: &::sqlx::Pool<D>,
-) -> Result<::sqlx::Transaction<'static, D>, Error> {
-    result::<D, _>(pool.begin()).await
+) -> impl Future<Output = Result<::sqlx::Transaction<'static, D>, Error>> + '_ {
+    let site = Location::caller();
+    async move { result::<D, _>(pool.begin(), site).await }
 }
-pub async fn begin_with<D: Database>(
+
+#[track_caller]
+pub fn begin_with<D: Database>(
     pool: &::sqlx::Pool<D>,
     statement: impl Into<std::borrow::Cow<'static, str>>,
-) -> Result<::sqlx::Transaction<'static, D>, Error> {
-    result::<D, _>(pool.begin_with(statement)).await
+) -> impl Future<Output = Result<::sqlx::Transaction<'static, D>, Error>> {
+    let site = Location::caller();
+    async move { result::<D, _>(pool.begin_with(statement), site).await }
 }
-pub async fn labeled_begin<D: Database>(
+
+#[track_caller]
+pub fn labeled_begin<D: Database>(
     pool: &::sqlx::Pool<D>,
     statement: impl Into<std::borrow::Cow<'static, str>>,
     label: &'static str,
-) -> Result<::sqlx::Transaction<'static, D>, Error> {
-    sqlite_observe::query_origin(label, begin_with(pool, statement)).await
+) -> impl Future<Output = Result<::sqlx::Transaction<'static, D>, Error>> {
+    let begin = begin_with(pool, statement);
+    async move { sqlite_observe::query_origin(label, begin).await }
 }
-pub async fn immediate(
+
+#[track_caller]
+pub fn immediate(
     pool: &::sqlx::SqlitePool,
     label: &'static str,
-) -> Result<::sqlx::Transaction<'static, ::sqlx::Sqlite>, Error> {
-    labeled_begin(pool, "BEGIN IMMEDIATE", label).await
+) -> impl Future<Output = Result<::sqlx::Transaction<'static, ::sqlx::Sqlite>, Error>> {
+    labeled_begin(pool, "BEGIN IMMEDIATE", label)
+}
+
+#[track_caller]
+pub fn acquire<D: Database>(
+    pool: &::sqlx::Pool<D>,
+) -> impl Future<Output = Result<::sqlx::pool::PoolConnection<D>, Error>> + '_ {
+    let site = Location::caller();
+    async move { result::<D, _>(pool.acquire(), site).await }
 }
 pub async fn immediate_conn<'a>(
     conn: &'a mut ::sqlx::SqliteConnection,
@@ -184,25 +213,39 @@ pub async fn immediate_conn<'a>(
 pub async fn begin_conn<'a, A: ::sqlx::Acquire<'a>>(
     conn: A,
 ) -> Result<::sqlx::Transaction<'a, A::Database>, Error> {
-    result::<A::Database, _>(conn.begin()).await
+    result::<A::Database, _>(conn.begin(), Location::caller()).await
 }
 pub async fn begin_with_conn<C: ::sqlx::Connection>(
     conn: &mut C,
     statement: impl Into<std::borrow::Cow<'static, str>>,
 ) -> Result<::sqlx::Transaction<'_, C::Database>, Error> {
-    result::<C::Database, _>(conn.begin_with(statement)).await
+    result::<C::Database, _>(conn.begin_with(statement), Location::caller()).await
 }
 pub async fn commit<D: Database>(tx: ::sqlx::Transaction<'_, D>) -> Result<(), Error> {
-    result::<D, _>(tx.commit()).await
+    result::<D, _>(tx.commit(), Location::caller()).await
 }
 pub async fn rollback<D: Database>(tx: ::sqlx::Transaction<'_, D>) -> Result<(), Error> {
-    result::<D, _>(tx.rollback()).await
+    result::<D, _>(tx.rollback(), Location::caller()).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use anyhow::Context as _;
+
+    #[test]
+    fn sqlite_observe_query_construction_retains_callsite_across_binds() {
+        let expected = line!() + 1;
+        let scalar = query_scalar::<::sqlx::Sqlite, i64>("SELECT ?").bind(1);
+        assert_eq!(scalar.1.file(), file!());
+        assert_eq!(scalar.1.line(), expected);
+        let expected = line!() + 1;
+        let query = query::<::sqlx::Sqlite>("SELECT ?").bind(2);
+        assert_eq!(query.1.line(), expected);
+        let expected = line!() + 1;
+        let query = query_as::<::sqlx::Sqlite, (i64,)>("SELECT ?").bind(3);
+        assert_eq!(query.1.line(), expected);
+    }
     #[tokio::test]
     async fn sqlite_observe_store_query_boundary_counts_snapshot_and_not_timeout_twice() {
         let errors = std::sync::Arc::new(sqlite_observe::ErrorCounters::default());
