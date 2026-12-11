@@ -7,8 +7,9 @@ the Hawk worker pin, Codex 3.6.113, the Controller, the Web bundle and Machine
 protocol 75 on every Machine. The source `R` was `f621b15c8`, the merge of the
 branch with `main` at `cc153ed90`. Its complete gate passed before the rollout.
 
-Hawk and OVH reached protocol 75. Falcon also reached protocol 75, but the new
-Machine refuses every worker there (see Falcon). macbook-air was not upgraded.
+Hawk and OVH reached protocol 75. Falcon also reached protocol 75; its new
+Machine first refused every worker until a host change at 22:01Z (see Falcon).
+macbook-air was not upgraded.
 No live translation was observed.
 
 ## Hawk worker pin
@@ -124,6 +125,14 @@ Host-only `tools/ovh-machine-host-release.sh` with `.#cowboy-machine-release`
   real state directory, or a Machine fix for a trusted symlinked state root.
   The `matrix-plugin-converge.timer` run at 16:01Z installed Codex 3.6.113
   on Falcon (`falcon-codex-3-6-113-converge`, `completed`).
+- Recovery (owner-approved host change): Columbus `620aafc4` passes the
+  physical `--state-dir ~/.local/state/cowboy-machine`, as Hawk already does.
+  Falcon host activation `620aafc4` succeeded; the retained Machine kept its
+  old arguments until the same accepted release `hm2nq8wy…` was re-activated
+  (transaction `1797026501296579530-8ee883ba15f3`, `succeeded`, `committed`).
+  The Machine (PID `119490`) runs with the physical state directory,
+  authenticated at protocol 75 at 22:01:52Z, logged no worker refusal or
+  custody error afterwards, and runs workers again (`sess-v74r1s23` busy).
 
 ## Not done
 
