@@ -182,18 +182,29 @@ to Langfuse/Phoenix/DuckDB is a leaf addition.
 Switching modes is reversible: lowering a mode stops capture and hides
 surfaces without deleting facts, which expire by retention.
 
+**Stability contract.** Core holds mechanisms and contracts only — never
+policies, heuristics or concrete metrics. The test is expected change
+frequency: anything we expect to tune more often than a Core interface
+should change (heuristics, thresholds, taxonomies, metric definitions,
+rubrics, suites) lives in a versioned plugin. Core interfaces (fact
+envelope, family registration, deriver/scorer/metric-pack/suite contracts,
+layer and dispatch-hook contract, score model, snapshot schema, `evals.*`
+protocol) are versioned and evolve additively; a breaking change requires
+its own architecture change. Core churn is itself tracked (Core interface
+revisions per quarter) in Data health.
+
 **Core kernel** (Matrix Core; present in every build, inert when `off`):
 
 | Kernel | Why Core |
 | --- | --- |
 | Fact ledger: envelope, family registration API, capture channel, Machine telemetry frame, projector runtime, retention, lane health | Hot-path isolation and a shared contract |
-| Core fact families: `turn`, `llm_request`, `tool_call`, `user_turn`, `task_episode`, `mcp_call`, `skill_load`, `delegation`, `review_finding`, `cache_event`, `execution_event`, `cost`, `account_window`, `prompt_footprint`, `release_marker`, `lane_health` | Data Core already owns; experiments depend on them |
-| Experiment kernel: assignment, units, exposure, parameter registry and dispatch hooks, governance, SRM, safety fence | Transactional correctness and governance |
+| Raw Core fact families — direct projections of data Core owns, no interpretation: `turn`, `llm_request`, `tool_call`, `user_turn` (interrupt flag, latency, length bucket, normalized content hash), `mcp_call`, `skill_load`, `delegation`, `review_finding` (severity, location; no disposition), `cache_event`, `execution_event`, `account_window`, `prompt_footprint` (bytes per declared component id), `cost` (pricing code; prices are a data file), `release_marker`, `lane_health` | Data Core already owns; experiments depend on them |
+| Experiment kernel: assignment, units, exposure, governance, SRM, safety fence, and a fixed set of dispatch hook points (session-creation configuration, MCP surface selection, prompt assembly, cache policy, routing resolution, capability policy, memory injection) | Transactional correctness and governance; layers and parameters are declared, not enumerated in Core |
 | Score model and label authority (`owner_label` only from human endpoints; calibration gate applied to every scorer regardless of origin) | Trust boundary |
 | Budget ledger, eval account pool, interactive-headroom fence | Spend safety |
 | Analysis engine (`components/evals-stats`) and oracle gate | Decision integrity |
 | Metric registry schema, report and snapshot store, publish lint, `evals.*` protocol, governance plane, generic GUI sections | Shared contracts and surfaces |
-| Deterministic scorers over Core facts (closure checks, commit/revert, finding disposition, interrupt/repeat feedback) | No content access, no spend |
+| Deriver and scorer runtimes (scheduling, watermarks, versioned re-derivation and re-scoring, budget and lease enforcement) | Execution and trust boundary; the logic they run is plugin code |
 
 **Plugin extensions** (existing plugin lifecycle: immutable releases,
 generation digests, activation authority, Machine membership):
@@ -201,8 +212,11 @@ generation digests, activation authority, Machine membership):
 | Extension | Kind | Contract |
 | --- | --- | --- |
 | Metric packs (cache, memory, review, delegation, Provider-harness comparisons, …) | new `eval_metric_pack` (declarative) | Metric declarations, rollup definitions, default strata, optional web slot views; metrics are namespaced `<plugin>/<metric>`; deactivating a pack hides its metrics and keeps facts |
+| Derived fact families: `task_episode` segmentation and `task_class`, repeat-request detection, prompt-component taxonomy refinements, and any future interpretation of raw facts | new `eval_deriver` | Deterministic and content-free (reads facts only), versioned, namespaced output families, re-derivable over retained raw facts; a new version writes alongside the old until consumers migrate |
+| Deterministic scorers: delivery-closure checklist, commit landed / reverted within maturity window, review-finding disposition, delegation adoption, implicit-feedback rules | new `eval_scorer` with `content_access: none` | Versioned; no lease or budget needed; same calibration gate as every scorer before entering an OEC |
+| Experiment layers and parameters (skills, memory, routing, capability, Provider harness, cache policy, MCP surfaces, …) | declared by the owning plugin or Core component | Layer = name + parameters (typed, default, range) + bound hook point + declared shared resources; a new layer needs no Core change unless it needs a new hook point |
 | Fact producers for plugin-owned domains | existing kinds extended | `agent_provider` plugins declare request observers and per-Provider coverage (Matrix Pi ACP request log, Antigravity); `memory_backend` (Zion) emits `memory_op`; `code_intelligence` emits `post_edit`; facts go through the Core capture channel and family schemas |
-| Content scorers: judges, implicit-feedback classifiers, failure clustering | new `eval_scorer` | Runs only under a Core budget reservation, reads transcripts through a Core-issued, redacted, time-bounded read lease on the eval account pool, returns closed-vocabulary scores and facets; cannot write `owner_label` or decisions |
+| Content scorers: judges, implicit-feedback classifiers, failure clustering | new `eval_scorer` with `content_access: leased` | Runs only under a Core budget reservation, reads transcripts through a Core-issued, redacted, time-bounded read lease on the eval account pool, returns closed-vocabulary scores and facets; cannot write `owner_label` or decisions |
 | Offline suites and harness adapters (Matrix-native suites, Terminal-Bench via Harbor, seeded-defect review suites) | new `eval_suite` | Task schema, graders, harness launcher bound to `eval_trial` sessions; trials fenced and budgeted by Core |
 | Exporters (OTLP, Langfuse, DuckDB/Parquet) | existing `telemetry_backend` | Read-only export of facts and scores |
 | Domain views | existing core-web plugin host slots | Rendered from snapshots; read-only |
@@ -211,6 +225,14 @@ First-party packs, scorers and suites ship as first-party plugins built in
 this repository. Snapshots and reports record each contributing plugin's
 `id@version` and generation digest. Plugin-provided estimators are not
 admitted; only the Core engine produces decision-grade statistics.
+
+**Version pinning.** An experiment's pre-registration pins the versions of
+every metric pack, deriver and scorer its primary and guardrail metrics
+depend on. Upgrading or deactivating a pinned plugin while the experiment
+runs is refused (or requires pausing it); if a pinned plugin becomes
+unavailable, the decision is `inconclusive`, never silently recomputed.
+Disabling any Evals plugin never changes assignment, exposure or agent
+turns.
 
 ### Architecture (layers)
 
@@ -261,15 +283,15 @@ Initial families:
 | `llm_request` | provider request (turn for Antigravity) | 3 (Claude Code already via 2-equivalent stream) |
 | `tool_call` | native or Matrix tool invocation | 1: `events` (name class, status, error class, duration, response bytes, retry-of) |
 | `user_turn` | user message | 1: `events` (interrupt, latency since agent turn end, length bucket, repeat hash match) |
-| `task_episode` | user request → closure | 1: segmentation over `user_turn`/`turn` (episode boundaries, `task_class`) |
+| `task_episode` | user request → closure | derived by the first-party `eval_deriver` over `user_turn`/`turn` (episode boundaries, `task_class`) |
 | `mcp_call` | Matrix / Zion MCP call | 2, every session |
 | `skill_load` | skill load / read | 2 (adds `skills.load` to the inner-op vocabulary) |
-| `memory_op` | recall, injection, put, forget | 2 (memory ids, hit counts, bytes, tokens) |
+| `memory_op` | recall, injection, put, forget | 2, registered by the `memory_backend` plugin contract (memory ids, hit counts, bytes, tokens) |
 | `delegation` | managed call / delegated session / review | 1 + 2 (route, preset, tokens, wall time, outcome, refusal class, findings count) |
-| `review_finding` | finding | 1: review result documents (severity, location, disposition) |
+| `review_finding` | finding | 1: review result documents (severity, location); disposition is a scorer output |
 | `cache_event` | wake, rollover, keep-warm, heartbeat | 1 + 2 |
 | `execution_event` | disconnect, reap, backpressure, prompt loss, crash | 1 (`runtime_incidents`) + 2 + 3 |
-| `post_edit` | post-edit observation/push | 2 + 3 |
+| `post_edit` | post-edit observation/push | 2 + 3, registered by the `code_intelligence` plugin contract |
 | `account_window` | account × plan window | new durable snapshot history in `src/usage.rs` (each refresh appends; window reset closes a row with expired quota) |
 | `cost` | request or turn | derived: `llm_request` × versioned price table (`models/prices.toml`) → API-equivalent USD; plus plan-quota consumption |
 | `prompt_footprint` | session start / config change | E0: Matrix-owned components (MCP schemas, skills index, memory injection, Matrix guidance); native prompt and AGENTS.md/CLAUDE.md sizing gated on a later Machine adapter extension |
@@ -290,7 +312,8 @@ type (boolean / [0,1] / categorical / ordinal), confidence, cost, maturity
 evidence pointers. Scorers are versioned; a new version may re-score history
 within budget. Initial scorers:
 
-- *Deterministic outcome* (per `task_episode`, applicability declared per
+- *Deterministic outcome* (first-party `eval_scorer` plugins with
+  `content_access: none`; per `task_episode`, applicability declared per
   `task_class`; inapplicable episodes are `not_applicable`, never failures):
   verify gate run and passed, commit landed, commit not reverted within a
   declared maturity window, push/deploy receipt, delegation result adopted
@@ -298,7 +321,8 @@ within budget. Initial scorers:
   location) or dismissed, and a Matrix-defined delivery-closure checklist
   (pushed when required, gate run, verification before completion claim,
   worktree clean) declared in the registry.
-- *Implicit feedback* (deterministic by default): interrupt, time-to-next
+- *Implicit feedback* (deterministic rules in a first-party `eval_scorer`
+  plugin by default): interrupt, time-to-next
   user turn, repeat-request (normalized-hash match against prior user turns
   in the episode), redo after revert. An optional small-model classifier
   (an `eval_scorer` plugin; `correction`, `redo_request`, `approval`, …)
@@ -393,8 +417,11 @@ offline evals and reports; the existing
 **L4 — Experimentation upgrade.** The experiment framework stays the system
 of record and gains:
 
-- *Parameter registry* (`experiment_parameters`): typed knobs with default,
-  allowed range, owning layer and dispatch hook; arms set parameter values.
+- *Parameter registry* (`experiment_parameters`): layers and their typed
+  parameters (default, allowed range, shared resources) are declared by the
+  owning plugin or Core component and bound to one of Core's fixed dispatch
+  hook points; arms set parameter values. Adding a layer is a declaration;
+  only a new hook point is a Core change.
   Existing typed overrides (`prompt`, `cache_policy`, `mcp_plugin`) are wired
   to dispatch; new layers `skills`, `memory`, `routing`, `capability`,
   `provider_harness` (e.g. Matrix Pi vs native CLI on the same model).
@@ -628,7 +655,11 @@ start `incubating` until their instrumentation is validated.
 12. Plugins extend metrics, scorers, suites, exporters and views only
     through Core contracts; they cannot write gold labels, bypass budgets,
     set decisions or supply decision-grade estimators, and disabling any
-    Evals plugin never affects experiments or agents.
+    Evals plugin never affects assignment, exposure or agent turns.
+13. Core contains mechanisms and contracts only; heuristics, taxonomies,
+    metric definitions, rubrics and suites live in versioned plugins, and
+    Core interfaces evolve additively. Experiments pin the plugin versions
+    their pre-registered metrics depend on.
 
 ### Phases
 
@@ -639,9 +670,9 @@ code slice it touches.
 | --- | --- | --- | --- |
 | **E0 Fact ledger** | `[evals] mode` with `off` default; envelope; lanes 1–3; async MCP batcher; families in the table above; `evals.sqlite`; rollups; retention; price table and `cost`; `account_window` history; `lane_health`; `skills.load` inner op | Controller + full Machine release with protocol > 74 | Durable-source families backfilled as far as sources retain; live lanes running ≥ 7 days with drop rate < 0.1% and projector lag < 5 min; A/A on `time_to_first_response` shows no regression |
 | **E1 Engine + registry (drivers)** | `components/evals-stats`, oracle gate, registry with non-outcome metrics, `eval_metric_pack` contract with first-party cache/MCP/tools packs, `evals.*` reads with tier routing, GUI Scorecard (drivers), Metric explorer, Data health | Controller + Web | Oracle gate green; `evals.overview` within query budgets; analytical query max window parameterized |
-| **E2 Labels + budget** | `task_episode`, `eval_scores`, deterministic scorers, implicit feedback, owner labels and governance-plane labeling, budget ledger and eval account pool, `eval_scorer` contract with read leases, first-party judge plugin with blinding and agreement, OEC metrics, GUI Budget | Controller + Web | Outcome coverage ≥ 80% of applicable episodes; judge agreement measured on ≥ 100 owner labels; budget hard-stop and restart tests green |
+| **E2 Labels + budget** | `eval_deriver` contract and first-party episode deriver, `eval_scores`, scorer runtime, first-party deterministic scorers (`content_access: none`), implicit feedback, owner labels and governance-plane labeling, budget ledger and eval account pool, `eval_scorer` contract with read leases, first-party judge plugin with blinding and agreement, OEC metrics, GUI Budget | Controller + Web | Outcome coverage ≥ 80% of applicable episodes; judge agreement measured on ≥ 100 owner labels; budget hard-stop and restart tests green |
 | **E3 Reports + findings + skill** | Report model, snapshots, binding lint, deterministic digest job, findings, `/matrix:evals` (amends `req-g10009` to allow a mode-gated catalog entry), Experiments analysis section, Reports, Findings | Controller + Web | Weekly digest report published automatically; readouts required for live experiment decisions |
-| **E4 Experiments upgrade** | Parameter registry, wired and new layers, forward-compatible layers + SQLite rebuild, `experiment_unit_assignments`, holdouts as exclusion domains, interference rules, multi-arm inference, sequential CS, design-matched inference, standing A/A | Controller + Web; Machine protocol bump for layers that need Machine dispatch | A switchback cache-policy experiment and a paired review-routing experiment each reach a readout |
+| **E4 Experiments upgrade** | Declarative layer/parameter registry bound to fixed hook points, wiring existing and new layers, forward-compatible layers + SQLite rebuild, `experiment_unit_assignments`, holdouts as exclusion domains, interference rules, multi-arm inference, sequential CS, design-matched inference, standing A/A | Controller + Web; Machine protocol bump for layers that need Machine dispatch | A switchback cache-policy experiment and a paired review-routing experiment each reach a readout |
 | **E5 Offline evals** | `eval_suite` contract, first-party suite plugins, Core runner, `eval_trial` pinning, trial fencing and watchdogs, pass^k, GUI Offline evals | Controller + Web | A ≥ 30-task regression suite runs nightly within budget |
 | **E6 Trace mining** | First-party clustering `eval_scorer` plugin under budget and content boundary, cluster → suite promotion with approval | Controller | Cluster precision reported against owner labels |
 
@@ -680,7 +711,7 @@ inference needs are met; E5 requires E2's budget ledger and E4's
   older Machines, which report reduced lane coverage. E4 layers needing
   Machine dispatch add their own protocol version and fail closed on older
   Machines.
-- Plugin contract: `eval_metric_pack`, `eval_scorer` and `eval_suite` are
+- Plugin contract: `eval_metric_pack`, `eval_deriver`, `eval_scorer` and `eval_suite` are
   added to the plugin-contract kind enum with versioned schemas
   (`components/plugin-contract/*.schema.json`); older Controllers reject
   unknown kinds at catalog validation, as for existing kinds.
@@ -885,20 +916,27 @@ governed, budgeted where they spend, and audited.
 
 ### ADDED req-evdpkg: Evals plugins extend only through Core contracts and trust boundaries
 
-Metric packs, content scorers, offline suites and harness adapters,
-exporters and domain views extend Evals as plugins on the existing plugin
-lifecycle. Content scorers run only under a Core budget reservation and a
+Metric packs, derivers, scorers, offline suites and harness adapters,
+exporters, domain views and experiment layer declarations extend Evals as
+plugins on the existing plugin lifecycle; Core holds only mechanisms and
+versioned, additively evolving contracts. Derivers and content-free scorers
+read facts only. Content scorers run only under a Core budget reservation and a
 Core-issued redacted read lease, and return scores and facets only.
 Plugins cannot write owner labels, approve runs, set experiment decisions
 or provide decision-grade estimators; every scorer passes the Core
 calibration gate before entering primary metrics. Snapshots record each
-contributing plugin's identity and generation. Deactivating an Evals
-plugin hides its metrics and capabilities, keeps its facts, and never
-affects experiments or agent turns.
+contributing plugin's identity and generation. Running experiments pin the
+versions of plugins their pre-registered metrics depend on; upgrading or
+deactivating a pinned plugin is refused while the experiment runs, and an
+unavailable pinned plugin yields an inconclusive decision. Deactivating an
+Evals plugin hides its metrics and capabilities, keeps its facts, and never
+affects assignment, exposure or agent turns.
 
 - Verified-by: manual:planned for E2 — test:components/server-runtime/src/server/evals/scorers.rs::plugin_scorer_without_reservation_or_lease_is_refused
 - Verified-by: manual:planned for E2 — test:components/server-runtime/src/server/evals/scorers.rs::plugin_scorer_cannot_emit_owner_labels
 - Verified-by: manual:planned for E1 — test:components/server-runtime/src/server/evals/registry.rs::deactivated_metric_pack_hides_metrics_and_keeps_facts
+- Verified-by: manual:planned for E4 — test:components/store/src/store/experiments/parameters.rs::pinned_plugin_cannot_change_while_experiment_runs
+- Verified-by: manual:planned for E4 — test:components/store/src/store/experiments/parameters.rs::declared_layer_binds_to_existing_hook_point_without_core_change
 
 ## Verification
 
