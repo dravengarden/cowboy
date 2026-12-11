@@ -129,7 +129,7 @@ serialize concurrent refreshes even in one home.
 
 Document translation (Machine protocol 75, `TranslatePortableBlocks`) reuses
 this admission for the Codex route: the exact release must declare
-refresh-free usage and `"translation": "ephemeral_turn"` (Codex 3.6.109), the
+refresh-free usage and `"translation": "ephemeral_turn"` (Codex 3.6.111), the
 collector's `translate` runs one ephemeral read-only turn on a private copy of
 the sealed credential, the account guard is held only while staging and
 rechecking (2 s each), and a per-account translation slot is drained by a
