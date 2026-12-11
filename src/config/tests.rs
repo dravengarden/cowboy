@@ -949,11 +949,47 @@ fn experiments_policy_keys_are_operator_host_only_for_writes_and_null_resets() {
     let fields = schema["fields"].as_array().unwrap();
     for field in fields {
         let key = field["key"].as_str().unwrap();
-        let expected_class = if key.starts_with("experiments.") {
-            "operator_host_only"
-        } else {
-            "standard"
-        };
+        let expected_class =
+            if key.starts_with("experiments.") || key == "diagnostics.signal_source_catalog" {
+                "operator_host_only"
+            } else {
+                "standard"
+            };
         assert_eq!(field["write_class"], expected_class, "key={key}");
     }
+}
+
+#[test]
+fn signal_source_catalog_is_absolute_host_wiring_not_agent_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("matrix-service.toml");
+    let text =
+        "schema = 1\n\n[diagnostics]\nsignal_source_catalog = \"/etc/matrix/log-sources.json\"\n";
+    let report = install(Scope::Service, &path, text).unwrap();
+    assert!(report.is_valid());
+    assert_eq!(
+        report.config.unwrap().get(&schema::SIGNAL_SOURCE_CATALOG),
+        "/etc/matrix/log-sources.json"
+    );
+    let rev = editable(Scope::Service, &path).unwrap()["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for value in [
+        serde_json::json!("/tmp/other.json"),
+        serde_json::Value::Null,
+    ] {
+        let err = patch_checked(
+            Scope::Service,
+            &path,
+            &rev,
+            &serde_json::json!({"diagnostics.signal_source_catalog": value}),
+            || Ok(()),
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "operator_only_setting");
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    let invalid = "schema = 1\n[diagnostics]\nsignal_source_catalog = \"relative.json\"\n";
+    assert!(!install(Scope::Service, &path, invalid).unwrap().is_valid());
 }
