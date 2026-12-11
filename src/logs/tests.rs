@@ -194,6 +194,9 @@ fn concurrent_process_style_writers_keep_all_committed_events() {
 #[test]
 fn symlinks_unknown_schemas_and_public_paths_fail_without_modifying_targets() {
     let (root, store) = fixture();
+    let store_link = root.path().join("linked-store");
+    std::os::unix::fs::symlink(&store.directory, &store_link).unwrap();
+    assert!(SqliteStore::open(store_link, false).is_err());
     let outside = root.path().join("outside");
     std::fs::write(&outside, b"private").unwrap();
     std::os::unix::fs::symlink(

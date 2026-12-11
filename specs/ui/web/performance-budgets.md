@@ -140,6 +140,7 @@ Source: `web/src/services/performanceMonitor.ts`,
 `docs/client-opentelemetry.md`.
 
 - Verified-by: `check:desktop-performance-ab`
+- Verified-by: `check:logs-conformance`
 - Verified-by: `test:tools/frontend-performance-contract_test.ts::each frontend operation is documented, admitted, reported and exercised by a browser fixture`
 - Verified-by: `test:tools/frontend-performance-contract_test.ts::the optional stall capability is live and principal-bound, and observed durations keep their phase`
 - Verified-by: `manual:Inspect aggregate retention and A/B receipts for the exact admitted host/build before expanding field scope.`

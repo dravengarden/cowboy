@@ -132,19 +132,7 @@ impl Capture {
         }
     }
     fn failed(&self, error: &anyhow::Error) {
-        let kind = if let Some(rusqlite::Error::SqliteFailure(code, _)) =
-            error.downcast_ref::<rusqlite::Error>()
-        {
-            format!("sqlite_{:?}", code.code)
-        } else if let Some(error) = error.downcast_ref::<std::io::Error>() {
-            format!("io_{:?}", error.kind())
-        } else if error.is::<super::storage::Busy>() {
-            "store_busy".into()
-        } else if error.is::<serde_json::Error>() {
-            "invalid_configuration".into()
-        } else {
-            "storage_integrity_or_policy".into()
-        };
+        let kind = super::storage::write_error_kind(error);
         *self.last_failure.lock() = Some(kind.clone());
         let count = self.failures.fetch_add(1, Ordering::Relaxed) + 1;
         if count.is_power_of_two() {

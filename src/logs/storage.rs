@@ -162,6 +162,23 @@ impl std::fmt::Display for Busy {
     }
 }
 impl std::error::Error for Busy {}
+
+/// Type-only diagnostics: SQLite messages and I/O context can carry paths or
+/// record contents. Keep those out of the telemetry failure warning.
+pub(crate) fn write_error_kind(error: &anyhow::Error) -> String {
+    if let Some(rusqlite::Error::SqliteFailure(code, _)) = error.downcast_ref::<rusqlite::Error>() {
+        format!("sqlite_{:?}", code.code)
+    } else if let Some(error) = error.downcast_ref::<std::io::Error>() {
+        format!("io_{:?}", error.kind())
+    } else if error.is::<Busy>() {
+        "store_busy".into()
+    } else if error.is::<serde_json::Error>() {
+        "invalid_configuration".into()
+    } else {
+        "storage_integrity_or_policy".into()
+    }
+}
+
 impl Drop for Lock {
     fn drop(&mut self) {
         let _ = fs2::FileExt::unlock(&self.0);
@@ -228,6 +245,15 @@ impl SqliteStore {
             directory.is_absolute() && directory.file_name().is_some(),
             "log directory must be an absolute child directory"
         );
+        // A configured data-directory alias (e.g. /var/lib/matrix) can be a
+        // symlink. SQLite NOFOLLOW rejects links anywhere in a database path,
+        // not just its filename. Resolve only the parent; the store directory
+        // itself and all its files must still pass the private, link-free checks.
+        let directory = directory
+            .parent()
+            .unwrap()
+            .canonicalize()?
+            .join(directory.file_name().unwrap());
         if create && !directory.try_exists()? {
             match fs::DirBuilder::new().mode(0o700).create(&directory) {
                 Ok(()) => {}
