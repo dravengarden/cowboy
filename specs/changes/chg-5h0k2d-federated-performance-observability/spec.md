@@ -53,13 +53,14 @@ Queue submissions with notify were accepted for:
 | Owner/session | Boundary |
 | --- | --- |
 | `sess-q25qeb5x` / chg-kaszke | Client process memory/CPU/IO, memory ceilings, device evidence and repeat-cycle locks. Consume its signal catalog and capability/coverage, don't alter measurements or ceiling policy. |
-| `sess-9w3615m6` | Server CPU/memory/IO/PSI/tokio/SQLite IO and collection/profiling requests to Clio; host collectors to Columbus. Boundary clarification queued: this change alone owns the generic Clio **query/trace** request. |
+| `sess-9w3615m6` | Server process/runtime/channel/DB and owned-unit instruments, resource budget/verdict/cohort/alert rules, host-infrastructure requirements to Columbus (not implementation). This change alone owns generic Clio **query/trace** requests. Neither needs a Clio host collector or profile feature. Producer/consumer boundary acknowledged; interface handoff queued with notify. |
 | `sess-8xtekz5t` / chg-mtg03g, chg-q9hvcn/chg-s8y7kc | SQLite scheduling and field-evidence reliability. Reuse interval markers and attributed evidence. |
 | `sess-ch2s8zn5` (created in Clio workspace; initial prompt `initial:sess-ch2s8zn5`, notify accepted) | Generic, versioned offline caller query/trace/metric-interval/aggregate interface: exact IDs and bounded windows, stable keys/continuations, per-source coverage and clock metadata, mergeable results; distinct output vs work caps, tests across rotation and stopped collector. Clio owner must approve its own new contracts. No consumer topology, auth, client ingest, skew algorithm, resource collection/profiling, forwarding or deployment. |
 
 Do not modify the neighbors' in-flight packages or collector code. Catalog their
 accepted signals only after their own gates; unsupported signals are absent with
-a reason. No invented resource thresholds. Existing frontend aggregate pilot,
+a reason. The resource producer owns aggregate and verdict/alert policy,
+not this query plane. No invented resource thresholds or duplicate alerts. Existing frontend aggregate pilot,
 retention, cohort and no-raw-page rules (`req-qqtn73`, `req-9f6aka`),
 client failure spool and SQLite measurement semantics remain unchanged. This
 proposal adds separate bounded timing projections, not raw frontend
@@ -110,7 +111,13 @@ endpoint; Clio requires no client-specific ingest feature. Do not move
 existing evidence, replace its writer, centralize trace forwarding or depend on
 Clio serve for offline reads. One authoritative source per population; any
 temporary migration shadow is labelled and excluded from aggregation.
-Existing optional external egress policy is unchanged.
+Existing optional external egress policy is unchanged. No Clio-specific client
+SDK. Generic Clio's current metric interval contract (req-b20004 at 64983279)
+accepts gauges, delta sums and delta explicit/exponential histograms, not
+cumulative streams. Keep Matrix's retained OTLP temporality and existing
+reader semantics; emit only supported standard OTLP into a generic sink,
+never silently feed cumulative counts or reinterpret unsupported points.
+This is an adapter compatibility boundary, not a new Clio ingest request.
 
 Define a local read adapter (Matrix-owned typed query, result, source ID,
 capabilities). Only configured source aliases; support Matrix OTLP SQLite
@@ -123,6 +130,28 @@ scrape provenance and coverage; an overlapping mirrored source is not
 independent evidence. Retain quantities/units/source semantics, not a new
 event store. Querying the colocated Controller and Hawk Machine must not count
 one physical store twice.
+
+**Producer / consumer interface.** Map the accepted producer catalog into
+the finite query catalog rather than prescribing a second on-disk schema:
+stable metric ID and measurement revision, kind/unit/temporality and reset
+identity, origin/storage/clock basis, interval endpoints and cadence,
+bounded role/Machine/build/client-kind/engine/lane dimensions, mergeable
+population statistics, expected/sample/observed/lost/missing interval
+coverage, capability and allowed aggregation/comparison, and accepted
+budget/verdict/alert rule references. A producer may expose a bounded aggregate
+projection instead of raw rows. If a field or merge representation is
+unsupported, preserve its limitation; do not invent a value or verdict.
+Private owner-authorized span/log evidence references may identify
+session/incarnation/execution/connection/turn; those identities do not label
+resource metric series or enter shared aggregate cache keys as user dimensions.
+Join the resource producer, chg-q9hvcn frontend aggregate evidence and
+chg-kaszke client-resource evidence only at the **display/correlation** axis.
+Each has its own resolved windows, expected interval/sample denominators,
+capabilities, coverage and predicates; query separately where needed, report
+the actual resolved interval per track. Do not force a common sampling grid,
+recompute producer verdicts against another cohort, or use the RUM evidence
+window as a resource ceiling denominator. The find/compare primitives consume
+accepted budget/breach/alert evidence; they do not define a new alert policy.
 
 ### Origin, correlation and capture
 
@@ -141,7 +170,7 @@ client-reported provenance as such; it cannot establish host/session authority.
 
 Use W3C v00 sampled trace/span/parent (links where true asynchronous relation)
 from the existing carrier, plus Controller-established scope and exact owned
-session incarnation/agent, connection and turn or client command ID where
+session incarnation/agent, execution instance, connection and turn or client command ID where
 actually bound. IDs are correlation, **never** authorization. Legacy
 `s:<session>` anomaly/incident trace hints remain hints, not W3C IDs. Model
 resource tracks by finite dimensions (role, build, machine, client kind,
@@ -347,6 +376,9 @@ global top-K from truncated per-source top-K, no conflation of cumulative
 epochs, mirrored copies, Blink/WebKit, active/boot or sampled vs full
 denominators. If complete candidate group merge is too expensive, return
 per-source results or partial/unsupported, not an invented global rank.
+For SQLite distributions retain req-y10003 (global/detail pairing,
+per-series cumulative differences and resets, exact min/max and unknown
+overflow percentiles; pre-window baseline is not a counted sample).
 Do not zero-fill absent resource points or re-bin a bucket whose time or
 histogram semantics cannot be established. Compare compatible cohorts
 only; match workload/capture conditions and use existing SLO gates
@@ -398,7 +430,10 @@ what remains a hypothesis, test/commit/activation receipts. Do not infer
 causation merely from same-time spikes. If not reproducible or insufficient
 coverage, report gap/evidence, not another speculative fix. No automated
 production profile or telemetry widening; future on-demand profiling is an
-explicit effect with a separate approved scope, never a hidden read.
+explicit effect with a separate approved scope, never a hidden read. It
+may retain separately capped Matrix profile artifacts with scoped,
+reauthorized links from diagnostic events, not embed large profiles in
+query pages or add a Clio profile dependency.
 
 ## Migration / Compatibility
 
@@ -458,7 +493,9 @@ Matrix adapts retained formats without dual counting, remote database copies,
 mandatory trace warehouse or changing outbound delivery policy. Identify
 origin, storage source, record key, service/process/build/client-kind,
 capabilities and time basis where proven; absent provenance is unknown.
-Only finite metric labels; content-free scoped detail, no raw page OTLP.
+Only finite metric labels; content-free scoped detail, no raw page OTLP. Respect adapter temporality (generic Clio currently
+gauges and delta sums/histograms only); preserve the existing Matrix reader
+semantics and use official OTLP interfaces, not a private SDK.
 
 - Verified-by: manual:Planned source conformance fixture (Matrix SQLite, UI aggregate/anomaly, generic Clio, same-store co-location and mirrored-source dedup); prove existing writers and policies unchanged.
 
@@ -549,8 +586,14 @@ unknown-as-zero, inferred absence from sampled traces or global rank from
 omitted groups. Compute comparisons/aggregates only for compatible cohorts,
 units, revisions and disjoint mergeable populations; retain whole bucket
 counts/metadata, not averaged p95s. Preserve existing population/SLO gates
-and SQLite sampled/observed intervals. Unsupported or unverified evidence
-is explicit; resource ceiling ownership stays with its accepted spec.
+and SQLite sampled/observed intervals (including req-y10003 aggregate
+semantics). Map accepted producer metric/revision, units, temporality,
+intervals, allowed dimensions, capability, coverage, merge rules and
+verdict refs into the query catalog. Resource, RUM and client-resource
+windows/denominators remain independent, aligned only for display and
+correlation, not a shared verdict population. Unsupported or unverified
+evidence is explicit; resource budget/cohort/verdict/alert ownership stays
+with the accepted producer spec.
 
 - Verified-by: manual:Planned mixed complete/partial/offline/unverified source fixtures, duplicate/conflicting spans, compatible/incompatible histograms/delta resets, gauge and ranking semantics, engine/build separation and SQLite observation gaps.
 
@@ -582,6 +625,8 @@ capture off/on before enabling new paths (zero added long tasks, existing
 paired latency bounds), bound server reader/sampler perturbation under
 representative streaming/heartbeat/Store workload. No unapproved Machine
 or Provider release, capture/profiling effect or host collector change.
+Any future separately approved profile uses capped Matrix artifacts and
+scoped references, no Clio profiling dependency.
 Record complete gate on exact integrated commit, component activation,
 actual source/build/device coverage and remaining unmeasured gaps.
 
