@@ -1348,13 +1348,13 @@ for an accepted mutation-writer floor.
 | --- | --- | --- | --- | --- | --- |
 | 1 | `bdf783b3f046921e510b102df3f28b26cfdaeefc` | check-compact passed (5,804 + 1,521 Rust tests; PG/SQLite; process-local fixture and fail-closed startup) | `1796913938193619342-bdf783b3f046` | `60cab4463af2315bb7b4af89d463d77df1f787ca` (inert schema only; actual predecessor/upgrade/downgrade/re-upgrade binary cycle passed on isolated PG and SQLite) | 2026-12-10 14:56 UTC: 1,114 cold / 87 resident; hydration machine_inventory=1, errors=0; RSS 410 MiB, peak 453 MiB; restore 4,750 ms, listening 6,458 ms; all four Machines online, no admission anomaly |
 | 2a | `352409c3f7ec2b1c875f9703959fbd37ca178659` | check-compact passed (5,807 + 1,521 Rust tests; both DBs, sustained failure A / real WS withdrawal B ACK) | `1796915395717138132-352409c3f7ec` | `e108a446812d7df39bc4cf2cc5c8a427d73a562b` (actual predecessor; isolated binary downgrade/re-upgrade PG and SQLite passed against both phase 1 and actual predecessor; no new authoritative format) | 2026-12-10 15:19 UTC: 1,113 cold / 90 resident; machine_inventory=1, no other hydration/error; RSS 422 MiB, peak 456 MiB; restore 2,862 ms, listening 3,952 ms; persistence healthy, no dropped/failed/retained writes, all four Machines online, no admission anomaly |
-| 5a (inactive compatibility) | `3242c2ff0` reviewed substrate fixes integrated with `80e30835a`; further journal/ACP diagnostic on task branch | exact integrated check-compact passed (5,943 + 1,560 Rust tests, plus 177 feature tests); producer capability blocker below | none | unchanged; no active writer floor; retained pin not advanced | not activated; no new format, custody ACK, or runtime authority in production |
-| 2b | not integrated or activated | inactive conversion pending; active coupled gate required | none | unchanged; no active writer floor | no production changes |
-| 2 | pending | inactive compatibility gate pending | pending | first active writer floor at coupled cutover | pending |
-| 3 | pending | pending | pending | accepted format capability before writes | pending |
-| 4 | pending | pending | pending | accepted format capability before writes | pending |
-| 5b + active 5a/2b/2/3 | pending | coupled gate pending | pending | exact capable writer/consumer floor before writes | pending |
-| 6 | pending | pending | pending | accepted format capability before writes | pending |
+| 5a (paused, inactive branch only) | `4e93c7c10` review fixes, bounded Session journal and ACP serial-dispatch diagnostic; integrated `80e30835a` | exact integrated check-compact passed (5,945 + 1,561 Rust tests, plus 177 feature tests); owner deferred cutover | none | unchanged; no active writer floor; retained pin not advanced by this task | no phase-5 production activation; see pause decision and resume triggers below |
+| 2b | deferred by owner | no further coupled implementation planned | none | unchanged; no active writer floor | no production changes |
+| 2 | deferred | not attempted | none | unchanged | no production changes |
+| 3 | deferred | not attempted | none | unchanged | no production changes |
+| 4 | deferred | not attempted | none | unchanged | no production changes |
+| 5b + active 5a/2b/2/3 | deferred | not attempted | none | unchanged | no production changes |
+| 6 | deferred | not attempted | none | unchanged | no production changes |
 
 ## Acceptance and adversarial tests
 
@@ -1771,7 +1771,7 @@ eligible ACP producer for the active cutover. Inactive scaffolding alone
 cannot unblock the original active 2b transport blocker, and advancing
 the only accepted worker pin now would not install the missing capability.
 
-**Proposed amendment for owner decision:** insert an explicit Provider/ACP
+**Historical proposed amendment (not accepted):** insert an explicit Provider/ACP
 source-capability prerequisite before the single retained-worker maintenance
 boundary. Negotiate credit *at the Provider producer*, with credit reserved
 before reliable output, bounded in-flight publication and independently
@@ -1786,6 +1786,52 @@ sequencing/scope decision: the former changes the Provider transport
 contract, and the latter leaves the original active blocker outstanding.
 No new Provider pin, worker pin, Controller activation, Machine maintenance,
 or custody writes have been attempted on this checkpoint.
+
+**Owner pause decision (2026-12-11).** Option 2 accepted: defer the
+coupled active mutation-authority cutover. Do not pursue the Provider/ACP
+source-credit prerequisite or further phase-5 implementation. Retain the
+reviewed inactive substrate on the task branch only. The current default
+branch (`80e30835a`) contains none of the phase-5a custody wire, spool or
+ordered-ingress modules; Runtime protocol remains 12. No new format or
+custody ACK is active, no Controller/Machine activation or retained worker
+pin advance is authorized by this task, and no new rollback floor is
+established. Phases 1 and 2a remain the accepted production checkpoints.
+Fix observed defects with narrowly scoped point fixes rather than treating
+unrealized design risks as work to implement.
+
+Resume the larger authority work only on renewed owner direction supported
+by either of these observed production triggers:
+
+1. An incident demonstrates cross-Session stalls attributable to one
+   Session's Store or event backlog (with affected Sessions, timestamps,
+   queued/committed work and causal evidence, rather than a synthetic
+   reproduction alone).
+2. The cost of maintaining point fences becomes unsustainable, evidenced
+   by repeated production regressions or measured operational/maintenance
+   cost that cannot reasonably be handled with localized fixes.
+
+The diagnostic
+`custody_acp_ordered_callback_blocks_permission_under_reliable_pressure`
+remains evidence of the paused proposal's implementation constraint, not
+a production failure. A future resume must revisit the exact peer and
+backpressure contract rather than enabling the stored scaffolding.
+
+**Pause-time production observation (Hawk, 2026-12-11 00:57 UTC).**
+Read-only metrics: 1,144 cold / 79 resident, seven hydrations since process
+start (machine_inventory=1, runtime_command=3, websocket_command=3), zero
+hydration errors; persistence healthy, no pending, dropped, failed or
+retained writes. Controller RSS about 325 MiB (process high-water about
+459 MiB); health OK. The live journal since 2026-12-10 15:19 UTC contains
+four peer-watch prompt-evidence barrier timeouts, including three for the
+same target at 22:07:27–42; a completion notice for that target was queued
+at 22:35:17. The existing fallback is a five-second global Store barrier
+(`peer_notices.rs:411-423`), so the smallest follow-up on recurrence is
+a target-scoped durable evidence fence, retaining retry on uncertainty.
+The journal also contains transient SQLite acquire waits over two seconds
+(maximum 6.46 s); their causal relationship to any Session backlog has not
+been established. Neither observation establishes a cross-Session stall
+caused by one Session, nor an unsustainable point-fence maintenance cost.
+No new phase-5 work is justified by this snapshot.
 
 Open design decisions for the next review (not omissions of findings):
 choose the exact representation of the durable revision/receipt and
