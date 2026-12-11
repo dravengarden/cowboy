@@ -213,7 +213,9 @@ pub(super) fn unowned_worker_sessions(
                 continue;
             }
         };
-        if !names.contains(&command.as_slice()) {
+        // Truncate both sides: an observed name longer than the platform
+        // limit must never silently miss. Arguments still decide a match.
+        if !names.contains(&command_name(&command, limit)) {
             continue;
         }
         let arguments = match table.arguments(pid) {

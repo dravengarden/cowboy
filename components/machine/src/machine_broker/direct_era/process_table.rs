@@ -17,7 +17,8 @@ pub(in crate::machine_broker) trait ProcessTable: Send + Sync {
     fn arguments(&self, pid: u32) -> io::Result<Option<Vec<OsString>>>;
     /// Whether a process whose identity could not be read is still alive.
     fn alive(&self, pid: u32) -> io::Result<bool>;
-    /// Bytes of the kernel's command name (Linux 15, macOS `MAXCOMLEN` 16).
+    /// Observable bytes of the kernel's command name (Linux 15, macOS
+    /// `MAXCOMLEN - 1` = 15).
     fn command_name_limit(&self) -> usize;
 }
 
@@ -179,26 +180,50 @@ mod macos {
     /// `PROC_UID_ONLY` from `<sys/proc_info.h>`: the kernel filters by uid.
     const PROC_UID_ONLY: u32 = 4;
 
+    /// libproc reports failure as a zero count, possibly without errno.
+    fn libproc_error(call: &str) -> io::Error {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error().is_some_and(|code| code != 0) {
+            error
+        } else {
+            io::Error::other(format!("{call} failed"))
+        }
+    }
+
+    /// Bounded growth: a table that keeps filling the buffer is never proof.
+    const PID_LIST_ATTEMPTS: usize = 8;
+
     fn pids(uid: u32) -> io::Result<Vec<u32>> {
+        const SLOT: usize = std::mem::size_of::<libc::c_int>();
         // SAFETY: a null buffer asks only for the required byte count.
         let needed = unsafe { libc::proc_listpids(PROC_UID_ONLY, uid, std::ptr::null_mut(), 0) };
         if needed <= 0 {
-            return Err(io::Error::last_os_error());
+            return Err(libproc_error("proc_listpids"));
         }
-        let capacity = usize::try_from(needed).map_err(io::Error::other)? / 4 + 64;
-        let mut pids = vec![0 as libc::c_int; capacity];
-        let bytes = libc::c_int::try_from(capacity * 4).map_err(io::Error::other)?;
-        // SAFETY: the buffer holds `bytes` bytes of `c_int` slots.
-        let written =
-            unsafe { libc::proc_listpids(PROC_UID_ONLY, uid, pids.as_mut_ptr().cast(), bytes) };
-        if written < 0 {
-            return Err(io::Error::last_os_error());
+        let mut capacity = usize::try_from(needed).map_err(io::Error::other)? / SLOT + 64;
+        for _ in 0..PID_LIST_ATTEMPTS {
+            let mut pids = vec![0 as libc::c_int; capacity];
+            let bytes = libc::c_int::try_from(capacity * SLOT).map_err(io::Error::other)?;
+            // SAFETY: the buffer holds `bytes` bytes of `c_int` slots.
+            let written =
+                unsafe { libc::proc_listpids(PROC_UID_ONLY, uid, pids.as_mut_ptr().cast(), bytes) };
+            if written <= 0 {
+                return Err(libproc_error("proc_listpids"));
+            }
+            if written >= bytes {
+                // A full buffer may have been truncated silently.
+                capacity *= 2;
+                continue;
+            }
+            pids.truncate(usize::try_from(written).map_err(io::Error::other)? / SLOT);
+            return Ok(pids
+                .into_iter()
+                .filter_map(|pid| u32::try_from(pid).ok().filter(|pid| *pid != 0))
+                .collect());
         }
-        pids.truncate(usize::try_from(written).map_err(io::Error::other)? / 4);
-        Ok(pids
-            .into_iter()
-            .filter_map(|pid| u32::try_from(pid).ok().filter(|pid| *pid != 0))
-            .collect())
+        Err(io::Error::other(
+            "process table kept growing during enumeration",
+        ))
     }
 
     /// `Ok(None)` once the process is gone; zombies are reported as gone.
@@ -219,6 +244,9 @@ mod macos {
         };
         if written == size {
             return Ok((info.pbsi_status != libc::SZOMB).then_some(info));
+        }
+        if written > 0 {
+            return Err(io::Error::other("short process information"));
         }
         let error = io::Error::last_os_error();
         if gone(&error) { Ok(None) } else { Err(error) }
@@ -335,7 +363,8 @@ mod macos {
         }
 
         fn command_name_limit(&self) -> usize {
-            libc::MAXCOMLEN
+            // XNU NUL-terminates `pbsi_comm[MAXCOMLEN - 1]`.
+            libc::MAXCOMLEN - 1
         }
     }
 }

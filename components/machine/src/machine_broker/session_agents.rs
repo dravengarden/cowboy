@@ -980,16 +980,23 @@ mod tests {
     /// A process whose command name and arguments carry this broker's worker
     /// identity, as a worker an earlier broker started without a record.
     fn identity_worker(broker: &Broker, session: &str) -> tokio::process::Command {
-        use std::os::unix::fs::PermissionsExt as _;
+        // The kernel names a process after the executed file. A script would
+        // be named after its interpreter on macOS, so copy a real shell under
+        // the worker name; `arg0` keeps a multi-call shell in its sh role.
         let bin = broker.args.socket.with_file_name("predecessor-bin");
-        let script = bin.join("cowboy-acp-worker");
-        if !script.exists() {
+        let worker = bin.join("cowboy-acp-worker");
+        if !worker.exists() {
             std::fs::create_dir_all(&bin).unwrap();
-            std::fs::write(&script, "#!/bin/sh\nread line\n").unwrap();
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let shell = ["/bin/bash", "/bin/sh"]
+                .into_iter()
+                .find(|shell| Path::new(shell).exists())
+                .unwrap();
+            std::fs::copy(shell, &worker).unwrap();
         }
-        let mut command = tokio::process::Command::new(script);
+        let mut command = tokio::process::Command::new(worker);
         command
+            .arg0("sh")
+            .args(["-c", "read line", "cowboy-acp-worker"])
             .arg("--socket")
             .arg(&broker.args.socket)
             .arg("--session-id")
@@ -2049,11 +2056,15 @@ mod tests {
         assert!(scan(&table).is_err());
         table.gone.lock().insert(41);
         assert!(scan(&table).unwrap().is_empty());
-        // Command names truncated to the platform length match.
+        // Command names truncated to the observable platform length (Linux
+        // 15 bytes, macOS `MAXCOMLEN - 1` = 15) match the 17-byte worker
+        // basenames; an observed name longer than the limit never misses.
         for (limit, command, matches) in [
             (15, "cowboy-acp-work", true),
-            (16, "cowboy-acp-worke", true),
+            (15, "matrix-acp-work", true),
+            (15, "cowboy-acp-worker", true),
             (15, "cowboy-acp-wor", false),
+            (14, "cowboy-acp-work", true),
             (16, "cowboy-acp-work", false),
         ] {
             let table = FakeTable::new(limit);
