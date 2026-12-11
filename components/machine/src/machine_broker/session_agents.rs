@@ -2378,6 +2378,13 @@ mod tests {
                     .fail_confirm
                     .lock()
                     .insert("fixture".into());
+            } else {
+                // Spawn returns at the shell's exec; wait for its fork.
+                let procs = guard.identity().directory.join("cgroup.procs");
+                wait_until(|| {
+                    std::fs::read_to_string(&procs).is_ok_and(|procs| procs.lines().count() >= 2)
+                })
+                .await;
             }
             child.kill().await.unwrap();
             wait_until(|| !next.direct_worker_pids.lock().contains_key("fixture")).await;
