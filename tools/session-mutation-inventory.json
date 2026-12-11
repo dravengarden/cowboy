@@ -2426,6 +2426,9 @@
     "call:set_status": 1,
     "call:update_session_cwd": 1
   },
+  "src/usage/eval_snapshots.rs": {
+    "call:insert_eval_account_window": 1
+  },
   "src/usage/execution.rs": {
     "call:set_usage_execution_machine": 1
   },
