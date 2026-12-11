@@ -555,6 +555,31 @@ pub fn prompt_content(
     cmid: Option<&str>,
     blocks: Vec<agent_client_protocol::v1::schema::ContentBlock>,
 ) -> Result<Vec<serde_json::Value>, String> {
+    let (content, sizes) = prompt_content_with_sizes(hub, id, cmid, blocks)?;
+    if sizes.iter().any(|(_, count)| count.is_some())
+        && crate::store::eval_facts::capture::enabled()
+        && let Some(info) = hub.session_info(id)
+    {
+        for (component, bytes) in sizes {
+            if let Some(bytes) = bytes {
+                crate::store::eval_facts::capture::observations::prompt_footprint(
+                    &info.meta, component, bytes,
+                );
+            }
+        }
+    }
+    Ok(content)
+}
+
+type PreambleSizes = [(&'static str, Option<usize>); 2];
+
+fn prompt_content_with_sizes(
+    hub: &crate::core::Hub,
+    id: &str,
+    cmid: Option<&str>,
+    blocks: Vec<agent_client_protocol::v1::schema::ContentBlock>,
+) -> Result<(Vec<serde_json::Value>, PreambleSizes), String> {
+    let mut sizes = [("session_preamble", None), ("renewal_preamble", None)];
     let mut recorded_preambles = Vec::new();
     let mut json_blocks: Vec<serde_json::Value> = blocks
         .into_iter()
@@ -567,6 +592,7 @@ pub fn prompt_content(
     }
     // Honor any already-claimed pre-upgrade carrier preamble without stranding links.
     if let Some(text) = preamble(hub, id, cmid)? {
+        sizes[0].1 = Some(text.len());
         recorded_preambles.push(text.clone());
         json_blocks.insert(
             0,
@@ -579,6 +605,7 @@ pub fn prompt_content(
     if !is_command_blocks(&json_blocks)
         && let Some(text) = renewal_preamble(hub, id)
     {
+        sizes[1].1 = Some(text.len());
         recorded_preambles.push(text.clone());
         json_blocks.insert(
             0,
@@ -591,7 +618,7 @@ pub fn prompt_content(
     {
         hub.record_generated_preambles(id, cid, recorded_preambles);
     }
-    Ok(json_blocks)
+    Ok((json_blocks, sizes))
 }
 
 /// Applied only to the admitted message. Retries with its cmid get identical
@@ -814,7 +841,7 @@ mod tests {
                     idle_ms: 2 * 3_600_000,
                     context_used: 300_000,
                     digest: crate::context_rollover::Digest {
-                        first_request: Some("ship the feature".into()),
+                        first_request: Some("ship the feature ✓".into()),
                         recent_requests: vec!["now fix the test".into()],
                         last_reply: Some("I changed x".into()),
                     },
@@ -831,12 +858,25 @@ mod tests {
         assert!(preamble.contains("<first_request>\nship the feature"));
         assert!(preamble.ends_with("</system-reminder>"));
         // Any prompt, whatever its cmid, carries it; a slash command does not.
-        let content =
-            prompt_content(&hub, "destination", Some("c-1"), vec![text("hello")]).unwrap();
+        let (content, sizes) =
+            prompt_content_with_sizes(&hub, "destination", Some("c-1"), vec![text("hello")])
+                .unwrap();
         assert_eq!(content[0]["text"], serde_json::json!(preamble));
-        let command =
-            prompt_content(&hub, "destination", Some("c-2"), vec![text("/compact")]).unwrap();
+        assert_eq!(
+            sizes,
+            [
+                ("session_preamble", None),
+                ("renewal_preamble", Some(preamble.len()))
+            ]
+        );
+        let (command, sizes) =
+            prompt_content_with_sizes(&hub, "destination", Some("c-2"), vec![text("/compact")])
+                .unwrap();
         assert_eq!(command.len(), 1);
+        assert_eq!(
+            sizes,
+            [("session_preamble", None), ("renewal_preamble", None)]
+        );
         // A returned prompt is requeued without it.
         assert_eq!(
             without_preamble(&hub, "destination", Some("c-1"), content),

@@ -107,6 +107,7 @@ pub struct McpArgs {
 
 mod binding;
 mod discovery;
+pub use discovery::resident_footprint;
 mod observation;
 mod overflow;
 mod problems;

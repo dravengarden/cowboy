@@ -136,6 +136,7 @@ pub(super) async fn read(
         exposure: manifest::exposure(state, meta),
         observed_ops: parking_lot::Mutex::new(Vec::new()),
         observed_help_topic: parking_lot::Mutex::new(None),
+        observed_skills: parking_lot::Mutex::new(Vec::new()),
         observed_paginated: std::sync::atomic::AtomicBool::new(false),
         reserved_relays: parking_lot::Mutex::new(Vec::new()),
         unresolved_notice_settlements: parking_lot::Mutex::new(Vec::new()),
@@ -150,15 +151,18 @@ pub(super) async fn read(
             json!(unresolved),
         );
     }
-    let observed_ops = host.observed_ops.lock().clone();
-    let observed_help_topic = host.observed_help_topic.lock().clone();
+    let telemetry = experiments_runtime::ReadTelemetry {
+        ops: std::mem::take(&mut *host.observed_ops.lock()),
+        help_topic: host.observed_help_topic.lock().take(),
+        paginated: host
+            .observed_paginated
+            .load(std::sync::atomic::Ordering::Relaxed),
+        skills: std::mem::take(&mut *host.observed_skills.lock()),
+    };
     experiments_runtime::record_cowboy_read_telemetry(
         state,
         meta,
-        observed_ops,
-        observed_help_topic,
-        host.observed_paginated
-            .load(std::sync::atomic::Ordering::Relaxed),
+        telemetry,
         active_assignment.as_ref(),
         &value,
         started.elapsed(),
@@ -219,6 +223,7 @@ struct SessionHost<'a> {
     ledger: &'a Ledger,
     exposure: crate::agent_api::HelpExposure,
     observed_ops: parking_lot::Mutex<Vec<String>>,
+    observed_skills: parking_lot::Mutex<Vec<skills_reads::SkillRead>>,
     observed_help_topic: parking_lot::Mutex<Option<String>>,
     observed_paginated: std::sync::atomic::AtomicBool,
     reserved_relays: parking_lot::Mutex<Vec<String>>,
@@ -359,7 +364,7 @@ impl Host for SessionHost<'_> {
         match op {
             op if op.starts_with("code.") => self.code(op, &args).await,
             op if op.starts_with("skills.") => {
-                skills_reads::read(self.state, self.meta, op, &args).await
+                skills_reads::read(self.state, self.meta, op, &args, &self.observed_skills).await
             }
             "session.event" | "sessions.event" | "session.search" | "sessions.search"
             | "session.history" | "sessions.history" => {

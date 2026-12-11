@@ -13,6 +13,10 @@
 use super::*;
 use crate::context_rollover::{Policy, Rollover};
 use crate::logs::wait_cache::{self, Fields};
+use crate::store::eval_facts::capture::{
+    self,
+    observations::{SessionContext, cache_event},
+};
 
 /// Prompts after at least this much idle are measured, renewed or not, so a
 /// renewal's first turn can be compared with ordinary cold resumes.
@@ -150,6 +154,16 @@ fn measure(
     idle_ms: u64,
     outcome: &str,
 ) {
+    if capture::enabled() {
+        cache_event(
+            SessionContext::from_meta(meta),
+            "rollover_decision",
+            Some(cmid),
+            outcome,
+            Some(meta.context_used),
+            Some(idle_ms),
+        );
+    }
     tracing::info!(
         target: "cowboy::evidence",
         event_name = signal_codes::SignalCode::CowboyContextRolloverDecision.as_str(),
@@ -189,7 +203,7 @@ fn measure(
     );
 }
 
-fn first_turn(session: &str, usage: Option<&crate::agent_model::TurnUsage>) {
+fn first_turn(hub: &Hub, session: &str, seq: u64, usage: Option<&crate::agent_model::TurnUsage>) {
     let pending = {
         let mut pending = PENDING.lock();
         if !pending.get(session).is_some_and(|known| known.armed) {
@@ -200,6 +214,26 @@ fn first_turn(session: &str, usage: Option<&crate::agent_model::TurnUsage>) {
     let Some(pending) = pending else {
         return;
     };
+    if capture::enabled() {
+        let mut context = hub.session_info(session).map_or_else(
+            || SessionContext::identified(session),
+            |info| SessionContext::from_meta(&info.meta),
+        );
+        context.envelope.provider = Some(pending.provider.clone());
+        context.envelope.turn_seq = i64::try_from(seq).ok();
+        cache_event(
+            context,
+            "rollover_first_turn",
+            Some(&seq),
+            if usage.is_some() {
+                "usage"
+            } else {
+                "usage_unknown"
+            },
+            usage.map(|usage| usage.input_tokens),
+            Some(pending.idle_ms),
+        );
+    }
     tracing::info!(
         target: "cowboy::evidence",
         event_name = signal_codes::SignalCode::CowboyContextRolloverFirstTurn.as_str(),
@@ -334,6 +368,7 @@ async fn hibernate_before_dispatch(
                         .connection_supports_hibernation_epoch(connection)
                 },
             );
+            record_hibernation(meta, result.is_ok(), idle_ms);
             tracing::info!(
                 target: "cowboy::evidence",
                 event_name = signal_codes::SignalCode::CowboyContextRolloverHibernate.as_str(),
@@ -545,6 +580,11 @@ async fn evaluate_hibernate_candidate(state: &AppState, meta: crate::core::Sessi
     } else {
         admit()
     };
+    record_hibernation(
+        &fresh_info.meta,
+        result.is_ok(),
+        u64::try_from(fresh_idle.as_millis()).unwrap_or(u64::MAX),
+    );
     tracing::info!(
         target: "cowboy::evidence",
         event_name = signal_codes::SignalCode::CowboyContextRolloverHibernate.as_str(),
@@ -556,6 +596,19 @@ async fn evaluate_hibernate_candidate(state: &AppState, meta: crate::core::Sessi
         context_used = fresh_info.meta.context_used,
         "hibernating an idle worker"
     );
+}
+
+fn record_hibernation(meta: &crate::core::SessionMeta, requested: bool, idle_ms: u64) {
+    if capture::enabled() {
+        cache_event(
+            SessionContext::from_meta(meta),
+            "rollover_hibernate",
+            None::<&str>,
+            if requested { "requested" } else { "refused" },
+            Some(meta.context_used),
+            Some(idle_ms),
+        );
+    }
 }
 
 /// Hibernate live workers whose cache has expired under their policy, so the
@@ -609,7 +662,12 @@ pub async fn observe(state: Arc<AppState>) {
         };
         match &envelope.event {
             crate::core::Event::TurnEnd { usage, .. } => {
-                first_turn(&envelope.session_id, usage.as_ref());
+                first_turn(
+                    &state.hub,
+                    &envelope.session_id,
+                    envelope.seq,
+                    usage.as_ref(),
+                );
             }
             crate::core::Event::Update { .. } => {
                 if let Some(cmid) = envelope.cmid.as_deref()
@@ -856,7 +914,7 @@ pub async fn before_dispatch(
             // Every renewal is evidence, whatever its idle time.
             measure(&meta, cmid, Some(policy), idle_ms, "renewed");
             observe(&meta, "renewed");
-            measure_digest(id, &rollover, opening);
+            measure_digest(&meta, &rollover, opening);
         }
         Err(reason) => skip(&meta, reason),
     }
@@ -1011,6 +1069,16 @@ fn observe_decision(
         && !meta.context_usage_stale())
     .then_some(meta.context_used);
     let shadow = current.or(verified);
+    if capture::enabled() {
+        cache_event(
+            SessionContext::from_meta(meta),
+            "cache_opt_decision",
+            Some(cmid),
+            outcome,
+            shadow,
+            idle_ms,
+        );
+    }
     wait_cache::record(
         wait_cache::DECISION,
         &[&meta.id, cmid],
@@ -1066,7 +1134,18 @@ fn shadow_preflight(
 /// size against the cold resume it replaced, and whether each digest part
 /// was present, so a later read of the earlier context can be attributed to
 /// a missing part rather than to the question.
-fn measure_digest(id: &str, rollover: &Rollover, opening: &'static str) {
+fn measure_digest(meta: &crate::core::SessionMeta, rollover: &Rollover, opening: &'static str) {
+    let id = &meta.id;
+    if capture::enabled() {
+        cache_event(
+            SessionContext::from_meta(meta),
+            "rollover_digest",
+            Some(&rollover.before),
+            opening,
+            Some(rollover.context_used),
+            None,
+        );
+    }
     let digest = &rollover.digest;
     tracing::info!(
         target: "cowboy::evidence",

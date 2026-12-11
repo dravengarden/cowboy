@@ -32,25 +32,36 @@ fn group(id: &str) -> Result<&'static str, String> {
     }
 }
 
+pub(super) struct SkillRead {
+    pub id: &'static str,
+    pub op: &'static str,
+    pub bytes: i64,
+}
+
 pub(super) async fn read(
     state: &AppState,
     meta: &SessionMeta,
     op: &str,
     args: &Value,
+    observed: &parking_lot::Mutex<Vec<SkillRead>>,
 ) -> Result<Value, String> {
     // Even static reads on the Controller require the current parent grant;
     // native SEP-2640 discovery uses its own trusted launch descriptors.
     let owner = cowboy_skills::resolve_skills_owner(state, meta).await?;
     let mut live = false;
-    let value = match op {
+    let (value, id, skill_op) = match op {
         "skills.list" => {
             only_keys(args, &[])?;
-            catalog::list()
+            (catalog::list(), "other", "list")
         }
         "skills.get" => {
             only_keys(args, &["uri"])?;
             let skill = get_skill(string_arg(args, "uri")?)?;
-            json!({"skill":skill.metadata(),"ttlMs":catalog::TTL_MS,"cacheScope":"private"})
+            (
+                json!({"skill":skill.metadata(),"ttlMs":catalog::TTL_MS,"cacheScope":"private"}),
+                skill.id,
+                "get",
+            )
         }
         "skills.read" => {
             only_keys(args, &["uri"])?;
@@ -65,36 +76,51 @@ pub(super) async fn read(
                     .await?
                     .config_view(skill.config_group)
                     .ok_or("skill_not_found")?;
-                json!({"uri":uri,"mimeType":"application/json","text":serde_json::to_string(&config).map_err(|_| "preferences_unavailable")?})
+                let value = json!({"uri":uri,"mimeType":"application/json","text":serde_json::to_string(&config).map_err(|_| "preferences_unavailable")?});
+                (value, skill.id, "read")
             } else {
-                get_skill(uri)?.markdown_resource()
+                let skill = get_skill(uri)?;
+                (skill.markdown_resource(), skill.id, "read")
             }
         }
         "skills.config" => {
             only_keys(args, &["group"])?;
             let group = group(string_arg(args, "group")?)?;
             live = true;
-            cowboy_skills::read_owner(state, &owner)
+            let value = cowboy_skills::read_owner(state, &owner)
                 .await?
                 .config_view(group)
-                .ok_or("skill_not_found")?
+                .ok_or("skill_not_found")?;
+            (value, group, "config")
         }
         "skills.load" => {
             only_keys(args, &["id"])?;
             let skill = catalog::by_id(string_arg(args, "id")?).ok_or("skill_not_found")?;
             live = true;
-            cowboy_skills::read_owner(state, &owner).await?.load(skill)
+            (
+                cowboy_skills::read_owner(state, &owner).await?.load(skill),
+                skill.id,
+                "load",
+            )
         }
         "skills.prompt" => {
             only_keys(args, &["name", "args"])?;
-            catalog::by_id(string_arg(args, "name")?)
-                .ok_or("skill_not_found")?
-                .prompt(&args["args"])?
+            let skill = catalog::by_id(string_arg(args, "name")?).ok_or("skill_not_found")?;
+            (skill.prompt(&args["args"])?, skill.id, "prompt")
         }
         _ => return Err("unknown_operation".into()),
     };
     if live && cowboy_skills::resolve_skills_owner(state, meta).await? != owner {
         return Err("permission_denied".into());
+    }
+    if crate::store::eval_facts::capture::enabled()
+        && let Ok(bytes) = serde_json::to_vec(&value)
+    {
+        observed.lock().push(SkillRead {
+            id,
+            op: skill_op,
+            bytes: i64::try_from(bytes.len()).unwrap_or(i64::MAX),
+        });
     }
     Ok(value)
 }
@@ -111,8 +137,9 @@ mod tests {
         let state = &fixture.state;
         let meta = fixture.add("parent", "codex", false).await;
         let meta = &meta;
-        let call =
-            |op: &'static str, args: Value| async move { read(state, meta, op, &args).await };
+        let call = |op: &'static str, args: Value| async move {
+            read(state, meta, op, &args, &parking_lot::Mutex::new(Vec::new())).await
+        };
         let list = call("skills.list", json!({})).await.unwrap();
         assert_eq!(list, catalog::list());
         let skill = call("skills.get", json!({"uri":"review"})).await.unwrap();

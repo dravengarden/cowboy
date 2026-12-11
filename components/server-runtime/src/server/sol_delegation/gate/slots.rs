@@ -96,6 +96,8 @@ pub(super) fn reserve(
     let mut guard = counts.lock();
     if guard.active(state, parent) >= max_active(state) {
         return Err(reject(
+            parent,
+            Some(preset),
             BUSY,
             "All policy executor slots for this planning session are in use.",
         ));
@@ -119,6 +121,7 @@ pub(super) fn active(state: &AppState, parent: &SessionMeta) -> usize {
 
 pub(in crate::server) fn register<T>(
     state: &AppState,
+    watch: &PeerWatch,
     mut reservation: Option<Reservation>,
     register: impl FnOnce() -> T,
 ) -> T {
@@ -126,6 +129,22 @@ pub(in crate::server) fn register<T>(
     let registration = register();
     if let Some(slot) = reservation.as_mut() {
         slot.release(&mut counts);
+        if capture::enabled()
+            && let Some(info) = state.hub.session_info(&watch.sender)
+            && let Some(observation) = (Delegation {
+                preset: Some(&slot.preset),
+                state: Some("running"),
+                ..Delegation::default()
+            })
+            .observe(
+                "started",
+                Some(&(&watch.target, &watch.prompt)),
+                crate::usage::now_ms(),
+                sol_context(&info.meta),
+            )
+        {
+            observation.emit();
+        }
         tracing::info!(
             event_name = signal_codes::SignalCode::CowboyDelegationStarted.as_str(),
             preset = slot.preset,

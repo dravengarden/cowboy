@@ -4732,11 +4732,6 @@ impl SqliteStorage {
         Ok(())
     }
 
-    pub(super) async fn clear_events(&self, session_id: &str, calls_before_ms: i64) -> Result<()> {
-        self.clear_conversation(session_id, calls_before_ms, None)
-            .await
-    }
-
     pub(super) fn artifact_path(&self, name: &str) -> Option<std::path::PathBuf> {
         self.artifacts.path(name)
     }
@@ -5000,10 +4995,6 @@ impl SqliteStorage {
         .fetch_all(&self.pool)
         .await
         .context("list targeted SQLite Plugin generations")
-    }
-
-    pub(super) async fn purge_deleted(&self, retention_days: i64) -> Result<u64> {
-        crate::store::session_lineage::purge_deleted_sqlite(self, retention_days).await
     }
 
     /// Return free pages to the filesystem in bounded steps. Each step is its

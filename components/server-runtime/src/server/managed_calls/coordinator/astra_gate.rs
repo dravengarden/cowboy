@@ -103,6 +103,14 @@ pub(super) async fn admit_review_astra_max(
             }
             Err(_) => "calls_declined",
         };
+        super::super::selection::emit_routed(
+            meta,
+            Some(&ctx.call_id),
+            request,
+            provider,
+            Some(preset_id),
+            log_outcome,
+        );
         tracing::info!(
             event_name = signal_codes::SignalCode::CowboyReviewRouted.as_str(),
             request_id = %request.request_id,
@@ -117,6 +125,14 @@ pub(super) async fn admit_review_astra_max(
         );
         return outcome;
     }
+    super::super::selection::emit_routed(
+        meta,
+        None,
+        request,
+        provider,
+        Some(preset_id),
+        ERROR_CODE,
+    );
     tracing::info!(
         event_name = signal_codes::SignalCode::CowboyReviewRouted.as_str(),
         request_id = %request.request_id,

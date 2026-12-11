@@ -39,26 +39,22 @@ impl SqliteStorage {
 }
 
 impl SqliteStorage {
-    pub(in crate::store) async fn clear_conversation(
-        &self,
-        session_id: &str,
-        calls_before_ms: i64,
-        fence: Option<crate::store::session_metadata::ClearFence<'_>>,
-    ) -> Result<()> {
-        self.clear_conversation_inner(session_id, Some(calls_before_ms), fence, &[])
-            .await
-            .map(|_| ())
-    }
-
     /// See `PostgresStorage::clear_conversation_inner`.
     pub(in crate::store) async fn clear_conversation_inner(
         &self,
+        store: &crate::store::Store,
         session_id: &str,
         transcript: Option<i64>,
         fence: Option<crate::store::session_metadata::ClearFence<'_>>,
         also: &[crate::store::session_metadata::ClearFence<'_>],
     ) -> Result<Option<serde_json::Value>> {
-        let mut tx = sql::immediate(&self.pool, "sessions::clear_conversation_inner").await?;
+        let mut tx = Box::pin(crate::store::eval_sources::pre_delete::begin_clear_sqlite(
+            store,
+            &self.pool,
+            session_id,
+            transcript.is_some(),
+        ))
+        .await?;
         let now = now_ms();
         let merged = if let Some((key, proposed)) = fence {
             Some(

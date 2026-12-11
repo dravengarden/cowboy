@@ -194,6 +194,7 @@
         ./models/routing.json
         # Embedded by the Controller model catalogue and agent cards.
         ./models/models.json
+        ./models/prices.toml
         ./models/agents
       ] ++ codeact-runtime-files ++ server-subcrate-files;
       # Cargo loads every workspace member manifest and checks its targets, so
