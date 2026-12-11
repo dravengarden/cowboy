@@ -630,20 +630,23 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
                         tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                         continue;
                     }
-                    if !transient_store
-                        && match {
-                            let _stage = shared
-                                .pump_observation
-                                .enter_worker(WorkerStage::Projection);
-                            try_cap_unadmitted_event(shared, &highwaters, &key, runtime_seq, &event)
-                                .await?
-                        } {
-                            CapOutcome::NotCapped => false,
+                    if !transient_store {
+                        let _stage = shared
+                            .pump_observation
+                            .enter_worker(WorkerStage::Projection);
+                        match try_cap_unadmitted_event(
+                            shared,
+                            &highwaters,
+                            &key,
+                            runtime_seq,
+                            &event,
+                        )
+                        .await?
+                        {
+                            CapOutcome::NotCapped => {}
                             CapOutcome::Disconnected => return Ok(()),
-                            CapOutcome::Discarded => true,
+                            CapOutcome::Discarded => break,
                         }
-                    {
-                        break;
                     }
                     // Transient DB outage or missing snapshot remained unresolved
                     // after bounded inline retries: record the floor so later
