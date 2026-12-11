@@ -152,6 +152,8 @@ Source: `components/server-accounts/src/server/provider_accounts.rs`,
 - The Controller snapshots admission before session pins, requests every
   named account with a nonzero generation (even idle) and never drops a
   session pin; `Portable` applies only to a `Ready` account.
+- Session pins come from every session agent, active or retired, of every
+  unpurged session.
 
 Source: `src/generation_retention.rs`,
 `components/server-runtime/src/server/background_jobs/auth_retention.rs`.
@@ -159,13 +161,16 @@ Source: `src/generation_retention.rs`,
 - Verified-by: `test:src/generation_retention.rs::named_auth_request_requires_a_named_scope_and_pinned_admission_floor`
 - Verified-by: `test:src/generation_retention.rs::auth_requests_bound_and_reject_generation_zero`
 - Verified-by: `test:components/server-runtime/src/server/background_jobs/auth_retention.rs::named_auth_generation_retention_scopes_include_idle_accounts_and_never_drop_session_pins`
+- Verified-by: `test:components/server-runtime/src/server/background_jobs/auth_retention.rs::named_retention_includes_retired_agent_pins`
 
 ### req-a8k2pk: Machine-side generation retention
 
 - Kept: `referenced`; `runtime/current` and `materialized/current`; the latest
   envelope and reconciled generations; the two newest per tree; anything
   within `AUTH_GENERATION_GRACE` (24 h); live process homes; for named
-  accounts, active worker journal pins and donors.
+  accounts, active worker journal pins and donors of every session agent,
+  read from the legacy slot for agent 1 and the session-agent namespace
+  otherwise.
 - Removal uses a unique tombstone, runtime copy before materialized copy. A
   missing or invalid `current` link retires nothing.
 - A named pass never creates or follows an account path (links refused),
@@ -179,6 +184,7 @@ Source: `components/machine/src/machine_plugins/retirement/auth.rs`,
 - Verified-by: `test:components/machine/src/machine_plugins/retirement/auth.rs::retire_auth_named_keeps_scope_current_reconciled_referenced_grace_and_live`
 - Verified-by: `test:components/machine/src/machine_plugins/retirement/auth.rs::retire_auth_named_does_not_create_or_follow_an_account_path`
 - Verified-by: `test:components/machine/src/machine_plugins/native_profile/retention.rs::native_profile_retirement_defers_pending_login_and_logout`
+- Verified-by: `test:components/machine/src/machine_plugins/retirement/auth.rs::retire_auth_named_keeps_retired_agent_journal_pins`
 
 ### req-a8k2pm: Vault wipe and revocation receipts (CR-8)
 
@@ -186,6 +192,12 @@ Source: `components/machine/src/machine_plugins/retirement/auth.rs`,
   Provider in the scope; a replay does not advance it. Machines receive a
   sealed `Wipe` envelope.
 - Stop fences go only to Machines holding the account's sandbox or replica.
+- Revocation captures every session with any agent, active or retired, on
+  the account, and records stop evidence per session agent. A retired agent
+  is satisfied from the exit evidence recorded when it was retired, with no
+  Machine stop or quiesce. Only the current agent is stopped on the Machine,
+  and a stop naming any other agent is refused without effect. A session
+  completes only when all its captured agents are satisfied.
 - A revocation receipt reports `revoking`/`unconfirmed` until completion is
   durably recorded.
 
@@ -194,6 +206,8 @@ Source: `components/server-accounts/src/server/provider_accounts/portable/revoca
 
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/portable/revocation.rs::the_vault_wipe_is_one_generation_and_replays_without_advancing`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts.rs::revocation_receipt_projects_persisted_completion_only`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation.rs::begin_revocation_captures_retired_agents_on_the_account`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation.rs::retired_agent_target_is_stopped_from_exit_evidence`
 
 ### req-a8k2pn: Per-account Machine admission
 

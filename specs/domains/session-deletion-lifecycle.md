@@ -230,9 +230,12 @@ build is read-only, with no authority reads or namespace effects.
 
 Native conversations of hard-purged sessions are removed through a durable
 outbox row whose `operation_id` is derived deterministically from Machine,
-Provider, account, source session and native ID.
+Provider, account, source session and native ID. Provider and account are
+those of the session agent the native ID is attributed to, not the session's
+current agent.
 
-- A claim moves the row to `purging` only after rechecking every reference.
+- A claim moves the row to `purging` only after rechecking every reference
+  across every agent of every surviving session in the scope.
   Pinned rows wait in non-terminal `deferred`.
 - An expired claim is reconciled under the same operation ID, never a new
   one.
@@ -245,3 +248,4 @@ Provider, account, source session and native ID.
 
 - Verified-by: `test:components/store/src/store/native_conversation_purges/tests.rs::h4_transactional_purging_claim_blocks_reference_writers_until_reconciled`
 - Verified-by: `test:components/store/src/store/native_conversation_purges/tests.rs::sqlite_r4_f5_prune_retains_completed_row_while_source_session_survives`
+- Verified-by: `test:components/store/src/store/native_conversation_purges/tests.rs::purge_scope_uses_each_agents_provider_and_account`
