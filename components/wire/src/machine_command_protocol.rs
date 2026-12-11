@@ -10,8 +10,10 @@ impl MachineCommand {
     #[allow(clippy::too_many_lines)] // One exhaustive table keeps mixed-generation admission auditable.
     pub fn minimum_protocol(&self) -> u16 {
         match self {
-            Self::AdvanceSessionAgent { .. }
-            | Self::QuerySessionAgent { .. }
+            // A Machine rolled back below the era fence may still be
+            // queried and aborted, but never advanced.
+            Self::AdvanceSessionAgent { .. } => DIRECT_ERA_FENCE_PROTOCOL_VERSION,
+            Self::QuerySessionAgent { .. }
             | Self::AbortSessionAgentAdvance { .. }
             | Self::AttestExistingColocated { .. } => SESSION_AGENTS_PROTOCOL_VERSION,
             Self::QueryWorkerExit { worker, .. } if worker.agent_no.unwrap_or(1) != 1 => {
@@ -262,5 +264,56 @@ fn execution_protocol(action: &execution::Action) -> u16 {
         _ if action.automation_execution() => AUTOMATION_EXECUTION_PROTOCOL_VERSION,
         _ if action.managed_call() => MANAGED_CALL_PROTOCOL_VERSION,
         _ => EXECUTION_ENVIRONMENT_PROTOCOL_VERSION,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advance_requires_the_direct_era_fence_protocol_while_query_and_abort_stay_at_73() {
+        let agent = || session_agents::AgentRef {
+            agent_no: 1,
+            provider: "codex".into(),
+            provider_account_id: crate::provider_account::ProviderAccountId::default(),
+        };
+        let advance = MachineCommand::AdvanceSessionAgent {
+            request_id: "request".into(),
+            session_id: "session".into(),
+            operation_id: "operation".into(),
+            from: agent(),
+            to: session_agents::AgentRef {
+                agent_no: 2,
+                ..agent()
+            },
+        };
+        let query = MachineCommand::QuerySessionAgent {
+            request_id: "request".into(),
+            session_id: "session".into(),
+        };
+        let abort = MachineCommand::AbortSessionAgentAdvance {
+            request_id: "request".into(),
+            session_id: "session".into(),
+            operation_id: "operation".into(),
+        };
+        assert_eq!(DIRECT_ERA_FENCE_PROTOCOL_VERSION, 74);
+        assert_eq!(
+            advance.minimum_protocol(),
+            DIRECT_ERA_FENCE_PROTOCOL_VERSION
+        );
+        assert_eq!(
+            advance.minimum_receive_protocol(),
+            DIRECT_ERA_FENCE_PROTOCOL_VERSION
+        );
+        assert_eq!(SESSION_AGENTS_PROTOCOL_VERSION, 73);
+        for command in [query, abort] {
+            assert_eq!(command.minimum_protocol(), SESSION_AGENTS_PROTOCOL_VERSION);
+            assert_eq!(
+                command.minimum_receive_protocol(),
+                SESSION_AGENTS_PROTOCOL_VERSION
+            );
+        }
+        const { assert!(DIRECT_ERA_FENCE_PROTOCOL_VERSION <= MACHINE_PROTOCOL_VERSION) };
     }
 }
