@@ -195,3 +195,60 @@ async fn doc_translation_preferences_are_person_only_and_validated() {
     assert!(reset["preferences"]["values"]["account_id"].is_null());
     assert!(reset["preferences"]["values"]["machine_id"].is_null());
 }
+
+/// The owner's translation account never falls back: none set, another
+/// owner's, a non-Codex or a disabled account degrades `account_unavailable`.
+#[tokio::test]
+async fn translation_account_resolution_never_falls_back() {
+    use crate::server::provider_accounts::translation::{degraded, resolve};
+    let data = tempfile::tempdir().unwrap();
+    let store = Store::connect("sqlite::memory:", data.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    user(&store, OWNER).await;
+    user(&store, OTHER).await;
+    let state = crate::session_task_stop_tests::app_state(store.clone(), data.path()).await;
+    let accounts = &state.accounts;
+    // No account chosen and no Codex default account.
+    let refused = resolve(accounts, OWNER, None).await.err().unwrap();
+    assert_eq!(refused.code, degraded::ACCOUNT_UNAVAILABLE);
+    let codex = account(&store, OWNER, "codex", "OpenAI · Pika").await;
+    let claude = account(&store, OWNER, "claude-code", "Personal").await;
+    let foreign = account(&store, OTHER, "codex", "Not mine").await;
+    let id = |raw: &str| {
+        raw.parse::<crate::provider_account::ProviderAccountId>()
+            .unwrap()
+    };
+    for refused in [
+        resolve(accounts, OWNER, Some(&id(&foreign))).await,
+        resolve(accounts, OWNER, Some(&id(&claude))).await,
+    ] {
+        assert_eq!(refused.err().unwrap().code, degraded::ACCOUNT_UNAVAILABLE);
+    }
+    let revision = store.provider_accounts(OWNER).await.unwrap().revision;
+    let MutationResult::Applied(_) = store
+        .mutate_provider_accounts(
+            OWNER,
+            "disable-codex",
+            &Mutation {
+                expected_revision: revision,
+                change: Change::SetEnabled {
+                    id: id(&codex),
+                    enabled: false,
+                },
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("disable")
+    };
+    let disabled = resolve(accounts, OWNER, Some(&id(&codex)))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(disabled.code, degraded::ACCOUNT_UNAVAILABLE);
+    // The refusal names the account it resolved.
+    assert_eq!(disabled.label.as_deref(), Some("OpenAI · Pika"));
+}

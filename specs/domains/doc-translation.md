@@ -172,6 +172,7 @@ The owner chooses the Codex account and, optionally, the Machine.
 - Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::one_translation_per_account_and_the_guard_is_free_during_the_turn`
 - Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::a_held_credential_guard_refuses_account_busy_within_two_seconds`
 - Verified-by: `test:components/server/src/doc_translation_preference_tests.rs::doc_translation_preferences_are_person_only_and_validated`
+- Verified-by: `test:components/server/src/doc_translation_preference_tests.rs::translation_account_resolution_never_falls_back`
 - Verified-by: `test:web/src/desktop/docReview/apiContracts.test.ts::translation settings round-trip the Codex account and Machine choices`
 
 ### req-9d4t6g: Failure reasons are visible
