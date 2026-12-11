@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "./api/httpClient";
 import type {
   Completion,
   CompletionContext,
@@ -27,9 +28,9 @@ export function fileCompletionSource(
     }&limit=20`;
     let files: string[] = [];
     try {
-      const r = await fetch(url);
+      const r = await apiFetch(url);
       if (!r.ok) return null;
-      const d = (await r.json()) as { files?: string[] };
+      const d = (await apiFetchJson(r)) as { files?: string[] };
       files = Array.isArray(d.files) ? d.files : [];
     } catch {
       return null; // transient — drop silently

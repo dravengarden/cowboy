@@ -1,3 +1,4 @@
+import { apiFetchJson } from "./api/httpClient";
 import { useEffect, useRef, useState } from "react";
 import {
   fetchProviderAccountRevocationRaw,
@@ -103,7 +104,7 @@ export function useSubscriptionRevocationController({
 
   async function read(): Promise<void> {
     const response = await fetchProviderAccountRevocationRaw(path, productSessionSignal());
-    const body: unknown = await response.json();
+    const body: unknown = await apiFetchJson(response);
     if (!response.ok) {
       if (current()) setProgress(undefined);
       const code = (body as { error?: { code?: unknown } } | null)?.error?.code;
@@ -147,7 +148,7 @@ export function useSubscriptionRevocationController({
           JSON.stringify(input),
           productSessionSignal(),
         );
-        const value = (await response.json()) as {
+        const value = (await apiFetchJson(response)) as {
           error?: { code?: string };
           account_id?: string;
           status?: string;

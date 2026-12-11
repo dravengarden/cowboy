@@ -27,6 +27,7 @@ normative requirements. Do not add new dated plan/design files under `docs/`.
 
 ## specs/architecture
 
+- [Typed failure signals](architecture/failure-signals.md) — Read before changing failure recording, the signal registry, discard ratchets, client failure transport or the diagnostic triage loop.
 - [Component releases and convergence](architecture/platform-releases.md) — Read before changing component release outputs, worker retention, boot admission or host recovery.
 - [Platform topology](architecture/platform-topology.md) — Read before changing Controller routing, Machine placement, composition proposals or cross-process wire contracts.
 - [Reviewable resources](architecture/reviewable-resources.md) — Read before changing Core reviewable-resource contracts, declarative recognizers, ReviewProjection, universal docs.present resource admission or Plugin review drivers.

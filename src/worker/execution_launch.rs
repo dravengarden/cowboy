@@ -333,7 +333,7 @@ pub(super) async fn settle(execution: Arc<Client>) {
     {
         let pending = execution.ledger().map_or(0, |ledger| ledger.live().len());
         tracing::warn!(
-            event_name = "cowboy.execution.ledger_pending",
+            event_name = signal_codes::SignalCode::CowboyExecutionLedgerPending.as_str(),
             pending,
             "target processes remain; the keeper's reap is the backstop"
         );

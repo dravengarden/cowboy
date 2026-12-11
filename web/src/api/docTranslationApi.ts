@@ -1,4 +1,4 @@
-import { apiFetch } from "./httpClient";
+import { apiFetch, apiFetchJson } from "./httpClient";
 
 export interface TranslationBlock {
   id: string;
@@ -32,7 +32,7 @@ export async function translateDocBlocks(
     body: JSON.stringify({ target_lang, blocks }),
   });
   if (!response.ok) throw new Error(`Translation unavailable (${response.status})`);
-  return response.json() as Promise<TranslationResponse>;
+  return apiFetchJson(response) as Promise<TranslationResponse>;
 }
 
 export interface TranslationCacheClearResult {
@@ -89,7 +89,7 @@ export async function readDocTranslationPreferences(
     ...(signal ? { signal } : {}),
   });
   if (!response.ok) throw new Error(`Could not load translation settings (${response.status})`);
-  return response.json() as Promise<DocTranslationPreferencesRecord>;
+  return apiFetchJson(response) as Promise<DocTranslationPreferencesRecord>;
 }
 
 export async function updateDocTranslationPreferences(input: {
@@ -102,6 +102,7 @@ export async function updateDocTranslationPreferences(input: {
   error?: { code: string };
 }> {
   const response = await apiFetch("/api/preferences", {
+    expectedStatuses: [409, 428],
     method: "PUT",
     headers: {
       "Content-Type": "application/json",
@@ -114,7 +115,7 @@ export async function updateDocTranslationPreferences(input: {
       changes: input.changes,
     }),
   });
-  const body = (await response.json()) as {
+  const body = (await apiFetchJson(response)) as {
     preferences?: DocTranslationPreferencesRecord["preferences"];
     current?: DocTranslationPreferencesRecord["preferences"];
     error?: { code: string };
@@ -132,7 +133,7 @@ export async function readDocTranslationStats(signal?: AbortSignal): Promise<Doc
     ...(signal ? { signal } : {}),
   });
   if (!response.ok) throw new Error(`Could not load translation stats (${response.status})`);
-  return response.json() as Promise<DocTranslationStats>;
+  return apiFetchJson(response) as Promise<DocTranslationStats>;
 }
 
 export async function clearDocTranslationCache(
@@ -142,5 +143,5 @@ export async function clearDocTranslationCache(
     routeHash === undefined ? "" : `?${new URLSearchParams({ route_hash: routeHash })}`;
   const response = await apiFetch(`/api/doc-translation/cache${suffix}`, { method: "DELETE" });
   if (!response.ok) throw new Error(`Translation cache unavailable (${response.status})`);
-  return response.json() as Promise<TranslationCacheClearResult>;
+  return apiFetchJson(response) as Promise<TranslationCacheClearResult>;
 }

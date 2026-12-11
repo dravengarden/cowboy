@@ -60,7 +60,7 @@ impl BrowserManager {
         if let Some(attachment_id) = expired_attachment
             && expire_attachment(instance, &attachment_id, now)
         {
-            tracing::info!(event_name = "browser.viewer.detached",
+            tracing::info!(event_name = signal_codes::SignalCode::BrowserViewerDetached.as_str(),
                 browser_instance = %instance.instance_id, browser_attachment = %attachment_id,
                 browser_cause = "lease_expired", "browser viewer lease expired");
             self.send_state(instance.state(None));
@@ -98,7 +98,7 @@ impl BrowserManager {
                 }
                 Ok(None) => {}
                 Err(IdleRenewed) => {
-                    tracing::info!(event_name = "browser.grace.renewed", browser_instance = %instance.instance_id, "browser grace stop abandoned: the instance was attached meanwhile");
+                    tracing::info!(event_name = signal_codes::SignalCode::BrowserGraceRenewed.as_str(), browser_instance = %instance.instance_id, "browser grace stop abandoned: the instance was attached meanwhile");
                 }
             }
         }
@@ -134,7 +134,7 @@ impl BrowserManager {
             match control.next_event(Duration::from_millis(20)).await {
                 Ok(Some(LauncherEvent::Exited { process, code })) => {
                     drop(control);
-                    tracing::warn!(event_name = "browser.process.exited", browser_instance = %instance.instance_id, %process, exit_code = ?code, "browser process exited");
+                    tracing::warn!(event_name = signal_codes::SignalCode::BrowserProcessExited.as_str(), browser_instance = %instance.instance_id, %process, exit_code = ?code, "browser process exited");
                     let event = self
                         .stop_instance(instance, Reason::Failed, false, None)
                         .await;
@@ -142,12 +142,12 @@ impl BrowserManager {
                     return true;
                 }
                 Ok(Some(LauncherEvent::Error { kind, message })) => {
-                    tracing::warn!(event_name = "browser.launcher.error", browser_instance = %instance.instance_id, browser_cause = ?kind, %message, "launcher reported an error");
+                    tracing::warn!(event_name = signal_codes::SignalCode::BrowserLauncherError.as_str(), browser_instance = %instance.instance_id, browser_cause = ?kind, %message, "launcher reported an error");
                 }
                 Ok(_) => {}
                 Err(error) => {
                     drop(control);
-                    tracing::warn!(event_name = "browser.control.failed", %error, browser_instance = %instance.instance_id, "launcher control socket failed");
+                    tracing::warn!(event_name = signal_codes::SignalCode::BrowserControlFailed.as_str(), %error, browser_instance = %instance.instance_id, "launcher control socket failed");
                     let event = self
                         .stop_instance(instance, Reason::Failed, false, None)
                         .await;
@@ -203,13 +203,13 @@ impl BrowserManager {
         let denied = match verify::scan_sockets_periodic(&instance.cgroup_dir) {
             Ok(()) => false,
             Err(verify::ScanFailure::Violation(violation)) => {
-                tracing::warn!(event_name = "browser.scan.violation",
+                tracing::warn!(event_name = signal_codes::SignalCode::BrowserScanViolation.as_str(),
                     browser_instance = %instance.instance_id, detail = %violation,
                     "browser socket scan violation");
                 return Err(Recheck::Stop(Reason::ListenerDetected));
             }
             Err(verify::ScanFailure::Denied(violation)) => {
-                tracing::info!(event_name = "browser.scan.denied",
+                tracing::info!(event_name = signal_codes::SignalCode::BrowserScanDenied.as_str(),
                     browser_instance = %instance.instance_id, detail = %violation,
                     "browser socket scan denied");
                 true
@@ -217,7 +217,7 @@ impl BrowserManager {
         };
         // Checked even after a denial: an observable violation stops now.
         if let Err(violation) = verify::runtime_directory_clean(&instance.runtime_dir) {
-            tracing::warn!(event_name = "browser.runtime_dir.violation",
+            tracing::warn!(event_name = signal_codes::SignalCode::BrowserRuntimeDirViolation.as_str(),
                 browser_instance = %instance.instance_id, detail = %violation,
                 "browser runtime directory violation");
             return Err(Recheck::Stop(Reason::ConfinementUnverified));
@@ -254,7 +254,7 @@ impl BrowserManager {
                 Ok(()) => false,
                 Err(verify::ScanFailure::Violation(violation)) => {
                     tracing::warn!(
-                        event_name = "browser.scan.violation",
+                        event_name = signal_codes::SignalCode::BrowserScanViolation.as_str(),
                         browser_instance = %instance_id,
                         detail = %violation,
                         "browser socket scan violation"
@@ -263,7 +263,7 @@ impl BrowserManager {
                 }
                 Err(verify::ScanFailure::Denied(violation)) => {
                     tracing::info!(
-                        event_name = "browser.scan.denied",
+                        event_name = signal_codes::SignalCode::BrowserScanDenied.as_str(),
                         browser_instance = %instance_id,
                         detail = %violation,
                         "browser socket scan denied"
@@ -273,7 +273,7 @@ impl BrowserManager {
             };
             if let Err(violation) = verify::runtime_directory_clean(&runtime_dir) {
                 tracing::warn!(
-                    event_name = "browser.runtime_dir.violation",
+                    event_name = signal_codes::SignalCode::BrowserRuntimeDirViolation.as_str(),
                     browser_instance = %instance_id,
                     detail = %violation,
                     "browser runtime directory violation"
@@ -322,7 +322,7 @@ impl BrowserManager {
                         }
                         if live.scan_denied >= SCAN_DENIED_LIMIT {
                             tracing::warn!(
-                                event_name = "browser.scan.unverified",
+                                event_name = signal_codes::SignalCode::BrowserScanUnverified.as_str(),
                                 browser_instance = %instance.instance_id,
                                 attempt = live.scan_denied,
                                 "browser socket scan denied repeatedly"

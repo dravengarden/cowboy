@@ -1,3 +1,4 @@
+import { apiFetch } from "./api/httpClient";
 /** A Service/principal-owned browser dataset. No old unowned record is adopted
  * or resent implicitly. Database v2 fences v1 writers without deleting data.
  */
@@ -58,7 +59,7 @@ export function decodeSyncDataset(value: unknown, user: string): SyncDataset {
 }
 
 export async function discoverSyncDataset(user: string): Promise<SyncDataset> {
-  const response = await fetch("/api/sync/dataset", {
+  const response = await apiFetch("/api/sync/dataset", {
     credentials: "same-origin",
     cache: "no-store",
     signal: AbortSignal.timeout(8000),
@@ -184,7 +185,7 @@ export type ProductCacheScope =
       readonly kind: "service";
       // `editor-plugins` is device-local installed editor plugins (code,
       // settings, data). It shares the dataset fence but survives sign-out.
-      readonly state: "sessions" | "machines" | "drafts" | "editor-plugins";
+      readonly state: "sessions" | "machines" | "drafts" | "editor-plugins" | "signal-spool";
     }
   | {
       readonly kind: "session";
@@ -204,7 +205,8 @@ function cacheSuffix(scope: ProductCacheScope): string {
       scope.state !== "sessions" &&
       scope.state !== "machines" &&
       scope.state !== "drafts" &&
-      scope.state !== "editor-plugins"
+      scope.state !== "editor-plugins" &&
+      scope.state !== "signal-spool"
     )
       invalid();
     return `service:${scope.state}`;
@@ -365,6 +367,13 @@ async function discardDocumentOutbox<T>(
   borrowed.delete(localKey);
   await owner.retireOutbox(`${start}${localKey}`);
   return true;
+}
+
+function ownedPaintCache(key:string,start:string):boolean {
+  return key.startsWith(start) && (
+    ["sessions","machines","drafts","signal-spool"].some(state=>key===`${start}service:${state}`) ||
+    CACHE_SESSION_STATES.some(state=>key.startsWith(`${start}session:`) && key.endsWith(`:${state}`))
+  );
 }
 
 export function createProductSyncDatabase(
@@ -588,16 +597,7 @@ export function createProductSyncDatabase(
       const start = prefix(identity);
       const keys = await owner.listKeys({ strict: true, prefix: start });
       assertCurrent();
-      const owned = keys.filter(
-        (key) =>
-          key.startsWith(start) &&
-          (key === `${start}service:sessions` ||
-            key === `${start}service:machines` ||
-            key === `${start}service:drafts` ||
-            CACHE_SESSION_STATES.some(
-              (state) => key.startsWith(`${start}session:`) && key.endsWith(`:${state}`),
-            )),
-      );
+      const owned = keys.filter(key=>ownedPaintCache(key,start));
       const outcomes = await Promise.allSettled(owned.map((key) => owner.discard(key)));
       const failed = outcomes.find((outcome) => outcome.status === "rejected");
       if (failed?.status === "rejected") throw failed.reason;

@@ -42,7 +42,7 @@ test("unsampled traces do not suppress logs or metrics; stopping clears exports"
   assertEquals(signals.length, 2);
   assert(signals.every((s) => !s.includes("/traces")));
   await client.stop();
-  client.log("error", "late_error", "old account");
+  client.log("error", "window_error", "old account");
   await client.collect();
   assertEquals(transport.pendingItems, 0);
 });

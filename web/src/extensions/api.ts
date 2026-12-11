@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "../api/httpClient";
 /** The resource protocol is intentionally independent of Plugin identity. */
 import {
   decodeRemoteReview,
@@ -262,7 +263,7 @@ export async function extensionRequest(
   query: URLSearchParams | null,
   signal: AbortSignal,
 ): Promise<Exclude<ExtensionResponse, { type: "unavailable" }>> {
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/code/sessions/${encodeURIComponent(context)}/extensions${
       query ? `/resources?${query}` : ""
     }`,
@@ -282,7 +283,7 @@ export async function extensionRequest(
       "The workspace is unavailable. Reconnect and refresh Extensions.",
     );
   }
-  const value = decodeExtensionResponse(await response.json());
+  const value = decodeExtensionResponse(await apiFetchJson(response));
   if (value.type === "unavailable") throw new Error(failures[value.code]);
   return value;
 }

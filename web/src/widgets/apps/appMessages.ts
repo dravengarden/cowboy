@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "../../api/httpClient";
 // Drain confirmations saved by Matrix clients before executable widgets retired.
 
 /** One confirmation: frozen when the app asked, sent unchanged. */
@@ -27,14 +28,14 @@ type Transport = (
 ) => Promise<{ status: number; body: Record<string, unknown> }>;
 
 const post: Transport = async (url, body) => {
-  const response = await fetch(url, {
+  const response = await apiFetch(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
   return {
     status: response.status,
-    body: (await response.json().catch(() => ({}))) as Record<string, unknown>,
+    body: (await apiFetchJson(response).catch(() => ({}))) as Record<string, unknown>,
   };
 };
 

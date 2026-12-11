@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "./api/httpClient";
 import { expectHttpOk } from "./httpResponse.ts";
 import { controllerReadSignal, expectRecoveryHttpOk, readControllerJson } from "./networkRecovery";
 import { productSessionSignal } from "./productSessionEnd";
@@ -20,7 +21,7 @@ export async function setUsageExecutor(
   account: string,
   machine: string | null,
 ): Promise<UsageExecutionSettings> {
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/usage/${encodeURIComponent(account)}/executor`,
     {
       method: "PUT",
@@ -29,7 +30,7 @@ export async function setUsageExecutor(
     },
   );
   await expectHttpOk(response, "Could not save usage Machine");
-  return await response.json() as UsageExecutionSettings;
+  return await apiFetchJson(response) as UsageExecutionSettings;
 }
 import {
   accountProviderLabel,
@@ -48,7 +49,7 @@ export async function readUsage(signal?: AbortSignal): Promise<UsageSnapshot> {
 export async function refreshUsage(
   accountProvider?: string,
 ): Promise<UsageSnapshot> {
-  const response = await fetch(
+  const response = await apiFetch(
     accountProvider
       ? `/api/usage/${encodeURIComponent(accountProvider)}`
       : "/api/usage",
@@ -60,7 +61,7 @@ export async function refreshUsage(
       ? `Could not refresh ${accountProviderLabel(accountProvider)} usage`
       : "Could not refresh usage",
   );
-  return await response.json() as UsageSnapshot;
+  return await apiFetchJson(response) as UsageSnapshot;
 }
 
 /** Ask the Controller to refresh and return at once with its refreshing
@@ -69,7 +70,7 @@ export async function refreshUsage(
 export async function startUsageRefresh(
   accountProvider?: string,
 ): Promise<UsageSnapshot> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${
       accountProvider
         ? `/api/usage/${encodeURIComponent(accountProvider)}`
@@ -83,7 +84,7 @@ export async function startUsageRefresh(
       ? `Could not refresh ${accountProviderLabel(accountProvider)} usage`
       : "Could not refresh usage",
   );
-  return await response.json() as UsageSnapshot;
+  return await apiFetchJson(response) as UsageSnapshot;
 }
 
 export function refreshSessionUsage(
@@ -196,7 +197,7 @@ async function sendNearestReset(
   confirm: string,
 ): Promise<Response> {
   try {
-    return await fetch(resetEndpoint(target), {
+    return await apiFetch(resetEndpoint(target), {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ confirm, expected_credit_id: expectedCreditId }),
@@ -305,7 +306,7 @@ export async function scheduleNearestReset(
   fireAtMs: number,
   confirm: string,
 ): Promise<void> {
-  const response = await fetch(`${resetEndpoint(target)}/schedule`, {
+  const response = await apiFetch(`${resetEndpoint(target)}/schedule`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ fire_at_ms: fireAtMs, confirm }),
@@ -316,7 +317,7 @@ export async function scheduleNearestReset(
 export async function cancelNearestResetSchedule(
   target: UsageResetTarget,
 ): Promise<void> {
-  const response = await fetch(`${resetEndpoint(target)}/schedule`, {
+  const response = await apiFetch(`${resetEndpoint(target)}/schedule`, {
     method: "DELETE",
   });
   await expectHttpOk(response, "Could not cancel the scheduled reset");

@@ -383,3 +383,19 @@ not applied from Matrix.
   high only for the aspects above. E2E execution audits and plan-quality
   checks are `analysis` calls, not reviews.
 ```
+
+
+## Signal reduction floor
+
+For an implementation review with a base, the Controller runs the immutable
+release's failure-signal diff evaluator on an already observed co-located
+Session root. It only reads bounded Git/file evidence and never executes the
+review target's scripts. A non-empty reduction list requires the high tier.
+If the exact check cannot run (remote/alternate root, old release, incomplete
+evidence or timeout), admission also requires an explicit high review with the
+returned concrete reason. A routine request is refused before it creates a
+Call; the caller resubmits as high. This preserves the original request digest
+and review round budgets without a silent downgrade or a changed Machine
+protocol. Design reviews and reviews without a code base are unaffected.
+
+Use `just failure-signals-diff <base>` to inspect the detailed local list.

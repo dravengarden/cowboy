@@ -1,3 +1,4 @@
+import { clientCause, recordActionFailure, recordActionCompleted } from "../clientFailure";
 import {
   type Attachment,
   fileToAttachment,
@@ -56,7 +57,8 @@ export async function runNativeClipboardImagePaste(
     files = (await request.read()).filter((file) =>
       (file.type || "").startsWith("image/")
     ).slice(0, MAX_NATIVE_CLIPBOARD_IMAGES);
-  } catch {
+  } catch (error) {
+    recordActionFailure("clipboard", "read", clientCause(error));
     files = [];
   }
 
@@ -73,9 +75,14 @@ export async function runNativeClipboardImagePaste(
   const settled = await Promise.allSettled(
     files.map((file, index) => fileToAttachment(file, pending[index]!.id)),
   );
-  const completed = settled.flatMap((result) =>
-    result.status === "fulfilled" ? [result.value] : []
-  );
+  const completed = settled.flatMap((result) => {
+    if (result.status === "fulfilled") {
+      recordActionCompleted("attachment", "read");
+      return [result.value];
+    }
+    recordActionFailure("attachment", "read", clientCause(result.reason));
+    return [];
+  });
   try {
     host.settle(pending, completed);
   } finally {

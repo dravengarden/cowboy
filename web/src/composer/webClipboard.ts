@@ -1,3 +1,4 @@
+import { clientCause, recordActionFailure, recordActionCompleted } from "../clientFailure";
 // Browser Clipboard API backend. Safari / installed PWA can read after a
 // user gesture; they cannot probe the pasteboard the way the native shell
 // can. Callers must treat status as "the action may be offered", not
@@ -53,8 +54,9 @@ export async function readWebClipboard(
           text = await (await item.getType("text/plain")).text();
         }
       }
-      if (files.length > 0 || text.length > 0) return { text, files };
-    } catch {
+      if (files.length > 0 || text.length > 0) { recordActionCompleted("clipboard", "read"); return { text, files }; }
+    } catch (error) {
+      recordActionFailure("clipboard", "read", clientCause(error));
       // NotAllowedError, or Safari builds that expose read() but reject it.
     }
   }
@@ -62,7 +64,9 @@ export async function readWebClipboard(
   if (typeof clipboard.readText === "function") {
     try {
       text = await clipboard.readText();
-    } catch {
+      recordActionCompleted("clipboard", "read");
+    } catch (error) {
+      recordActionFailure("clipboard", "read", clientCause(error));
       text = "";
     }
   }

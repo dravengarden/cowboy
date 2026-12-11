@@ -59,7 +59,7 @@ impl GateSnapshot {
 
 fn reject(code: &'static str, reason: &str) -> Value {
     tracing::info!(
-        event_name = "cowboy.delegation.refused",
+        event_name = signal_codes::SignalCode::CowboyDelegationRefused.as_str(),
         code,
         "delegation refused"
     );

@@ -12,9 +12,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::raw;
+use crate::failure_signals::{observe, observe_io, observed};
 use crate::machine_protocol::background_command::{
     MAX_OUTPUT_BYTES, TerminalReport, TerminalStatus, valid_command_id,
 };
+use signal_codes::SignalCode;
 
 /// Current durable schema version for specs, manifests, results, and claims.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -542,15 +544,27 @@ impl NamespaceStore {
             self.output_path(command_id)?,
         ] {
             if path.exists() {
-                let _ = fs::remove_file(path);
+                observe_io(
+                    fs::remove_file(path),
+                    SignalCode::CowboyBackgroundCommandPersistenceFailed,
+                    "purge_remove",
+                );
             }
         }
         let claim_path = self.claim_path(command_id)?;
         if claim_path.exists()
-            && let Ok(mut claim) = self.read_claim(command_id)
+            && let Ok(mut claim) = observed(
+                self.read_claim(command_id),
+                SignalCode::CowboyBackgroundCommandPersistenceFailed,
+                "purge_read_claim",
+            )
         {
             claim.purged_at_ms = Some(now_ms);
-            let _ = write_atomic_json(&claim_path, &claim);
+            observe(
+                write_atomic_json(&claim_path, &claim),
+                SignalCode::CowboyBackgroundCommandPersistenceFailed,
+                "purge_claim",
+            );
         }
         Ok(())
     }
@@ -562,7 +576,11 @@ impl NamespaceStore {
         let mut terminal_outputs: Vec<(String, i64, u64, PathBuf)> = Vec::new();
         let mut total_spool: u64 = 0;
         for id in self.list_manifest_ids()? {
-            let Ok(Some(manifest)) = self.read_manifest(&id) else {
+            let Ok(Some(manifest)) = observed(
+                self.read_manifest(&id),
+                SignalCode::CowboyBackgroundCommandPersistenceFailed,
+                "gc_read_manifest",
+            ) else {
                 continue;
             };
             let out_path = self.output_path(&id)?;
@@ -582,11 +600,28 @@ impl NamespaceStore {
             if !expired && total_spool <= MAX_SPOOL_BYTES {
                 break;
             }
-            if fs::remove_file(&out_path).is_ok() {
+            if fs::remove_file(&out_path)
+                .inspect_err(|error| {
+                    signal_codes::record_failure(
+                        SignalCode::CowboyBackgroundCommandPersistenceFailed,
+                        "gc_output",
+                        &signal_codes::io_cause(error),
+                    )
+                })
+                .is_ok()
+            {
                 total_spool = total_spool.saturating_sub(size);
-                if let Ok(Some(mut manifest)) = self.read_manifest(&id) {
+                if let Ok(Some(mut manifest)) = observed(
+                    self.read_manifest(&id),
+                    SignalCode::CowboyBackgroundCommandPersistenceFailed,
+                    "gc_read_manifest",
+                ) {
                     manifest.output_evicted = true;
-                    let _ = self.write_manifest(&manifest);
+                    observe(
+                        self.write_manifest(&manifest),
+                        SignalCode::CowboyBackgroundCommandPersistenceFailed,
+                        "gc_manifest",
+                    );
                 }
             }
         }
@@ -609,7 +644,11 @@ impl NamespaceStore {
                 ClaimKind::Started => claim.purged_at_ms,
             };
             if gc_anchor.is_some_and(|at| now_ms.saturating_sub(at) >= CLAIM_RETENTION_MS) {
-                let _ = fs::remove_file(entry.path());
+                observe_io(
+                    fs::remove_file(entry.path()),
+                    SignalCode::CowboyBackgroundCommandPersistenceFailed,
+                    "gc_claim",
+                );
             }
         }
         Ok(())

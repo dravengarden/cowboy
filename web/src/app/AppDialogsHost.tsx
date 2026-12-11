@@ -1,3 +1,5 @@
+import { discardSignal } from "../discardSignal";
+import { SessionActionCancelled } from "../sessionActionWait";
 import { useSessionInfo } from "../sessions/useSessionInfo";
 import { Alert, Button, Snackbar, Typography } from "@mui/material";
 import type React from "react";
@@ -150,8 +152,10 @@ function PendingDeleteDialog({
       onDeletePermanently={async (owner) => {
         try {
           await deleteSession(pendingDelete.id, { owner });
-        } catch {
-          // deleteSession already reports failure (and ignores unsent cancellation).
+        } catch (error) {
+          // Preserve the existing modal settlement: the command owner already
+          // recorded a real failure; an unsent cancellation has no effect.
+          discardSignal(error instanceof SessionActionCancelled ? "cancelled" : "already_reported", error);
         } finally {
           setPendingDelete((current) => current === pendingDelete ? null : current);
         }

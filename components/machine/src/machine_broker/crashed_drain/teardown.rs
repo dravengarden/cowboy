@@ -2,6 +2,7 @@
 //! capped-backoff background reconciliation for cooperative crashed-worker drain.
 
 use super::*;
+mod direct_reconcile;
 
 impl Broker {
     pub(in crate::machine_broker) async fn handle_crashed_drain_worker_frame(
@@ -1115,37 +1116,6 @@ impl Broker {
         })
         .await
         .map_err(|error| error.to_string())?
-    }
-
-    /// Strict Direct-mode exit proof: requires BOTH no live broker-tracked PID/tree,
-    /// a known PID whose process + process group are gone (never skipping when
-    /// `recorded_pid` is `None`!), AND durable containment `tree_exited` for named
-    /// Direct launches (R3-H4).
-    pub(super) async fn confirm_direct_owner_gone(
-        &self,
-        session_id: &str,
-        recorded_pid: Option<u32>,
-    ) -> bool {
-        if self.direct_worker_pids.lock().contains_key(session_id)
-            || self.direct_worker_trees.lock().contains(session_id)
-        {
-            return false;
-        }
-        if !recorded_pid.is_some_and(direct_process_tree_gone) {
-            return false;
-        }
-        let store = Arc::clone(&self.args.provider_store);
-        let session = session_id.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let _ = store.reconcile_account_worker_boot(&session);
-            match store.account_worker_exit_current(&session) {
-                Ok(Some(receipt)) => receipt.tree_exited,
-                Ok(None) => true,
-                Err(_) => false,
-            }
-        })
-        .await
-        .unwrap_or(false)
     }
 
     pub(super) async fn confirm_retired_teardown_complete(

@@ -152,7 +152,7 @@ pub(super) fn observe(
             .and_then(|mut tracker| tracker.update(&meta.id, path, &current, introduced, now));
         if let Some((resolved, persisted, elapsed_ms)) = followup {
             tracing::info!(
-                event_name = "cowboy.code.post_edit_followup",
+                event_name = signal_codes::SignalCode::CowboyCodePostEditFollowup.as_str(),
                 provider,
                 run_mode,
                 mode,
@@ -164,7 +164,7 @@ pub(super) fn observe(
         }
     }
     tracing::info!(
-        event_name = "cowboy.code.post_edit_observation",
+        event_name = signal_codes::SignalCode::CowboyCodePostEditObservation.as_str(),
         provider,
         run_mode,
         mode,

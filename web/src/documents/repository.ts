@@ -1,3 +1,4 @@
+import { apiFetchJson } from "../api/httpClient";
 import { mintShortId, SHORT_ID_TIER_M } from "../shortId";
 import type { Mutation } from "@cowboy/state-sync";
 import { decodeDraft, type DraftDocument, type DraftMetadata, draftMetadata } from "./model";
@@ -135,7 +136,7 @@ export function createDraftRepository(options: RepositoryOptions) {
               : "Could not refresh drafts",
           );
         }
-        const payload = (await response.json()) as { entries: unknown[] };
+        const payload = (await apiFetchJson(response)) as { entries: unknown[] };
         if (!Array.isArray(payload.entries)) throw new Error("Invalid draft library");
         const entries = payload.entries
           .map((e) => draftMetadata(decodeDraft({ ...(e as object), body: "", attachments: [] })))

@@ -1,6 +1,8 @@
 //! Native-owned login. Credential files remain in the reserved runtime home.
 use super::*;
+use crate::failure_signals::observe;
 use crate::provider_account::NativeLoginSpec;
+use signal_codes::SignalCode;
 
 pub(super) fn start(
     request: String,
@@ -66,6 +68,14 @@ pub(super) fn start(
     });
 }
 
+fn observe_login_record(result: anyhow::Result<()>) {
+    observe(
+        result,
+        SignalCode::CowboyNativeProfileRecordFailed,
+        "login_unstarted",
+    );
+}
+
 #[allow(clippy::too_many_lines)]
 async fn run(
     request: &str,
@@ -76,6 +86,13 @@ async fn run(
     login: &mut LoginIo,
 ) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + login_process::TIMEOUT;
+    let record_unstarted = || {
+        observe_login_record(providers.record_native_login_unstarted(
+            provider,
+            spec.generation,
+            request,
+        ))
+    };
     login_process::check(&login.cancel, deadline).map_err(|error| error.detail().to_owned())?;
     providers
         .recover_abandoned_native_logins(provider, request)
@@ -95,7 +112,7 @@ async fn run(
         ..
     } = prepared.method.executor
     else {
-        let _ = providers.record_native_login_unstarted(provider, spec.generation, request);
+        record_unstarted();
         return Err("native command login required".into());
     };
     let mut relay = ChallengeRelay {
@@ -109,7 +126,7 @@ async fn run(
         expires_at_ms: unix_ms().saturating_add(login_process::TIMEOUT.as_millis() as i64),
     };
     if apply_auth_preflight(&prepared.home, &preflight).is_err() {
-        let _ = providers.record_native_login_unstarted(provider, spec.generation, request);
+        record_unstarted();
         return Err("native login preflight failed; profile remains reserved".to_owned());
     }
     for step in &preflight {
@@ -134,12 +151,12 @@ async fn run(
         .kill_on_drop(true);
     if unit_guard.bind_cgroup(providers).await.is_err() {
         unit_guard.disarm();
-        let _ = providers.record_native_login_unstarted(provider, spec.generation, request);
+        record_unstarted();
         return Err("native login unit cgroup unavailable; profile remains reserved".to_owned());
     }
     let Ok(containment) = login_process::Containment::prepare(&mut process) else {
         unit_guard.disarm();
-        let _ = providers.record_native_login_unstarted(provider, spec.generation, request);
+        record_unstarted();
         return Err("native login containment unavailable; profile remains reserved".to_owned());
     };
     let child = spawn_admitted_login(
@@ -167,7 +184,11 @@ async fn run(
     // other returned outcomes have reaped the leader, including cancellation.
     // Confirm the transient systemd unit exited BEFORE recording tree exit.
     if matches!(status, Err(login_process::Failure::Cleanup)) {
-        let _ = unit_guard.finish(providers, true).await;
+        observe(
+            unit_guard.finish(providers, true).await,
+            SignalCode::CowboyNativeProfileRecordFailed,
+            "login_finish",
+        );
     } else {
         unit_guard
             .finish(providers, status.is_err())
@@ -226,13 +247,17 @@ fn spawn_bound_login(
     if !sessions.contains_key(request) {
         drop(sessions);
         unit_guard.disarm();
-        let _ = providers.record_native_login_unstarted(provider, generation, request);
+        observe_login_record(
+            providers.record_native_login_unstarted(provider, generation, request),
+        );
         return Err(login_process::Failure::Cancelled.detail().into());
     }
     if let Err(error) = login_process::check(&login.cancel, deadline) {
         drop(sessions);
         unit_guard.disarm();
-        let _ = providers.record_native_login_unstarted(provider, generation, request);
+        observe_login_record(
+            providers.record_native_login_unstarted(provider, generation, request),
+        );
         return Err(error.detail().to_owned());
     }
     providers
@@ -339,7 +364,9 @@ fn spawn_admitted_login(
             // The admission fence refused before the native journal's own
             // bind-and-spawn closure ran. No unit or process was dispatched.
             unit_guard.disarm();
-            let _ = providers.record_native_login_unstarted(provider, generation, request);
+            observe_login_record(
+                providers.record_native_login_unstarted(provider, generation, request),
+            );
         }
         result.map_err(|error| error.to_string())
     } else {

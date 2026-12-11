@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "./api/httpClient";
 import type { DeliveryTarget } from "./currentTurnDelivery";
 import type { DeliveryOptions } from "./deliveryPolicy";
 import type { SessionMeta, WireDeliveryOrigin } from "./protocol";
@@ -248,7 +249,7 @@ export async function postWrapUpQueued(
     ...(target ? { target } : {}),
     ...(editingToken ? { editing_token: editingToken } : {}),
   };
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(rowId)}/wrap-up`,
     {
       method: "POST",
@@ -261,7 +262,7 @@ export async function postWrapUpQueued(
     const message = (await response.text()).trim();
     throw new Error(message || "Could not request wrap-up for this message.");
   }
-  const body = await response.json() as { status?: string; hinted?: boolean };
+  const body = await apiFetchJson(response) as { status?: string; hinted?: boolean };
   return {
     status: body.status === "dispatched" ? "dispatched" : "queued",
     hinted: body.hinted === true,

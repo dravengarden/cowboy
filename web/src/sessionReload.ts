@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "./api/httpClient";
 export type SessionReloadFetch = (
   input: string,
   init: RequestInit,
@@ -19,7 +20,7 @@ export interface SessionReloadPlan {
 
 export async function loadSessionReloadPlan(
   sessionId: string,
-  fetcher: SessionReloadFetch = globalThis.fetch,
+  fetcher: SessionReloadFetch = apiFetch,
 ): Promise<SessionReloadPlan> {
   const response = await fetcher(
     `/api/sessions/${encodeURIComponent(sessionId)}/reload`,
@@ -33,7 +34,7 @@ export async function loadSessionReloadPlan(
       "Could not check the installed Provider version. You can still reload the pinned version.",
     );
   }
-  const value: unknown = await response.json();
+  const value: unknown = await apiFetchJson(response);
   if (
     typeof value !== "object" || value === null ||
     !("current_version" in value) ||
@@ -56,7 +57,7 @@ export async function loadSessionReloadPlan(
 export async function reloadSession(
   sessionId: string,
   options: SessionReloadOptions = {},
-  fetcher: SessionReloadFetch = globalThis.fetch,
+  fetcher: SessionReloadFetch = apiFetch,
 ): Promise<void> {
   const query = new URLSearchParams();
   if (options.confirmActiveTurn === true) {
@@ -83,7 +84,7 @@ export async function reloadSession(
 export async function setAutomaticProviderUpdates(
   sessionId: string,
   enabled: boolean,
-  fetcher: SessionReloadFetch = globalThis.fetch,
+  fetcher: SessionReloadFetch = apiFetch,
 ): Promise<void> {
   const response = await fetcher(
     `/api/sessions/${encodeURIComponent(sessionId)}/reload`,

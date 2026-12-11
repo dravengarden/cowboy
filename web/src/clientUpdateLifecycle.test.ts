@@ -18,6 +18,7 @@ test("lifecycle signals use one authority without waiting for worker updates", a
   const window = new EventTarget();
   const document = Object.assign(new EventTarget(), { visibilityState: "visible" });
   const signals: string[] = [];
+  const failures: unknown[][] = [];
   let probeSucceeded = true;
   let forcedReloads = 0;
   let now = 10_000;
@@ -29,18 +30,21 @@ test("lifecycle signals use one authority without waiting for worker updates", a
   };
   new Function(
     "globalThis", "window", "navigator", "conn",
-    "createServiceWorkerUpdateCheck", "lowPriorityInterval", lifecycle,
+    "createServiceWorkerUpdateCheck", "lowPriorityInterval", "recordActionFailure", "recordActionCompleted", "clientCause", lifecycle,
   )(
     global, window, { serviceWorker: worker }, {
       checkForUpdate: async (trigger: string) => { signals.push(trigger); return probeSucceeded; },
     },
     (update: () => Promise<unknown>) => createServiceWorkerUpdateCheck(update, () => now),
     (check: () => void) => { interval = check; },
+    (...args: unknown[]) => failures.push(args), () => {}, () => "Error",
   );
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
   window.dispatchEvent(new Event("load"));
   await settle();
   assertEquals(signals, ["periodic"]);
+  worker.dispatchEvent(new MessageEvent("message", { data: { type: "cowboy.cache-failure", cause: "QuotaExceededError" } }));
+  assertEquals(failures, [["service_worker", "cache", "QuotaExceededError"]]);
   for (const [target, event] of [
     [worker, "controllerchange"], [window, "focus"], [window, "online"],
     [window, "pageshow"], [window, "cowboy:native-resume"], [document, "visibilitychange"],

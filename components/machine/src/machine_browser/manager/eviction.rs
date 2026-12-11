@@ -134,7 +134,7 @@ impl BrowserManager {
         }
         self.capacity.try_reserve(max_instances).ok_or_else(|| {
             tracing::info!(
-                event_name = "browser.open.refused",
+                event_name = signal_codes::SignalCode::BrowserOpenRefused.as_str(),
                 browser_account = %account_id.as_str(),
                 reason = "Capacity",
                 slots_used = self.capacity.used(),
@@ -180,7 +180,7 @@ impl BrowserManager {
             .await;
         let opener = &room.opener;
         if let Ok(Some(event)) = stopped {
-            tracing::info!(event_name = "browser.open.made_room",
+            tracing::info!(event_name = signal_codes::SignalCode::BrowserOpenMadeRoom.as_str(),
                 browser_account = %opener.as_str(),
                 evicted_account = %victim.account_id.as_str(),
                 evicted_instance = %victim.instance_id,

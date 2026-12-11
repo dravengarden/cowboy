@@ -199,6 +199,7 @@ impl Caps {
 #[derive(Default)]
 struct Interval {
     rows: HashMap<(u64, String), Row>,
+    peak_hold: Option<sqlite_observe::Outlier>,
     dropped: u64,
     drains: u64,
     unobserved: u64,
@@ -206,6 +207,22 @@ struct Interval {
 }
 impl Interval {
     fn add(&mut self, mut snap: Snapshot, caps: &mut Caps) {
+        // Individual details can be exhausted early in a busy UTC day.
+        // Keep the largest completed hold we actually observed across the
+        // interval, *before* detail admission. The used gauge already has
+        // one bounded observation row per interval.
+        if let Some(peak) = snap
+            .outliers
+            .iter()
+            .filter(|o| o.hold_ms > 500.0)
+            .max_by(|a, b| a.hold_ms.total_cmp(&b.hold_ms))
+            && self
+                .peak_hold
+                .as_ref()
+                .is_none_or(|old| peak.hold_ms > old.hold_ms)
+        {
+            self.peak_hold = Some(peak.clone());
+        }
         self.dropped += snap.dropped;
         self.drains += 1;
         self.unobserved += snap.unobserved;
@@ -255,7 +272,10 @@ impl Interval {
                     }
                 }));
             }
-            submit_local_event("sqlite.lock.outlier", attributes);
+            submit_local_event(
+                signal_codes::SignalCode::SqliteLockOutlier.as_str(),
+                attributes,
+            );
         }
     }
     fn export(mut self, namespace: &str, caps: &mut Caps, start: u64, end: u64) {
@@ -337,14 +357,6 @@ impl Interval {
             end,
             true,
         );
-        // The used gauge doubles as a periodic observation marker. Do not
-        // claim a full export interval when a pool started mid-window or
-        // the sampler/exporter missed scheduled observations.
-        let observed = self.drains == 5
-            && self.unobserved == 0
-            && (295..=305).contains(&self.sample.sampled_seconds)
-            && self.sample.observed_seconds == self.sample.sampled_seconds
-            && (295_000_000_000..=305_000_000_000).contains(&end.saturating_sub(start));
         for (state, value) in [("used", self.sample.used), ("idle", self.sample.idle)] {
             let mut a = attrs(namespace);
             a.extend([
@@ -352,22 +364,13 @@ impl Interval {
                 text("db.client.connection.pool.name", namespace),
             ]);
             if state == "used" {
-                a.push(text(
-                    "sqlite.observation.complete",
-                    if observed { "true" } else { "false" },
+                a.extend(observation_attributes(
+                    self.drains,
+                    self.unobserved,
+                    &self.sample,
+                    end.saturating_sub(start),
+                    self.peak_hold.as_ref(),
                 ));
-                for (key, seconds) in [
-                    (
-                        "sqlite.observation.sampled_seconds",
-                        self.sample.sampled_seconds,
-                    ),
-                    (
-                        "sqlite.observation.observed_seconds",
-                        self.sample.observed_seconds,
-                    ),
-                ] {
-                    a.extend(super::data::scalar(key, &serde_json::json!(seconds)));
-                }
             }
             number(
                 "db.client.connection.count",
@@ -408,6 +411,109 @@ impl Interval {
         }
     }
 }
+
+/// The used gauge doubles as a periodic observation marker. Do not claim
+/// a complete interval when a pool started mid-window or missed samples.
+fn observation_attributes(
+    drains: u64,
+    unobserved: u64,
+    sample: &sqlite_observe::PoolSample,
+    span_ns: u64,
+    peak: Option<&sqlite_observe::Outlier>,
+) -> Vec<KeyValue> {
+    let observed = drains == 5
+        && unobserved == 0
+        && (295..=305).contains(&sample.sampled_seconds)
+        && sample.observed_seconds == sample.sampled_seconds
+        && (295_000_000_000..=305_000_000_000).contains(&span_ns);
+    let mut attributes = vec![text(
+        "sqlite.observation.complete",
+        if observed { "true" } else { "false" },
+    )];
+    for (key, seconds) in [
+        ("sqlite.observation.sampled_seconds", sample.sampled_seconds),
+        (
+            "sqlite.observation.observed_seconds",
+            sample.observed_seconds,
+        ),
+    ] {
+        attributes.extend(super::data::scalar(key, &serde_json::json!(seconds)));
+    }
+    if let Some(peak) = peak {
+        attributes.extend(peak_hold_attributes(peak));
+    }
+    attributes
+}
+
+/// Only the completed holder's own identity and numeric timing breakdown.
+/// A busy autocommit statement may also have a hold duration, but its
+/// holder_* fields identify the *previous* writer it waited on.
+const PEAK_HOLD_PREFIX: &str = "sqlite.peak_hold.";
+const PEAK_HOLD_FIELDS: &[&str] = &[
+    "origin",
+    "fingerprint",
+    "summary",
+    "hold_ms",
+    "sql_exec_ms",
+    "idle_ms",
+    "action_ms",
+    "stmt_count",
+];
+
+fn peak_hold_attributes(peak: &sqlite_observe::Outlier) -> Vec<KeyValue> {
+    use serde_json::json;
+    [
+        json!(peak.origin),
+        json!(format!("{:016x}", peak.fingerprint)),
+        json!(peak.summary),
+        json!(peak.hold_ms),
+        json!(peak.sql_exec_ms),
+        json!(peak.idle_ms),
+        json!(peak.action_ms),
+        json!(peak.stmt_count),
+    ]
+    .iter()
+    .zip(PEAK_HOLD_FIELDS)
+    .filter_map(|(value, name)| super::data::scalar(&format!("{PEAK_HOLD_PREFIX}{name}"), value))
+    .collect()
+}
+
+/// Highest retained interval exemplars, not a proof of the true maximum
+/// (rings, observation intervals or the evidence store may have lost data).
+/// The pool-marker query has lookahead for coverage; never use that
+/// lookahead to attribute a holder outside the requested receipt window.
+fn peak_holders(rows: &[super::data::Entry], from: i64, to: i64) -> Vec<serde_json::Value> {
+    use serde_json::{Value, json};
+    let mut ranked: Vec<_> = rows
+        .iter()
+        .filter(|row| (from..=to).contains(&row.observed_ms))
+        .filter_map(|row| {
+            let fields = &row.attributes;
+            if fields.get("db.system.name")?.as_str()? != "sqlite"
+                || fields.get("db.client.connection.state")?.as_str()? != "used"
+            {
+                return None;
+            }
+            let hold_ms = fields
+                .get("sqlite.peak_hold.hold_ms")?
+                .as_f64()
+                .filter(|ms| ms.is_finite() && *ms > 500.0)?;
+            let mut evidence = serde_json::Map::new();
+            for key in PEAK_HOLD_FIELDS {
+                let field = fields.get(&format!("{PEAK_HOLD_PREFIX}{key}"))?;
+                evidence.insert((*key).into(), field.clone());
+            }
+            evidence.insert("namespace".into(), fields.get("db.namespace")?.clone());
+            evidence.insert("observed_ms".into(), json!(row.observed_ms));
+            evidence.insert("interval_end_ms".into(), json!(row.timestamp_ms));
+            Some((hold_ms, Value::Object(evidence)))
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+    ranked.truncate(3);
+    ranked.into_iter().map(|(_, value)| value).collect()
+}
+
 fn export_process_errors(errors: sqlite_observe::ProcessErrors, start: u64, end: u64) {
     for (kind, count) in [
         ("busy", errors.busy),
@@ -656,6 +762,7 @@ pub(crate) fn overview(
     let (pool, partial) = pages("db.client.connection.count", 360_000)?;
     available |= !pool.is_empty();
     truncated |= partial;
+    result.insert("peak_holders".into(), json!(peak_holders(&pool, from, to)));
     let (gaps, gap_count) = observation_gaps(&pool, from, to)?;
     if gaps > 0 {
         issues.insert("sqlite_observation_intervals_missing".into());
@@ -679,6 +786,105 @@ pub(crate) fn overview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn sqlite_observe_peak_holder_survives_daily_detail_exhaustion() {
+        use sqlx::{
+            Connection,
+            sqlite::{SqliteConnectOptions, SqliteJournalMode},
+        };
+        use tracing_subscriber::prelude::*;
+
+        let _subscriber = tracing::subscriber::set_default(
+            tracing_subscriber::registry().with(sqlite_observe::OriginLayer),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(dir.path().join("contention.sqlite"))
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .busy_timeout(Duration::from_secs(15));
+        let observer = sqlite_observe::Observer::new("fixture".into());
+        let mut holder = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .unwrap();
+        let mut waiter = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .unwrap();
+        observer.install(&mut holder).await;
+        observer.install(&mut waiter).await;
+        sqlx::query("CREATE TABLE t (x INTEGER)")
+            .execute(&mut holder)
+            .await
+            .unwrap();
+        observer.drain();
+        sqlite_observe::query_origin(
+            "fixture::long_holder",
+            sqlx::query("BEGIN IMMEDIATE").execute(&mut holder),
+        )
+        .await
+        .unwrap();
+        let write = sqlx::query("INSERT INTO t VALUES (1)").execute(&mut waiter);
+        let release = async {
+            {
+                let _action = sqlite_observe::ActionTimer::start(&mut holder).await;
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+            }
+            sqlx::query("COMMIT").execute(&mut holder).await.unwrap();
+        };
+        let (result, ()) = tokio::join!(write, release);
+        result.unwrap();
+        let snapshot = observer.drain();
+        let expected = snapshot
+            .outliers
+            .iter()
+            .find(|o| o.kind == "hold" && o.origin == "fixture::long_holder")
+            .expect("the actual WAL write holder must be observed")
+            .clone();
+        assert!(expected.hold_ms >= 1000.0);
+        assert!(expected.idle_ms >= 1000.0 && expected.action_ms >= 1000.0);
+
+        // A full day's detail budget has already been consumed. Preserve the
+        // holder evidence in the bounded interval summary, without reopening
+        // either cap or pretending the individual outliers were retained.
+        let mut caps = Caps {
+            outliers: 500,
+            fingerprints: 1500,
+            ..Default::default()
+        };
+        let now = now_ms();
+        let entries = super::super::capture::collect_local_entries(|| {
+            let mut interval = Interval::default();
+            interval.add(snapshot, &mut caps);
+            interval.export("fixture", &mut caps, 0, now as u64 * 1_000_000);
+        });
+        assert!(!entries.iter().any(|e| e.event == "sqlite.lock.outlier"));
+        assert_eq!(caps.outliers, 500);
+        assert_eq!(caps.fingerprints, 1500);
+
+        let store = super::super::SqliteStore::open(dir.path().join("logs"), true).unwrap();
+        let observed_ms = entries.iter().map(|e| e.observed_ms).max().unwrap();
+        store.append(&entries, observed_ms).unwrap();
+        let result = overview(&store, now - 1_000, observed_ms + 1_000).unwrap();
+        assert_eq!(result["complete"], false);
+        assert_eq!(result["outliers"], 0);
+        assert!(result["dropped"].as_f64().unwrap() > 0.0);
+        let peak = &result["peak_holders"][0];
+        assert_eq!(peak["origin"], expected.origin);
+        assert_eq!(
+            peak["fingerprint"],
+            format!("{:016x}", expected.fingerprint)
+        );
+        assert_eq!(peak["hold_ms"], expected.hold_ms);
+        assert_eq!(peak["idle_ms"], expected.idle_ms);
+        assert_eq!(peak["action_ms"], expected.action_ms);
+        assert_eq!(peak["sql_exec_ms"], expected.sql_exec_ms);
+        assert_eq!(peak["stmt_count"], expected.stmt_count);
+        // Observation-marker lookahead must not import future peak holds.
+        let past = overview(&store, now - 10_000, now - 1).unwrap();
+        assert_eq!(past["peak_holders"], serde_json::json!([]));
+    }
+
     #[test]
     fn sqlite_observe_caps_survive_restart() {
         let directory = tempfile::tempdir().unwrap();

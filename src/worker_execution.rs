@@ -412,20 +412,20 @@ impl Client {
                     };
                     let tool_error = matches!(&response, Response::Operation { outcome: Outcome::Completed { reply } } if reply.get("error").is_some());
                     if let Some(reason) = failure {
-                        tracing::warn!(event_name = "cowboy.execution.call_failed", session = %self.session, environment_id = %self.binding.environment.id, %operation, reason, duration_ms = started.elapsed().as_secs_f64() * 1000.0, "execution call failed");
+                        tracing::warn!(event_name = signal_codes::SignalCode::CowboyExecutionCallFailed.as_str(), session = %self.session, environment_id = %self.binding.environment.id, %operation, reason, duration_ms = started.elapsed().as_secs_f64() * 1000.0, "execution call failed");
                     } else if tool_error {
-                        tracing::debug!(event_name = "cowboy.execution.tool_error", session = %self.session, environment_id = %self.binding.environment.id, %operation, reason = "tool_error", duration_ms = started.elapsed().as_secs_f64() * 1000.0, "execution tool reported an error");
+                        tracing::debug!(event_name = signal_codes::SignalCode::CowboyExecutionToolError.as_str(), session = %self.session, environment_id = %self.binding.environment.id, %operation, reason = "tool_error", duration_ms = started.elapsed().as_secs_f64() * 1000.0, "execution tool reported an error");
                     } else if started.elapsed() >= SLOW_CALL {
                         // Every completed tool call already records its total
                         // and backend time (tool_overhead); a wire call is
                         // kept only when slow, for tail diagnosis.
-                        tracing::info!(event_name = "cowboy.execution.call_observed", session = %self.session, environment_id = %self.binding.environment.id, %operation, duration_ms = started.elapsed().as_secs_f64() * 1000.0, "slow execution invocation observed");
+                        tracing::info!(event_name = signal_codes::SignalCode::CowboyExecutionCallObserved.as_str(), session = %self.session, environment_id = %self.binding.environment.id, %operation, duration_ms = started.elapsed().as_secs_f64() * 1000.0, "slow execution invocation observed");
                     }
                 }
                 Ok(Ok((response, sends)))
             }
             _ => {
-                tracing::warn!(event_name = "cowboy.execution.response_timeout", session = %self.session, environment_id = %self.binding.environment.id, reason = "response_unavailable", duration_ms = started.elapsed().as_secs_f64() * 1000.0, "execution response unavailable");
+                tracing::warn!(event_name = signal_codes::SignalCode::CowboyExecutionResponseTimeout.as_str(), session = %self.session, environment_id = %self.binding.environment.id, reason = "response_unavailable", duration_ms = started.elapsed().as_secs_f64() * 1000.0, "execution response unavailable");
                 Ok(Err(anyhow::anyhow!(
                     "execution response unavailable; original operation was not replayed under a new identity"
                 )))
@@ -504,7 +504,7 @@ impl Client {
             // (logs::EVIDENCE_ONLY).
             Some(executed_ms) => tracing::info!(
                 target: "cowboy::evidence",
-                event_name = "cowboy.execution.tool_overhead",
+                event_name = signal_codes::SignalCode::CowboyExecutionToolOverhead.as_str(),
                 session = %self.session,
                 method,
                 %operation,
@@ -516,7 +516,7 @@ impl Client {
             // A keeper that predates timing: only the whole duration is known.
             None => tracing::info!(
                 target: "cowboy::evidence",
-                event_name = "cowboy.execution.tool_untimed",
+                event_name = signal_codes::SignalCode::CowboyExecutionToolUntimed.as_str(),
                 session = %self.session,
                 method,
                 %operation,
@@ -715,7 +715,7 @@ impl Admission {
                     _guard,
                 }) => {
                     if serve_mutation(websocket, initialized, client).await.is_err() {
-                        tracing::warn!(event_name = "cowboy.execution.disconnected", %session, reason = "endpoint_failed", "execution endpoint disconnected");
+                        tracing::warn!(event_name = signal_codes::SignalCode::CowboyExecutionDisconnected.as_str(), %session, reason = "endpoint_failed", "execution endpoint disconnected");
                     }
                     drop(_guard);
                 }
@@ -1231,7 +1231,7 @@ where
     };
     let mut inflight_ids = MutationInflightIds::new();
     let mut cursor = *client.event_cursor.lock().get_or_insert(event_cursor);
-    tracing::info!(event_name = "cowboy.execution.connected", session = %client.session, environment_id = %client.binding.environment.id, cursor, "execution endpoint connected");
+    tracing::info!(event_name = signal_codes::SignalCode::CowboyExecutionConnected.as_str(), session = %client.session, environment_id = %client.binding.environment.id, cursor, "execution endpoint connected");
     client.reconcile_fenced_processes();
     let mut events = Box::pin(client.call(Command::Events {
         after: cursor,
@@ -1258,7 +1258,7 @@ where
                             } else {
                                 "request_capacity"
                             };
-                            tracing::warn!(event_name = "cowboy.execution.request_rejected", session = %client.session, reason, pending = inflight_ids.pending_for(&method), "execution request not admitted");
+                            tracing::warn!(event_name = signal_codes::SignalCode::CowboyExecutionRequestRejected.as_str(), session = %client.session, reason, pending = inflight_ids.pending_for(&method), "execution request not admitted");
                             send_bounded(&mut writer, refusal(&id, "Execution request capacity reached; this request was not admitted")).await?;
                             continue;
                         }
@@ -1305,7 +1305,7 @@ where
                         // with process/read. Reusing the expired cursor poisons
                         // every reconnect, including unrelated future calls.
                         *client.event_cursor.lock() = None;
-                        tracing::warn!(event_name = "cowboy.execution.cursor_expired", session = %client.session, environment_id = %client.binding.environment.id, cursor, reason = "cursor_expired", "resuming native execution after an event gap");
+                        tracing::warn!(event_name = signal_codes::SignalCode::CowboyExecutionCursorExpired.as_str(), session = %client.session, environment_id = %client.binding.environment.id, cursor, reason = "cursor_expired", "resuming native execution after an event gap");
                         let _ = send_bounded(&mut writer, Message::Close(Some(CloseFrame {
                             code: CloseCode::Restart,
                             reason: "Execution event history expired; resume the original session".into(),

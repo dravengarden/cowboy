@@ -52,6 +52,7 @@ async fn run_loop(state: Arc<AppState>, mut shutdown: watch::Receiver<bool>) {
     let Some(store) = state.store.clone() else {
         return;
     };
+    let _signal_digest_lane = tokio::spawn(super::super::signal_digest::run(Arc::clone(&state)));
     let startup_ms = now_ms();
     loop {
         if *shutdown.borrow() {

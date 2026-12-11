@@ -320,7 +320,7 @@ pub(super) async fn shell_changes(state: &AppState, session: &str) -> Vec<String
         source_files(&changes.paths)
     };
     tracing::info!(
-        event_name = "cowboy.code.shell_changes",
+        event_name = signal_codes::SignalCode::CowboyCodeShellChanges.as_str(),
         session,
         gap = changes.gap,
         changed = changes.paths.len(),
@@ -392,7 +392,7 @@ async fn deliver(
     let Some(text) = note(&value) else {
         record(false);
         tracing::info!(
-            event_name = "cowboy.code.post_edit_push",
+            event_name = signal_codes::SignalCode::CowboyCodePostEditPush.as_str(),
             session,
             outcome = "nothing_to_deliver"
         );
@@ -411,7 +411,7 @@ async fn deliver(
     ) else {
         record(false);
         tracing::info!(
-            event_name = "cowboy.code.post_edit_push",
+            event_name = signal_codes::SignalCode::CowboyCodePostEditPush.as_str(),
             session,
             outcome = "suppressed"
         );
@@ -462,14 +462,18 @@ async fn deliver(
             };
             record(outcome == "injected");
             super::deliveries::finish(session, &delivery_id, state, None);
-            tracing::info!(event_name = "cowboy.code.post_edit_push", session, outcome);
+            tracing::info!(
+                event_name = signal_codes::SignalCode::CowboyCodePostEditPush.as_str(),
+                session,
+                outcome
+            );
         }
         Err(reason) => {
             record(false);
             state.hub.disarm_pending_echo(session, &cmid);
             super::deliveries::finish(session, &delivery_id, State::Refused, Some(&reason));
             tracing::info!(
-                event_name = "cowboy.code.post_edit_push",
+                event_name = signal_codes::SignalCode::CowboyCodePostEditPush.as_str(),
                 session,
                 outcome = "not_delivered",
                 reason

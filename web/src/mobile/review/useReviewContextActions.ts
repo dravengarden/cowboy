@@ -1,3 +1,4 @@
+import { apiFetch } from "../../api/httpClient";
 import {
   type Dispatch,
   type MutableRefObject,
@@ -285,7 +286,7 @@ function useReviewContextEffects(ports: ReviewContextActionsPorts, currentMachin
   useEffect(() => {
     if (!sessionSwitcherOpen || contextTab !== "projects") return undefined;
     if (currentMachineId === "local") return undefined;
-    void fetch(`/api/machines/${encodeURIComponent(currentMachineId)}/refresh`, {
+    void apiFetch(`/api/machines/${encodeURIComponent(currentMachineId)}/refresh`, {
       method: "POST",
     }).catch(() => undefined);
     return undefined;

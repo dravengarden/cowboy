@@ -1,3 +1,4 @@
+import { apiFetch } from "./api/httpClient";
 import type { MachineSummary, SessionMeta } from "./protocol";
 
 export type SessionHibernateFetch = (
@@ -20,7 +21,7 @@ export function hibernateAvailability(
 /** Free an idle session's Agent process and Machine slot; it resumes on use. */
 export async function hibernateSession(
   sessionId: string,
-  fetcher: SessionHibernateFetch = globalThis.fetch,
+  fetcher: SessionHibernateFetch = apiFetch,
 ): Promise<void> {
   const response = await fetcher(
     `/api/sessions/${encodeURIComponent(sessionId)}/hibernate`,

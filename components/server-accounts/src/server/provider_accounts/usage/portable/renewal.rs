@@ -42,6 +42,7 @@ use super::*;
 use crate::machine_protocol::portable_usage::{
     PORTABLE_RENEWAL_PROTOCOL_VERSION, PortableRenewalRequest,
 };
+use signal_codes::{SignalCode, record_failure};
 
 /// Minimum spacing after a renewal that renewed: one sign-in lasts hours.
 const AFTER_RENEWED_MS: i64 = 30 * 60_000;
@@ -110,13 +111,24 @@ impl Ledger {
         match std::fs::read(path) {
             Ok(bytes) => match serde_json::from_slice(&bytes) {
                 Ok(entries) => self.entries = entries,
-                Err(_) => self.unreadable = true,
+                Err(error) => {
+                    self.unreadable = true;
+                    record_failure(
+                        SignalCode::CowboyPortableRenewalJournalFailed,
+                        "decode",
+                        &format!("json_{:?}", error.classify()),
+                    );
+                }
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => self.unreadable = true,
-        }
-        if self.unreadable {
-            tracing::error!(path = %path.display(), "portable renewal journal unreadable; renewals stay off");
+            Err(error) => {
+                self.unreadable = true;
+                record_failure(
+                    SignalCode::CowboyPortableRenewalJournalFailed,
+                    "read",
+                    &signal_codes::io_cause(&error),
+                );
+            }
         }
     }
 
@@ -147,7 +159,13 @@ impl Ledger {
             std::fs::File::open(parent)?.sync_all()
         };
         write()
-            .inspect_err(|error| tracing::warn!(%error, "portable renewal journal not saved"))
+            .inspect_err(|error| {
+                record_failure(
+                    SignalCode::CowboyPortableRenewalJournalFailed,
+                    "write",
+                    &signal_codes::io_cause(error),
+                )
+            })
             .is_ok()
     }
 

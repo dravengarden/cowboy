@@ -2,6 +2,18 @@
 //! encryption key binding, protocol negotiation and Welcome.
 
 use super::*;
+use signal_codes::{SignalCode, record_failure};
+
+fn handshake_io_cause(error: &anyhow::Error) -> String {
+    error
+        .downcast_ref::<std::io::Error>()
+        .map_or_else(|| "RandomnessError".into(), signal_codes::io_cause)
+}
+fn handshake_transport_cause(error: &axum::Error) -> String {
+    std::error::Error::source(error)
+        .and_then(|source| source.downcast_ref::<std::io::Error>())
+        .map_or_else(|| "TransportReadError".into(), signal_codes::io_cause)
+}
 
 /// The results of an accepted Machine handshake that the connection needs.
 pub struct MachineHandshake {
@@ -39,14 +51,22 @@ async fn verified_machine_hello_with_presence(
     let challenge_id = match random_machine_token() {
         Ok(value) => value,
         Err(error) => {
-            tracing::error!(%error, "creating Machine challenge");
+            record_failure(
+                SignalCode::CowboyMachineHandshakeFailed,
+                "challenge",
+                &handshake_io_cause(&error),
+            );
             return None;
         }
     };
     let nonce = match random_machine_token() {
         Ok(value) => value,
         Err(error) => {
-            tracing::error!(%error, "creating Machine nonce");
+            record_failure(
+                SignalCode::CowboyMachineHandshakeFailed,
+                "nonce",
+                &handshake_io_cause(&error),
+            );
             return None;
         }
     };
@@ -58,24 +78,41 @@ async fn verified_machine_hello_with_presence(
         proof_version: 3,
     };
     if send_json(socket, &challenge).await.is_err() {
+        record_failure(
+            SignalCode::CowboyMachineHandshakeFailed,
+            "challenge_send",
+            "TransportSendError",
+        );
         return None;
     }
     let incoming = match tokio::time::timeout(MACHINE_HANDSHAKE_TIMEOUT, socket.recv()).await {
         Ok(Some(Ok(Message::Text(text)))) => text,
         Ok(Some(Ok(_))) => {
-            tracing::warn!("Machine handshake received a non-text hello");
+            record_failure(
+                SignalCode::CowboyMachineHandshakeFailed,
+                "hello",
+                "NonTextFrame",
+            );
             return None;
         }
         Ok(Some(Err(error))) => {
-            tracing::warn!(%error, "reading Machine hello");
+            record_failure(
+                SignalCode::CowboyMachineHandshakeFailed,
+                "hello",
+                &handshake_transport_cause(&error),
+            );
             return None;
         }
         Ok(None) => {
-            tracing::warn!("Machine disconnected before sending hello");
+            record_failure(
+                SignalCode::CowboyMachineHandshakeFailed,
+                "hello",
+                "Disconnected",
+            );
             return None;
         }
-        Err(_) => {
-            tracing::warn!("Machine hello timed out while collecting host inventory");
+        Err(_elapsed) => {
+            record_failure(SignalCode::CowboyMachineHandshakeFailed, "hello", "Timeout");
             return None;
         }
     };
@@ -94,7 +131,11 @@ async fn verified_machine_hello_with_presence(
         (match serde_json::from_str(&incoming) {
             Ok(frame) => frame,
             Err(error) => {
-                tracing::warn!(%error, "invalid Machine hello");
+                record_failure(
+                    SignalCode::CowboyMachineHandshakeFailed,
+                    "hello_decode",
+                    &format!("json_{:?}", error.classify()),
+                );
                 return None;
             }
         })
@@ -132,7 +173,14 @@ async fn verified_machine_hello_with_presence(
     })
     .await;
     if !matches!(verified, Ok(Ok(true))) {
-        tracing::warn!(machine = %hello.machine_id, "Machine challenge verification failed");
+        let cause = match &verified {
+            Ok(Ok(false)) => "VerificationRefused",
+            Ok(Err(_error)) => "VerificationError",
+            Err(error) if error.is_cancelled() => "JoinCancelled",
+            Err(_) => "JoinPanic",
+            Ok(Ok(true)) => unreachable!("verified"),
+        };
+        record_failure(SignalCode::CowboyMachineHandshakeFailed, "verify", cause);
         return None;
     }
     Some((hello, public_key, challenge_id, plugins_reported))

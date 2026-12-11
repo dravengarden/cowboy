@@ -1,5 +1,5 @@
 import type { ChildPendingInput, PeerWatchInput } from "../protocol";
-import { apiFetch } from "./httpClient";
+import { apiFetch, apiFetchJson } from "./httpClient";
 
 export interface PeerWatch {
   sender: string;
@@ -35,7 +35,7 @@ export async function readPeerWatchSnapshot(
   });
   if ([401, 403, 404, 410].includes(response.status)) return { watches: [] };
   if (!response.ok) throw new Error(`Watch snapshot failed (${response.status})`);
-  return (await response.json()) as PeerWatchSnapshot;
+  return (await apiFetchJson(response)) as PeerWatchSnapshot;
 }
 
 export async function readPeerWatches(sessionId: string, signal: AbortSignal): Promise<readonly PeerWatch[]> {

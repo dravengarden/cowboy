@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "../api/httpClient";
 // Widget decisions (docs/widgets.md §8, revised): a tap asks the Controller to
 // compose the message, the person confirms that exact text, and the confirmed
 // send queues it as their ordinary prompt. Fixtures substitute the transport.
@@ -48,7 +49,7 @@ async function post(
   widgetId: string,
   request: InteractionRequest,
 ): Promise<{ status: number; body: Record<string, unknown> }> {
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/sessions/${encodeURIComponent(sessionId)}/widgets/${encodeURIComponent(widgetId)}/interactions`,
     {
       method: "POST",
@@ -56,7 +57,7 @@ async function post(
       body: JSON.stringify(request),
     },
   );
-  const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  const body = (await apiFetchJson(response).catch(() => ({}))) as Record<string, unknown>;
   return { status: response.status, body };
 }
 

@@ -1,3 +1,4 @@
+import { apiFetchJson } from "../api/httpClient";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { hopQuestionsUrl, type LineageHop } from "../ancestorHistory";
 import { fetchLineageExploreQuestionsRaw, fetchLineageHopQuestionsRaw } from "../api/sessionApi";
@@ -42,7 +43,7 @@ async function fetchHopQuestions(
       hopQuestionsUrl(sessionId, hopId, beforeSeq),
       signal,
     );
-    return res.ok ? ((await res.json()) as QuestionPagesResponse) : null;
+    return res.ok ? ((await apiFetchJson(res)) as QuestionPagesResponse) : null;
   } catch {
     return null;
   }
@@ -72,7 +73,7 @@ async function fetchQuestionPageDetail(
     const suffix = afterSeq !== undefined ? `?after_seq=${String(afterSeq)}` : "";
     const res = await fetchLineageExploreQuestionsRaw(sessionId, hopId, pageId, suffix);
     return res.ok
-      ? ((await res.json()) as { events: Envelope[]; next_after_seq?: number | null })
+      ? ((await apiFetchJson(res)) as { events: Envelope[]; next_after_seq?: number | null })
       : null;
   } catch {
     return null;

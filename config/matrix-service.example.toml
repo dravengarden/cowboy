@@ -64,6 +64,17 @@ schema = 1
 # one of "off", "desktop-blink", "desktop-webkit", "mobile-webkit", "all"; applies live.
 # frontend_performance_scope = "off"
 
+[diagnostics]
+# Run the built-in daily signal digest. No Provider run or Machine activation is needed.
+# boolean (true or false); applies live.
+# signal_digest_enabled = true
+# Zero or one exact triage Session id. Empty retains unread digests; notices include only that Session owner's UI evidence.
+# array of at most 1 distinct MCP server names (A-Z, a-z, 0-9, ., _, -, 1-64 characters); applies live.
+# signal_digest_triage_session = []
+# Host-owned existing diagnostic sources JSON catalog (source names equal Machine ids). Empty reports remote sources unavailable.
+# absolute path or an empty string; applies live.
+# signal_source_catalog = ""
+
 [usage]
 # Rolling admission window shared by every account of one usage Provider.
 # All Service quota collectors, manual and automatic, use this durable budget.

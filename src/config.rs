@@ -131,6 +131,8 @@ pub enum Kind {
         max: u64,
     },
     Choice(&'static [&'static str]),
+    /// Host-owned absolute input path, or an empty string to disable.
+    OptionalAbsolutePath,
     /// A TOML array of patterns with the field's matching syntax.
     Patterns {
         max_items: usize,
@@ -167,6 +169,7 @@ impl Kind {
                 format_bytes(*max)
             ),
             Self::Choice(options) => format!("one of {}", quoted_list(options)),
+            Self::OptionalAbsolutePath => "absolute path or an empty string".to_owned(),
             Self::Patterns { max_items, syntax } => {
                 format!("array of at most {max_items} {}", syntax.describe())
             }
@@ -183,7 +186,10 @@ impl Kind {
         match self {
             Self::Bool => "boolean",
             Self::Integer { .. } => "integer",
-            Self::Duration { .. } | Self::Bytes { .. } | Self::Choice(_) => "string",
+            Self::Duration { .. }
+            | Self::Bytes { .. }
+            | Self::Choice(_)
+            | Self::OptionalAbsolutePath => "string",
             Self::Patterns { .. } | Self::Identifiers { .. } | Self::McpServerNames { .. } => {
                 "array"
             }
@@ -199,6 +205,7 @@ pub enum Value {
     Duration(Duration),
     Bytes(u64),
     Choice(&'static str),
+    Path(std::borrow::Cow<'static, str>),
     Patterns(Patterns),
 }
 
@@ -215,6 +222,7 @@ impl Value {
             Self::Duration(value) => format!("\"{}\"", format_duration(*value)),
             Self::Bytes(value) => format!("\"{}\"", format_bytes(*value)),
             Self::Choice(value) => format!("\"{value}\""),
+            Self::Path(value) => serde_json::Value::from(value.as_ref()).to_string(),
             Self::Patterns(values) => format!(
                 "[{}]",
                 values
@@ -233,6 +241,7 @@ impl Value {
             Self::Duration(value) => format_duration(*value).into(),
             Self::Bytes(value) => format_bytes(*value).into(),
             Self::Choice(value) => (*value).into(),
+            Self::Path(value) => value.as_ref().into(),
             Self::Patterns(values) => values.iter().map(AsRef::as_ref).collect(),
         }
     }
@@ -332,6 +341,7 @@ impl FromValue for String {
     fn from_value(value: &Value) -> Option<Self> {
         match value {
             Value::Choice(choice) => Some((*choice).to_owned()),
+            Value::Path(path) => Some(path.to_string()),
             _ => None,
         }
     }
@@ -981,6 +991,18 @@ fn parse_value(kind: &Kind, value: &toml::de::DeValue<'_>) -> Result<Value, Prob
                     quoted_list(options)
                 ))
             }),
+        (Kind::OptionalAbsolutePath, DeValue::String(text)) => {
+            if text.len() <= 4096
+                && !text.chars().any(char::is_control)
+                && (text.is_empty() || Path::new(text.as_ref()).is_absolute())
+            {
+                Ok(Value::Path(std::borrow::Cow::Owned(text.to_string())))
+            } else {
+                Err(Problem::Syntax(
+                    "expected absolute path or empty string".into(),
+                ))
+            }
+        }
         (Kind::Identifiers { max_items }, DeValue::Array(items)) => parse_unique_strings(
             items,
             *max_items,

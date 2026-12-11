@@ -17,6 +17,7 @@ use ledger::{Admission, EventError, Ledger};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
+use signal_codes::SignalCode as Signal;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -1156,7 +1157,7 @@ pub async fn run(args: Args) -> Result<()> {
     );
     let contract: LaunchContract = serde_json::from_slice(&std::fs::read(&args.contract)?)?;
     validate_contract(&contract)?;
-    tracing::info!(event_name = "cowboy.execution.starting", session = %contract.session_id, environment_id = %contract.binding.environment.id, incarnation = %contract.binding.environment.incarnation, "starting owned execution environment");
+    tracing::info!(event_name = Signal::CowboyExecutionStarting.as_str(), session = %contract.session_id, environment_id = %contract.binding.environment.id, incarnation = %contract.binding.environment.incarnation, "starting owned execution environment");
     ensure!(
         args.state_dir.is_absolute(),
         "execution state path must be absolute"
@@ -1236,14 +1237,14 @@ pub async fn run(args: Args) -> Result<()> {
                     Ok(count) => { bytes = bytes.saturating_add(count as u64); }
                 },
                 _ = interval.tick(), if bytes > 0 => {
-                    tracing::warn!(event_name = "cowboy.execution.native_stderr", reason = "native_diagnostic_output", bytes, "native executor wrote diagnostics; content excluded");
+                    tracing::warn!(event_name = Signal::CowboyExecutionNativeStderr.as_str(), reason = "native_diagnostic_output", bytes, "native executor wrote diagnostics; content excluded");
                     bytes = 0;
                 }
             }
         }
         if bytes > 0 {
             tracing::warn!(
-                event_name = "cowboy.execution.native_stderr",
+                event_name = Signal::CowboyExecutionNativeStderr.as_str(),
                 reason = "native_diagnostic_output",
                 bytes,
                 "native executor wrote diagnostics before exit"
@@ -1273,7 +1274,7 @@ pub async fn run(args: Args) -> Result<()> {
     let neutral_user_mcp_cwd = annotate_execution_capabilities(&mut initialization, &contract)?;
     let (writer, mut requests) = mpsc::channel(64);
     tracing::info!(
-        event_name = "cowboy.execution.ready",
+        event_name = Signal::CowboyExecutionReady.as_str(),
         "native executor initialized"
     );
     let (stop, mut stopped) = tokio::sync::oneshot::channel();
@@ -1317,7 +1318,7 @@ pub async fn run(args: Args) -> Result<()> {
             let reaped = reaper_host.reap_unattended(&mut sequence);
             if reaped > 0 {
                 tracing::info!(
-                    event_name = "cowboy.execution.unattended_reaped",
+                    event_name = Signal::CowboyExecutionUnattendedReaped.as_str(),
                     processes = reaped,
                     "terminated native processes of a worker that is gone"
                 );
@@ -1355,7 +1356,7 @@ pub async fn run(args: Args) -> Result<()> {
                     Ok(()) => {
                         if let Some(started) = pressure_started.take() {
                             tracing::info!(
-                                event_name = "cowboy.execution.backpressure_cleared",
+                                event_name = Signal::CowboyExecutionBackpressureCleared.as_str(),
                                 duration_ms = started.elapsed().as_secs_f64() * 1000.0,
                                 "execution event consumer caught up"
                             );
@@ -1365,7 +1366,7 @@ pub async fn run(args: Args) -> Result<()> {
                         if pressure_started.is_none() {
                             pressure_started = Some(std::time::Instant::now());
                             tracing::warn!(
-                                event_name = "cowboy.execution.backpressure",
+                                event_name = Signal::CowboyExecutionBackpressure.as_str(),
                                 reason = "unacknowledged_event_capacity",
                                 "execution event consumer is behind"
                             );
@@ -1374,7 +1375,7 @@ pub async fn run(args: Args) -> Result<()> {
                     }
                     Err(EventError::Invalid) => {
                         tracing::warn!(
-                            event_name = "cowboy.execution.backend_stopped",
+                            event_name = Signal::CowboyExecutionBackendStopped.as_str(),
                             reason = "native_event_limit",
                             "execution backend stopped"
                         );
@@ -1384,12 +1385,12 @@ pub async fn run(args: Args) -> Result<()> {
             }
             tokio::select! {
                 _ = &mut native_writer => {
-                    tracing::warn!(event_name = "cowboy.execution.backend_stopped", reason = "native_input_closed", "execution backend stopped");
+                    tracing::warn!(event_name = Signal::CowboyExecutionBackendStopped.as_str(), reason = "native_input_closed", "execution backend stopped");
                     break;
                 }
                 message = native_messages.recv(), if pending_event.is_none() => {
                     let Some(Ok(message)) = message else {
-                        tracing::warn!(event_name = "cowboy.execution.backend_stopped", reason = "native_stream_closed", "execution backend stopped");
+                        tracing::warn!(event_name = Signal::CowboyExecutionBackendStopped.as_str(), reason = "native_stream_closed", "execution backend stopped");
                         break;
                     };
                     if handle_native_message(&backend_host, message, &mut pending_event).is_err() {
@@ -1398,11 +1399,11 @@ pub async fn run(args: Args) -> Result<()> {
                 }
                 _ = event_space.changed(), if pending_event.is_some() => {},
                 status = child.wait() => {
-                    tracing::warn!(event_name = "cowboy.execution.native_exited", exit_code = status.ok().and_then(|s| s.code()).unwrap_or(-1), "native executor exited");
+                    tracing::warn!(event_name = Signal::CowboyExecutionNativeExited.as_str(), exit_code = status.ok().and_then(|s| s.code()).unwrap_or(-1), "native executor exited");
                     break;
                 },
                 _ = &mut stopped => {
-                    tracing::info!(event_name = "cowboy.execution.shutdown_requested", "execution shutdown requested");
+                    tracing::info!(event_name = Signal::CowboyExecutionShutdownRequested.as_str(), "execution shutdown requested");
                     break;
                 },
             }
@@ -1453,7 +1454,7 @@ pub async fn run(args: Args) -> Result<()> {
         user_mcp::remove_neutral_cwd(cwd);
     }
     tracing::info!(
-        event_name = "cowboy.execution.stopped",
+        event_name = Signal::CowboyExecutionStopped.as_str(),
         "execution environment stopped"
     );
     Ok(())

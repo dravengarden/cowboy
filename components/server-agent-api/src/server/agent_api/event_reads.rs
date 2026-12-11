@@ -142,7 +142,7 @@ fn record_read(
             let bytes = serde_json::to_vec(value).map_or(0, |bytes| bytes.len() as u64);
             tracing::info!(
                 target: "cowboy::evidence",
-                event_name = "cowboy.context_rollover.history_read",
+                event_name = signal_codes::SignalCode::CowboyContextRolloverHistoryRead.as_str(),
                 session,
                 operation,
                 outcome = "ok",
@@ -164,7 +164,7 @@ fn record_read(
         }
         Err(error) => tracing::warn!(
             target: "cowboy::evidence",
-            event_name = "cowboy.context_rollover.history_read",
+            event_name = signal_codes::SignalCode::CowboyContextRolloverHistoryRead.as_str(),
             session,
             operation,
             // A code, never echoed input: `invalid_argument: <key> ...`.

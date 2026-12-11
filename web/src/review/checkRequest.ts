@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "../api/httpClient";
 export interface CheckRequest {
   operation: string;
   epoch: string;
@@ -8,7 +9,7 @@ export async function sendCheckRequest(
   session: string,
   check: string,
   request: CheckRequest,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = apiFetch,
 ): Promise<{ forget: boolean; message?: string }> {
   try {
     const response = await fetcher(`/api/code/sessions/${encodeURIComponent(session)}/checks`, {
@@ -16,7 +17,7 @@ export async function sendCheckRequest(
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ check, ...request }),
     });
-    const body = (await response.json()) as { status?: string; reason?: string };
+    const body = (await apiFetchJson(response)) as { status?: string; reason?: string };
     if (response.ok && (body.status === "accepted" || body.status === "existing"))
       return { forget: true };
     if (body.status === "refused" || body.status === "epoch_changed") {

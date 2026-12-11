@@ -3151,7 +3151,24 @@ async fn agent_main(
             if let Some((phase, total_ms)) = startup_phase(&line) {
                 // The startup metric: `cowboy logs metrics` histograms
                 // `duration_ms` per event; one event name per milestone.
-                let event = format!("cowboy.session.startup.{phase}");
+                use signal_codes::SignalCode;
+                let event = match phase {
+                    "execution-connected" => SignalCode::CowboySessionStartupExecutionConnected,
+                    "execution-retry" => SignalCode::CowboySessionStartupExecutionRetry,
+                    "module-ready" => SignalCode::CowboySessionStartupModuleReady,
+                    "native-initialized" => SignalCode::CowboySessionStartupNativeInitialized,
+                    "native-spawn" => SignalCode::CowboySessionStartupNativeSpawn,
+                    "ready" => SignalCode::CowboySessionStartupReady,
+                    "target-discovery" => SignalCode::CowboySessionStartupTargetDiscovery,
+                    _ => {
+                        tracing::warn!(
+                            event_name = SignalCode::SignalsUnknownCode.as_str(),
+                            submitted_code = %format!("cowboy.session.startup.{phase}"),
+                            "unknown startup milestone"
+                        );
+                        continue;
+                    }
+                };
                 tracing::info!(
                     event_name = event.as_str(),
                     session = %stderr_session,

@@ -1,3 +1,4 @@
+import { apiFetchJson } from "./api/httpClient";
 import { fetchProviderAccountsRaw } from "./api/providerApi";
 import { useEffect, useState } from "react";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
@@ -252,7 +253,7 @@ export function useSessionSubscription(active: boolean, provider: string, prefer
     void fetchProviderAccountsRaw(abort.signal)
       .then(async (response) => {
         if (!response.ok) throw new Error("unavailable");
-        const next = (await response.json()) as Accounts;
+        const next = (await apiFetchJson(response)) as Accounts;
         if (
           !Array.isArray(next.registry?.accounts) ||
           !next.registry.defaults ||

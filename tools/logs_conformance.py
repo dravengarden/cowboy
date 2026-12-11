@@ -58,7 +58,7 @@ def main():
         assert schema["model"] == "OpenTelemetry"
         assert any(c["name"] == "analyze" for c in schema["cli"]["commands"])
         checks.append("schema derives actual command arguments")
-        query = ["query", "--from", "1h", "--event", "cowboy.execution.fixture_failure"]
+        query = ["query", "--from", "1h", "--event", "browser.stop.begin"]
         local = document([*common, *query])["results"][0]["result"]
         assert len(local["items"]) == 1
         assert local["items"][0]["attributes"]["error.type"] == "cursor_expired"

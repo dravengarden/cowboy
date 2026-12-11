@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "./api/httpClient";
 import {
   compareProviderVersions,
   type MachineProviderInventory,
@@ -35,7 +36,7 @@ export async function loadProviderCatalog(
   if (pending) return await pending;
   if (!force && cached) return cached;
   const read = webPluginHosts.beginRead("catalog");
-  const request = fetch("/api/plugins", {
+  const request = apiFetch("/api/plugins", {
     headers: { accept: "application/json", "x-cowboy-auth-machine": "1" },
     cache: "no-store",
     credentials: "same-origin",
@@ -47,7 +48,7 @@ export async function loadProviderCatalog(
           (await response.text()).trim() || "Could not load Providers",
         );
       }
-      const payload = await response.json() as {
+      const payload = await apiFetchJson(response) as {
         platform?: { hosts?: unknown };
         cache_impact_policy?: unknown;
       };

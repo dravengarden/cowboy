@@ -1,6 +1,6 @@
 // HTTP projection of src/upgrade_overview.rs (cowboy.upgrade-overview/v1).
 // This is evidence, not an installation/rollout command API.
-import { apiFetch } from "./httpClient";
+import { apiFetch, apiFetchJson } from "./httpClient";
 
 export type DriftStatus =
   | "current"
@@ -501,6 +501,7 @@ export async function fetchUpgradeOverview(
   if (refresh) params.set("refresh", "true");
   try {
     const response = await apiFetch(`/api/upgrades/overview?${params}`, {
+      expectedStatuses: [404, 501],
       method: "GET",
       cache: "no-store",
       ...(signal === undefined ? {} : { signal }),
@@ -515,7 +516,7 @@ export async function fetchUpgradeOverview(
       };
     let value: unknown;
     try {
-      value = await response.json();
+      value = await apiFetchJson(response);
     } catch (error) {
       if (error instanceof SyntaxError) return { status: "controller_unavailable" };
       throw error;

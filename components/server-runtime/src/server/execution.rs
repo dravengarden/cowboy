@@ -79,7 +79,7 @@ fn observe_slow_forward(request: &RuntimeRequest, elapsed: std::time::Duration) 
         _ => return,
     };
     tracing::info!(
-        event_name = "cowboy.execution.forward_observed",
+        event_name = signal_codes::SignalCode::CowboyExecutionForwardObserved.as_str(),
         session = %request.session_id,
         environment_id = %request.binding.environment.id,
         %operation,

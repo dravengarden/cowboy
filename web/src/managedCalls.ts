@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "./api/httpClient";
 import { isContextClear } from "./contextBoundaries";
 import { compactModelDisplayLabel } from "./modelPresentation";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -430,13 +431,13 @@ export async function fetchCalls(
   parent: string,
   signal?: AbortSignal,
 ): Promise<ManagedCallSummary[]> {
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/sessions/${encodeURIComponent(parent)}/calls`,
-    { signal: signal ?? null },
+    { expectedStatuses: [404], signal: signal ?? null },
   );
   if (response.status === 404) return [];
   if (!response.ok) throw new Error(`Calls unavailable (${response.status})`);
-  const body = await response.json() as { calls?: ManagedCallSummary[] };
+  const body = await apiFetchJson(response) as { calls?: ManagedCallSummary[] };
   return Array.isArray(body.calls) ? body.calls : [];
 }
 
@@ -481,12 +482,13 @@ export async function fetchAnchoredCall(
   parent: string,
   call: string,
 ): Promise<ManagedCallSummary | null> {
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/sessions/${encodeURIComponent(parent)}/calls/${encodeURIComponent(call)}`,
+    { expectedStatuses: [404] },
   );
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`Call unavailable (${String(response.status)})`);
-  const body = await response.json() as {
+  const body = await apiFetchJson(response) as {
     call: ManagedCallDetail & Partial<ManagedCallSummary>;
     dismissed?: boolean;
   };
@@ -499,19 +501,19 @@ export async function fetchCall(
   call: string,
   signal?: AbortSignal,
 ): Promise<ManagedCallDetail> {
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/sessions/${encodeURIComponent(parent)}/calls/${
       encodeURIComponent(call)
     }`,
     { signal: signal ?? null },
   );
   if (!response.ok) throw new Error(`Call unavailable (${response.status})`);
-  const body = await response.json() as { call: ManagedCallDetail };
+  const body = await apiFetchJson(response) as { call: ManagedCallDetail };
   return body.call;
 }
 
 export async function cancelCall(parent: string, call: string): Promise<void> {
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/sessions/${encodeURIComponent(parent)}/calls/${
       encodeURIComponent(call)
     }/cancel`,
@@ -523,13 +525,13 @@ export async function cancelCall(parent: string, call: string): Promise<void> {
 }
 
 export async function dismissCalls(parent: string, ids: string[], dismissed = true): Promise<string[]> {
-  const response = await fetch(`/api/sessions/${encodeURIComponent(parent)}/calls/dismiss`, {
+  const response = await apiFetch(`/api/sessions/${encodeURIComponent(parent)}/calls/dismiss`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ call_ids: ids, dismissed }),
   });
   if (!response.ok) throw new Error(`Calls could not be cleared (${response.status}); retry safely`);
-  const result = await response.json() as { call_ids: string[] };
+  const result = await apiFetchJson(response) as { call_ids: string[] };
   return result.call_ids;
 }
 

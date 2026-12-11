@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "./api/httpClient";
 // Reconciliation authority and wire helpers for background tasks (ACP subagents).
 // Must not import store.ts: the store feeds it.
 
@@ -127,14 +128,14 @@ export type LookupTransport = (sessionId: string, ids: string[]) => Promise<Look
 export const LOOKUP_PAGE = 200;
 
 async function defaultLookup(sessionId: string, ids: string[]): Promise<LookupItem[]> {
-  const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/subagents/lookup`, {
+  const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/subagents/lookup`, {
     method: "POST",
     cache: "no-store",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ ids }),
   });
   if (!response.ok) throw new Error(`subagent lookup failed (${String(response.status)})`);
-  const body = (await response.json()) as { items?: LookupItem[] };
+  const body = (await apiFetchJson(response)) as { items?: LookupItem[] };
   return Array.isArray(body.items) ? body.items : [];
 }
 

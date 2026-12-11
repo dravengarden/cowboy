@@ -6,7 +6,7 @@ export async function fetchWithRecoveryTimeout(
   timeoutMs = 4_000,
 ): Promise<Response> {
   const controller = new AbortController();
-  const timeout = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  const timeout = globalThis.setTimeout(() => controller.abort(new DOMException("Request timed out", "TimeoutError")), timeoutMs);
   try {
     return await apiFetch(input, { ...init, signal: controller.signal });
   } finally {
@@ -16,6 +16,7 @@ export async function fetchWithRecoveryTimeout(
 
 export function fetchCardeaPasskeyOptionsRaw(url: string, signal?: AbortSignal): Promise<Response> {
   return apiFetch(url, {
+    expectedStatuses: [404, 409, 428],
     method: "POST",
     credentials: "same-origin",
     headers: { accept: "application/json" },

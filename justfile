@@ -947,7 +947,7 @@ lint: clippy zed-lint lint-plugins
 # edit it rechecks the workspace in about 19s against 50s without (2026-11-22 on
 # Hawk), for about 3.7G that the host's build cache retention manages.
 clippy:
-    env -u CARGO_INCREMENTAL cargo clippy --profile gate-clippy --workspace --all-targets --all-features --locked -- -D warnings
+    env -u CARGO_INCREMENTAL cargo clippy --profile gate-clippy --workspace --all-targets --all-features --locked -- -D warnings -D clippy::let_underscore_future
 
 # The Zed adapter is its own Cargo workspace with its own build directory.
 zed-lint:
@@ -1037,6 +1037,15 @@ perf-antipattern-check:
 # Evaluate the exact release guard without building or activating a Machine.
 retained-worker-interface-check:
     nix eval --json .#checks.x86_64-linux.cowboy-retained-worker-interface.report
+
+# Registry, generated tables, static and real type-aware per-file debt.
+failure-signals-check:
+    bun x --no-install biome format tools/check-failure-signals.ts tools/failure-signals-scan.ts tools/failure-signals-typecheck.ts tools/signal-registry.ts tools/generate-signal-codes.ts tools/check-failure-signals_test.ts tools/failure-signals-diff.ts tools/review-signal-risk.ts
+    bun test tools/check-failure-signals_test.ts
+    bun tools/check-failure-signals.ts --type-aware
+
+failure-signals-diff BASE:
+    bun tools/check-failure-signals.ts --base "{{BASE}}" --enforce-approval
 
 # Release packages compile hand-listed source closures which a full-checkout
 # cargo run never sees. Type-check inside the exact filtered trees with the
@@ -1252,7 +1261,7 @@ check-gate: toolchain-check
     background claude-remote-relay "$cargo_js"
     # Antigravity's native facade relay and PreToolUse hook live in their own workspace too.
     background antigravity-remote-relay "$cargo_js"
-    just retained-worker-interface-check fmt structure-check docs-index-check protocol-contract-check typecheck model-intel-audit
+    just retained-worker-interface-check failure-signals-check fmt structure-check docs-index-check protocol-contract-check typecheck model-intel-audit
     reap
     just idb-conformance-check site-check native-shell-check lint-plugins plugin-check
     reap

@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "./api/httpClient";
 import { productSessionSignal } from "./productSessionEnd";
 import { type ProviderUsage, usageLimits } from "./usageLimits";
 
@@ -393,11 +394,11 @@ export function controlRequest(action: ControlAction, control: AccountControl): 
 }
 
 async function post(path: string, body: unknown): Promise<void> {
-  const response = await fetch(path, {
+  const response = await apiFetch(path, {
     method: "POST", headers: { "Content-Type": "application/json" }, signal: productSessionSignal(), body: JSON.stringify(body),
   });
   if (response.ok) return;
-  const value = await response.json().catch(() => null) as { error?: { code?: string } } | null;
+  const value = await apiFetchJson(response).catch(() => null) as { error?: { code?: string } } | null;
   throw new Error(controlErrorText(value?.error?.code));
 }
 

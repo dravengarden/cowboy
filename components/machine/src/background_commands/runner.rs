@@ -8,6 +8,8 @@
 //! enforces the independent monotonic `deadline_ms` TTL, writes `results/<id>.json`
 //! atomically, and cleans up the per-job disk scratch directory.
 
+use crate::failure_signals::observe_standalone;
+use signal_codes::SignalCode;
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read as _, Write as _};
@@ -121,7 +123,11 @@ fn run_inner(args: &[std::ffi::OsString]) -> Result<()> {
                 output_truncated: false,
                 finished_at_ms: unix_ms(),
             };
-            let _ = write_atomic_json(&spec.result_path, &failed);
+            observe_standalone(
+                write_atomic_json(&spec.result_path, &failed),
+                SignalCode::CowboyBackgroundCommandPersistenceFailed,
+                "runner_result",
+            );
             Err(err)
         }
     }
@@ -405,7 +411,11 @@ pub fn execute_spec(spec: &RunnerSpecV1, spec_path: &Path) -> Result<RunnerResul
     if let Err(err) = verify_res {
         // Deny execve by closing go_w without sending `"G"`, and publish
         // verification failure so `Manager::handle_start` refuses synchronously.
-        let _ = write_atomic_bytes(&verified_path, format!("err:{err:#}").as_bytes());
+        observe_standalone(
+            write_atomic_bytes(&verified_path, format!("err:{err:#}").as_bytes()),
+            SignalCode::CowboyBackgroundCommandPersistenceFailed,
+            "runner_file",
+        );
         drop(go_w);
         let cleaned = cleanup_child(task_cgroup.as_ref(), pid1_host, &mut helper, Duration::ZERO);
         let _ = cleaned;
@@ -413,7 +423,11 @@ pub fn execute_spec(spec: &RunnerSpecV1, spec_path: &Path) -> Result<RunnerResul
     }
 
     // Publish verified pre-exec gate marker before releasing PID 1.
-    let _ = write_atomic_bytes(&verified_path, b"ok");
+    observe_standalone(
+        write_atomic_bytes(&verified_path, b"ok"),
+        SignalCode::CowboyBackgroundCommandPersistenceFailed,
+        "runner_file",
+    );
 
     // Release PID 1 to spawn PID-2 shell.
     let mut go_file = File::from(go_w);
@@ -513,7 +527,11 @@ fn supervise_until_terminal(
 
     // Final atomic flush of bounded output file.
     let rendered = bounded.render();
-    let _ = write_atomic_bytes(&spec.output_path, rendered.as_bytes());
+    observe_standalone(
+        write_atomic_bytes(&spec.output_path, rendered.as_bytes()),
+        SignalCode::CowboyBackgroundCommandPersistenceFailed,
+        "runner_file",
+    );
 
     RunnerResultV1 {
         schema: SCHEMA_VERSION,

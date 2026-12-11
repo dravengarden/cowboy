@@ -104,7 +104,7 @@ pub(super) async fn admit_review_astra_max(
             Err(_) => "calls_declined",
         };
         tracing::info!(
-            event_name = "cowboy.review.routed",
+            event_name = signal_codes::SignalCode::CowboyReviewRouted.as_str(),
             request_id = %request.request_id,
             purpose = ?request.purpose,
             provider,
@@ -118,7 +118,7 @@ pub(super) async fn admit_review_astra_max(
         return outcome;
     }
     tracing::info!(
-        event_name = "cowboy.review.routed",
+        event_name = signal_codes::SignalCode::CowboyReviewRouted.as_str(),
         request_id = %request.request_id,
         purpose = ?request.purpose,
         provider,
@@ -173,7 +173,7 @@ pub(super) async fn admit_analysis_astra_max(
             Err(_) => "calls_declined",
         };
         tracing::info!(
-            event_name = "cowboy.analysis.routed",
+            event_name = signal_codes::SignalCode::CowboyAnalysisRouted.as_str(),
             request_id = %request.request_id,
             provider,
             context_ask,
@@ -184,7 +184,7 @@ pub(super) async fn admit_analysis_astra_max(
         return outcome;
     }
     tracing::info!(
-        event_name = "cowboy.analysis.routed",
+        event_name = signal_codes::SignalCode::CowboyAnalysisRouted.as_str(),
         request_id = %request.request_id,
         provider,
         context_ask,

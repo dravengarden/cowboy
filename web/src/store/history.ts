@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "../api/httpClient";
 import { isFreshHydration } from "../hydrationScheduler";
 import { networkDiagnostic, networkLoad } from "../networkUiTelemetry";
 import { receiveTaskAcknowledgements, reconcileSubagents, timelineHighWater } from "../backgroundTasks";
@@ -327,7 +328,7 @@ export async function hydrateSession(
       // The highest seq this device already holds: the Controller then also
       // returns every subagent observed after it, even when terminal.
       const sinceSeq = timelineHighWater(rt.state.timelines.get(sessionId));
-      const response = await fetch(
+      const response = await apiFetch(
         `/api/sessions/${encodeURIComponent(sessionId)}/bootstrap${
           sinceSeq === null ? "" : `?since_seq=${String(sinceSeq)}`
         }`,
@@ -336,7 +337,7 @@ export async function hydrateSession(
       if (!response.ok) {
         throw new Error(`session bootstrap failed: ${String(response.status)}`);
       }
-      const bootstrap = (await response.json()) as SessionBootstrapResponse;
+      const bootstrap = (await apiFetchJson(response)) as SessionBootstrapResponse;
       if (controller.signal.aborted) { reportedOutcome = true; networkLoad(sessionId, "bootstrap", startedAt, true, { outcome: "abort", retry_attempt: retryAttempt, since_seq: sinceSeq }); if (strict) throw new Error("Conversation sync was interrupted; nothing was cleared."); return; }
       if ((transcriptEpoch.get(sessionId) ?? 0) !== epochAtRequestStart) {
         reportedOutcome = true; networkLoad(sessionId, "bootstrap", startedAt, true, { outcome: "stale_epoch", retry_attempt: retryAttempt, since_seq: sinceSeq });

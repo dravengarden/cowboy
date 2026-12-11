@@ -152,7 +152,7 @@ fn measure(
 ) {
     tracing::info!(
         target: "cowboy::evidence",
-        event_name = "cowboy.context_rollover.decision",
+        event_name = signal_codes::SignalCode::CowboyContextRolloverDecision.as_str(),
         session = %meta.id,
         provider = %meta.provider,
         outcome,
@@ -202,7 +202,7 @@ fn first_turn(session: &str, usage: Option<&crate::agent_model::TurnUsage>) {
     };
     tracing::info!(
         target: "cowboy::evidence",
-        event_name = "cowboy.context_rollover.first_turn",
+        event_name = signal_codes::SignalCode::CowboyContextRolloverFirstTurn.as_str(),
         session,
         provider = %pending.provider,
         renewed = pending.renewed,
@@ -336,7 +336,7 @@ async fn hibernate_before_dispatch(
             );
             tracing::info!(
                 target: "cowboy::evidence",
-                event_name = "cowboy.context_rollover.hibernate",
+                event_name = signal_codes::SignalCode::CowboyContextRolloverHibernate.as_str(),
                 session = %meta.id,
                 provider = %meta.provider,
                 trigger = "before_dispatch",
@@ -547,7 +547,7 @@ async fn evaluate_hibernate_candidate(state: &AppState, meta: crate::core::Sessi
     };
     tracing::info!(
         target: "cowboy::evidence",
-        event_name = "cowboy.context_rollover.hibernate",
+        event_name = signal_codes::SignalCode::CowboyContextRolloverHibernate.as_str(),
         session = %meta.id,
         provider = %meta.provider,
         outcome = if result.is_ok() { "requested" } else { "refused" },
@@ -1070,7 +1070,7 @@ fn measure_digest(id: &str, rollover: &Rollover, opening: &'static str) {
     let digest = &rollover.digest;
     tracing::info!(
         target: "cowboy::evidence",
-        event_name = "cowboy.context_rollover.digest",
+        event_name = signal_codes::SignalCode::CowboyContextRolloverDigest.as_str(),
         session = id,
         boundary = rollover.before,
         context_used = rollover.context_used,

@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "../api/httpClient";
 import type { AvailableCommand } from "../protocol";
 
 export interface PickerOption {
@@ -88,9 +89,9 @@ export function nativeTextareaCaretTop(
 export async function fetchFileOptions(sessionId: string, query: string): Promise<PickerOption[]> {
   const url = `/api/sessions/${encodeURIComponent(sessionId)}/files?q=${encodeURIComponent(query)}&limit=20`;
   try {
-    const r = await fetch(url);
+    const r = await apiFetch(url);
     if (!r.ok) return [];
-    const d = (await r.json()) as { files?: string[] };
+    const d = (await apiFetchJson(r)) as { files?: string[] };
     return (d.files ?? []).map((path) => {
       const slash = path.lastIndexOf("/");
       return {

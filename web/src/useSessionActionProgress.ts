@@ -1,3 +1,5 @@
+import { clientCause, recordActionFailure } from "./clientFailure";
+import { discardSignal } from "./discardSignal";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { documentNotice } from "./documents/DocumentNotifications";
 import {
@@ -52,17 +54,18 @@ export function useSessionActionProgress(
         // Callers with domain-specific feedback (Trash Undo, pinned fallback,
         // clear/delete store notices) handle those outcomes themselves.
         if (!(error instanceof SessionActionCancelled)) {
+          recordActionFailure("session", "ack", clientCause(error));
           documentNotice(
             error instanceof Error ? error.message : "The session action failed.",
             "error",
           );
-        }
+        } else discardSignal("cancelled", error);
         onClose();
       } finally {
         running.current = false;
         setBusy(false);
       }
-    })();
+    })().catch((error) => recordActionFailure("session", "ack", clientCause(error)));
   };
   return { phase: busy ? (wait?.phase ?? "preparing") : null, dismiss, start };
 }

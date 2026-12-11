@@ -1,3 +1,4 @@
+import { apiFetch } from "../api/httpClient";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { productSyncDatabase } from "../productSyncDatabase";
 import { createDraftRepository } from "./repository";
@@ -29,7 +30,7 @@ export function draftRepository(): ReturnType<typeof createDraftRepository> {
       if (productSyncDatabase.signal.aborted) {
         throw new Error("Draft account was closed");
       }
-      return fetch(path, {
+      return apiFetch(path, {
         ...init,
         credentials: "same-origin",
         cache: "no-store",

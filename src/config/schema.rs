@@ -17,6 +17,13 @@ pub const TELEMETRY_FRONTEND_PERFORMANCE_PILOT: Key<bool> =
 pub const TELEMETRY_FRONTEND_PERFORMANCE_SCOPE: Key<String> =
     Key::new(Scope::Service, "telemetry.frontend_performance_scope");
 
+pub const SIGNAL_DIGEST_ENABLED: Key<bool> =
+    Key::new(Scope::Service, "diagnostics.signal_digest_enabled");
+pub const SIGNAL_DIGEST_TRIAGE_SESSION: Key<Vec<String>> =
+    Key::new(Scope::Service, "diagnostics.signal_digest_triage_session");
+pub const SIGNAL_SOURCE_CATALOG: Key<String> =
+    Key::new(Scope::Service, "diagnostics.signal_source_catalog");
+
 /// The status and intake paths read the same live policy. Keep the population
 /// closed so a new engine or surface requires its own device acceptance.
 pub fn frontend_performance_scope(config: &super::Handle) -> &'static str {
@@ -269,6 +276,27 @@ The Controller stores these histograms locally and never exports them.",
         reload: Reload::Live,
         doc: "Population allowed to collect and send local frontend performance data.
 Requires the pilot switch too. All admits desktop Blink and desktop/mobile WebKit (including tablets).",
+    },
+    Field {
+        key: "diagnostics.signal_digest_enabled",
+        kind: Kind::Bool,
+        default: Value::Bool(true),
+        reload: Reload::Live,
+        doc: "Run the built-in daily signal digest. No Provider run or Machine activation is needed.",
+    },
+    Field {
+        key: "diagnostics.signal_digest_triage_session",
+        kind: Kind::McpServerNames { max_items: 1 },
+        default: Value::Patterns(Cow::Borrowed(&[])),
+        reload: Reload::Live,
+        doc: "Zero or one exact triage Session id. Empty retains unread digests; notices include only that Session owner's UI evidence.",
+    },
+    Field {
+        key: "diagnostics.signal_source_catalog",
+        kind: Kind::OptionalAbsolutePath,
+        default: Value::Path(Cow::Borrowed("")),
+        reload: Reload::Live,
+        doc: "Host-owned existing diagnostic sources JSON catalog (source names equal Machine ids). Empty reports remote sources unavailable.",
     },
     Field {
         key: "usage.provider_window",

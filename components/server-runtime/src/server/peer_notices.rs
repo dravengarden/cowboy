@@ -33,8 +33,11 @@ mod wave;
 
 pub use inline::{Wait, reply_handed_off};
 pub use recovery::recover;
-pub(super) use recovery::recoverable_codex_watches;
 use recovery::{SavedReminder, Terminal, initial_startup_failure_revision};
+pub(super) use recovery::{
+    begin_confirmed_notice, recoverable_codex_watches, wake_confirmed_notice,
+    write_confirmed_notice,
+};
 use tokio::time::Instant as DeadlineClock;
 
 pub(super) use advisories::machine_offline;
@@ -1329,7 +1332,7 @@ fn executor_finished(
 ) {
     let usage = summary.and_then(|turn| turn.usage);
     tracing::info!(
-        event_name = "cowboy.delegation.finished",
+        event_name = signal_codes::SignalCode::CowboyDelegationFinished.as_str(),
         provider,
         preset = setting["preset"].as_str().unwrap_or(""),
         outcome,

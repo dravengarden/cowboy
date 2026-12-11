@@ -35,6 +35,7 @@ required-features = ["machine-host"]
 test = false
 
 [dependencies]
+signal-codes = { version = "0.1.0", path = "../signal-codes" }
 globset = "0.4"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 cowboy = { version = "0.1.0", path = "../..", default-features = false }

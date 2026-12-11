@@ -1,3 +1,4 @@
+import { clientCause, recordActionFailure } from "../clientFailure";
 import { deliveryDiagnostic, deliveryEcho } from "../deliveryUiTelemetry";
 import { type Attachment } from "../attachments";
 import { discardDurableDelivery } from "../durableDelivery.ts";
@@ -104,6 +105,7 @@ export async function qAdd(
     // A declined earlier-message decision is the user's answer, not a
     // storage failure; the source editor keeps the text either way.
     if (preparing || error instanceof QueueAdmissionDiscarded) throw error;
+    recordActionFailure("send", "rollback", clientCause(error));
     reportClientLog("error", "delivery_persist_failed", error, {
       session_id: sessionId,
       mutation_id: cmid,
@@ -238,7 +240,8 @@ function previewId(sessionId: string, cmid: string): string | undefined {
 export function isQueuedSend(name: string): boolean { return name === "sendQueued" || name === "forceQueued"; }
 
 export async function restoreRefusedQueuedSend(sessionId: string, id: string, reason: string): Promise<void> {
-  await returnFailedQueued(sessionId, id).catch(() => undefined);
+  recordActionFailure("queue", "ack", "refused");
+  await returnFailedQueued(sessionId, id).catch((error) => recordActionFailure("queue", "rollback", clientCause(error)));
   notify(reason);
 }
 

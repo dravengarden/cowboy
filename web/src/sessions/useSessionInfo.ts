@@ -1,3 +1,4 @@
+import { apiFetchJson } from "../api/httpClient";
 import { useEffect, useState } from "react";
 import { fetchSessionInfoRaw } from "../api/sessionApi";
 import type { SessionInfoPayload } from "../sessionOverview";
@@ -19,7 +20,7 @@ export function useSessionInfo(sessionId: string | undefined): {
     void fetchSessionInfoRaw(sessionId, ctrl.signal)
       .then((response) =>
         response.ok
-          ? (response.json() as Promise<SessionInfoPayload>)
+          ? (apiFetchJson(response) as Promise<SessionInfoPayload>)
           : Promise.reject(new Error("not found")),
       )
       .then(setInfo)

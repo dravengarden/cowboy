@@ -1,3 +1,4 @@
+import { recordActionFailure, clientCause } from "./clientFailure";
 /** Cowboy-owned native port. No Plugin ID, Catalog lookup, native capability
  * name, registration API or arbitrary native dispatch crosses this boundary.
  * The installed v1 ceremony ABI remains unchanged during ownership migration.
@@ -127,7 +128,8 @@ async function invoke(
     // After dispatch, rejection is ambiguous: native may have created a
     // credential already. Never treat it as pre-dispatch unavailability.
     raw = await port(request);
-  } catch {
+  } catch (error) {
+    recordActionFailure("native_bridge", "bridge", clientCause(error));
     outcomeUnknown();
   }
   if (nativePasskeyPort() !== port) outcomeUnknown();

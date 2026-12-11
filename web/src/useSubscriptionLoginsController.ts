@@ -1,3 +1,4 @@
+import { apiFetchJson } from "./api/httpClient";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchProviderAccountLoginsPageRaw } from "./api/providerApi";
 import { productSessionSignal } from "./productSessionEnd";
@@ -115,7 +116,7 @@ export function useSubscriptionLoginsController(scope: LoginScope) {
           AbortSignal.any([abort.signal, productSessionSignal()]),
         );
         if (!response.ok) throw new Error("Could not load sign-ins.");
-        const next = subscriptionLoginsPage(await response.json(), scope, after);
+        const next = subscriptionLoginsPage(await apiFetchJson(response), scope, after);
         if (
           sequence.current === current &&
           !abort.signal.aborted &&
