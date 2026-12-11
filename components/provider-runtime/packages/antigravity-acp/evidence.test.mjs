@@ -777,15 +777,22 @@ test("R2 hardening: concurrent AgyLog reads isolate offsets, short/shrunk reads 
     const firstGate = new Promise((resolve) => {
       releaseFirst = resolve;
     });
+    let firstReadDone;
+    const firstRead = new Promise((resolve) => {
+      firstReadDone = resolve;
+    });
     let calls = 0;
     log.read = async (from, to) => {
       const idx = ++calls;
       const text = await origRead(from, to);
-      if (idx === 1) await firstGate;
+      if (idx === 1) {
+        firstReadDone();
+        await firstGate;
+      }
       return text;
     };
     const p1 = log.settle(0, "owner", "end_turn");
-    await new Promise((r) => setTimeout(r, 20));
+    await firstRead;
     appendFileSync(file, secondLine);
     const p2 = log.settle(0, "child", "end_turn");
     const s2 = await p2;
