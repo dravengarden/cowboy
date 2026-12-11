@@ -31,6 +31,17 @@ The later mobile response delivery ratio alone passes the delivery
 threshold; the individual response duration groups still need their own
 sample/coverage eligibility.
 
+The subsequent independently activated Web descendant
+`cowboy-v1796983765` (same drain/capture source) continues the pattern:
+10:24:17–about 10:52 UTC, mobile WebKit stalls 143/200 = 71.5%,
+29 buffer drops and 28 pending; mobile UI response 65/69 = 94.2%,
+four pending, no drops. Both have zero observed missing ends/gaps.
+The latter's valid view/touch paint cohort (57 samples) has p95 upper
+bucket 250 ms (warn against PERF-PROD-06); overlay/touch has only
+eight samples and no percentile. This is evidence for separate
+view-flow reproduction, not a cause attribution or physical-device
+acceptance.
+
 Reproduce the original arrival counts and the observed shortage of
 successful idle opportunities with a disposable fake-clock fixture:
 158 stall completions in approximately 18 minutes, with only thirteen

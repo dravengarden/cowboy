@@ -68,6 +68,19 @@ progress while the lock was held, not a pure SQL, caller-work or
 particular kernel scheduling duration. Do not infer that the reader's
 max return-hook delay accounts for its entire queue wait.
 
+The next retained interval (receipt 10:47:57.425) confirms the
+portable boundary itself: 6,107.271 ms owner hold, 3.175 ms SQL,
+8.273 ms in the action, 15.626 ms action setup; gap 6,008.285 ms,
+prior return 6,008.151 ms, next dispatch 0.124 ms, residual 0.010 ms,
+at the same owner UPDATE→SELECT macro boundary (estimated gap end
+10:46:28.856). The two-interval main sampler maximum lateness is
+8,106.525 ms; the control-reader return-hook maximum is 6,224.665 ms,
+content 177.255 ms. A control handle can therefore remain in
+asynchronous custody for seconds with a finished SQL PROFILE, despite
+being physically independent of the writer. This is a measured
+remaining read-lane scheduling defect; the draft's writer isolation
+must not be mistaken for the complete read/liveness remedy.
+
 ## Root Cause
 
 The full SQLite transaction futures execute on the same Tokio scheduler
