@@ -280,6 +280,21 @@ export default defineSpecConfig({
       ],
       requireSpec: true,
     },
+    "evals": {
+      paths: [
+        "evals/**",
+        "components/evals-stats/**",
+        "components/server-runtime/src/server/evals/**",
+        "components/server-agent-api/src/server/agent_api/evals_*.rs",
+        "components/store/src/store/eval_*/**",
+        "components/store/src/store/experiments/**",
+        "components/server-runtime/src/server/experiments_api.rs",
+        "src/cowboy_skills_catalog/evals/**",
+        "web/src/evals/**",
+        "web/src/Experiments*.tsx",
+      ],
+      specs: ["specs/architecture/evals.md"],
+    },
     "observability": {
       paths: [
         "components/signal-codes/**",
