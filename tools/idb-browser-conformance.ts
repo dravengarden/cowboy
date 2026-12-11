@@ -39,6 +39,11 @@ const ENTRIES: Readonly<Record<string, [string, number, string?]>> = {
   "sign-in": ["runSignInBrowserConformance", 5],
   "desktop-composer": ["runDesktopComposerBrowserConformance", 33],
   "continuity-followups": ["runContinuityFollowupsBrowserConformance", 1, "desktop-viewport"],
+  "transcript-expansion-handoff": [
+    "runTranscriptExpansionHandoffBrowserConformance",
+    1,
+    "desktop-viewport",
+  ],
   "option-popups": ["runOptionPopupBrowserConformance", 9],
   "desktop-palette": ["runDesktopPaletteBrowserConformance", 8],
   rename: ["runRenameBrowserConformance", 6],

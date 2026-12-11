@@ -22,6 +22,7 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   "desktop-viewport": ["runDesktopViewportBrowserConformance", 22],
   "transcript-restore-deadline": ["runTranscriptRestoreDeadlineBrowserConformance", 2],
   "transcript-long-touch": ["runTranscriptLongTouchBrowserConformance", 1],
+  "transcript-expansion-handoff": ["runTranscriptExpansionHandoffBrowserConformance", 1],
   "continuity-followups": ["runContinuityFollowupsBrowserConformance", 1],
   "mobile-session-switch": ["runMobileSessionSwitchBrowserConformance", 3],
   "loading-progress": ["runLoadingProgressBrowserConformance", 11],
@@ -114,7 +115,8 @@ const page = await openFixturePage(
           ? "tool-inspector"
           : suite === "continuity-followups" ||
               suite === "transcript-restore-deadline" ||
-              suite === "transcript-long-touch"
+              suite === "transcript-long-touch" ||
+              suite === "transcript-expansion-handoff"
             ? "desktop-viewport"
             : suite,
   (token) =>
