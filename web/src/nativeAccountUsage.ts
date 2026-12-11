@@ -1,4 +1,4 @@
-import { apiFetch } from "./api/httpClient";
+import { apiFetchStatus } from "./api/httpClient";
 import { useEffect, useSyncExternalStore } from "react";
 import {
   type ClientFailure, classifyMutationFailure, controllerReadSignal, createRecoveringRead,
@@ -104,7 +104,7 @@ function subscribe(listener: () => void) {
 async function refresh(id: string): Promise<void> {
   const lifetime = productSessionSignal();
   try {
-    const response = await apiFetch(`/api/provider-accounts/${encodeURIComponent(id)}/usage`, {
+    const response = await apiFetchStatus(`/api/provider-accounts/${encodeURIComponent(id)}/usage`, {
       method: "POST", signal: controllerReadSignal(lifetime),
     });
     await expectRecoveryHttpOk(response, "Could not refresh account usage");

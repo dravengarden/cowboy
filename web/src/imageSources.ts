@@ -1,4 +1,4 @@
-import { apiFetch } from "./api/httpClient";
+import { apiFetch, apiReadBody } from "./api/httpClient";
 import { networkLoad } from "./networkUiTelemetry";
 /** Native image elements cannot attach authentication headers. This lifetime
  * loads only protected Matrix resources through the authenticated fetch path. */
@@ -79,7 +79,7 @@ export function setProtectedImageSource(image: HTMLImageElement, source: string)
   void apiFetch(url, { credentials: "same-origin", signal: controller.signal }).then(async (response) => {
     status = response.status;
     if (!response.ok) throw new Error("Image access failed");
-    const blob = await response.blob();
+    const blob = await apiReadBody(response, () => response.blob(), true, "http");
     if (controller.signal.aborted) return;
     const prepared = await imageDisplayUrl(blob);
     if (controller.signal.aborted) {

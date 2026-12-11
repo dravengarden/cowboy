@@ -1,4 +1,4 @@
-import { apiParseJson } from "../api/httpClient";
+import { apiParseJson, apiFetchText, apiAcceptStatus } from "../api/httpClient";
 import { useEffect, useState } from "react";
 import { issueMachineEnrollmentRaw, revokeMachineEnrollmentRaw } from "../api/machineApi";
 import { useProductAuth } from "../auth/ProductAuthGate";
@@ -57,8 +57,9 @@ export function useMachineSetupController() {
       body: JSON.stringify(name ? { display_name: name } : {}),
     })
       .then(async (response) => {
-        const text = await response.text();
+        const text = await apiFetchText(response, true);
         if (!response.ok) throw new Error(text || response.statusText);
+        if (!text) apiAcceptStatus(response);
         return text
           ? (apiParseJson(response,text) as {
               token: string;
@@ -99,8 +100,8 @@ export function useMachineSetupController() {
       body: JSON.stringify({ token }),
     })
       .then(async (response) => {
-        if (response.ok) return;
-        const text = await response.text();
+        if (response.ok) { apiAcceptStatus(response); return; }
+        const text = await apiFetchText(response);
         throw new Error(text || response.statusText);
       })
       .then(() => {

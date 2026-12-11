@@ -1,4 +1,4 @@
-import { apiFetch, apiFetchJson } from "./api/httpClient";
+import { apiFetch, apiFetchJson, apiFetchText } from "./api/httpClient";
 import type { MachineSummary } from "./protocol";
 
 export interface MachineProjectPolicy {
@@ -62,7 +62,7 @@ export async function projectJson<T>(
   const response = await apiFetch(url, { cache: "no-store", ...init });
   if (!response.ok) {
     throw new Error(
-      (await response.text()).trim() || "Matrix project request failed",
+      (await apiFetchText(response)).trim() || "Matrix project request failed",
     );
   }
   return await apiFetchJson(response) as T;

@@ -1,4 +1,4 @@
-import { apiFetch } from "../api/httpClient";
+import { apiFetchStatus } from "../api/httpClient";
 import { currentTurnReporter, wireMutation } from "../deliveryUiTelemetry";
 import { expandCowboySkillCommand } from "../integration/cowboySkillExpansion";
 import { latestClearBoundary } from "../acknowledgedCommand";
@@ -468,7 +468,7 @@ export async function removeCopiedDraft(sessionId: string, cmid: string, text: s
 
 export async function removeDraftIfUnchanged(sessionId: string, identity: string, text: string, attachments: readonly Attachment[]): Promise<void> {
   const path = `/api/sessions/${encodeURIComponent(sessionId)}/draft-copies/${encodeURIComponent(identity)}`;
-  const result = await apiFetch(path, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, content: contentOf(text, [...attachments]) }) });
+  const result = await apiFetchStatus(path, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, content: contentOf(text, [...attachments]) }) });
   if (!result.ok) throw new Error("This draft was edited, scheduled, sent or removed; it has been kept");
 }
 

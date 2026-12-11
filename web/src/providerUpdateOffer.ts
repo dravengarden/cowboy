@@ -1,4 +1,4 @@
-import { apiFetch } from "./api/httpClient";
+import { apiFetch, apiFetchText, apiAcceptStatus } from "./api/httpClient";
 import type { ProviderUpdateAvailable, SessionMeta } from "./protocol";
 import type { SessionReloadFetch } from "./sessionReload";
 
@@ -71,7 +71,8 @@ export async function requestProviderUpdateWhenIdle(
   );
   if (!response.ok) {
     throw new Error(
-      (await response.text()).trim() || "Could not schedule the update",
+      (await apiFetchText(response)).trim() || "Could not schedule the update",
     );
   }
+  apiAcceptStatus(response);
 }

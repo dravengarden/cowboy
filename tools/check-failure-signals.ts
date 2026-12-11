@@ -1,6 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { generateRust, generateTypeScript } from "./generate-signal-codes.ts";
-import { floatingPromises } from "./failure-signals-typecheck.ts";
+import { floatingPromises, responseBodyProblems } from "./failure-signals-typecheck.ts";
 import { parseRegistry, registryPath } from "./signal-registry.ts";
 import {
   type Baseline,
@@ -55,6 +55,7 @@ async function check(): Promise<void> {
   const initialize = process.argv.includes("--init");
   const update = process.argv.includes("--update");
   if (process.argv.includes("--type-aware") || initialize || update) {
+    problems.push(...(await responseBodyProblems()));
     for (const [path, counts] of Object.entries(await floatingPromises())) {
       actual[path] = { ...actual[path], ...counts };
     }

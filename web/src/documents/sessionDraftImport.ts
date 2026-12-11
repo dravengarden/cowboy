@@ -1,4 +1,4 @@
-import { apiFetch } from "../api/httpClient";
+import { apiFetch, apiReadBody } from "../api/httpClient";
 import { type Attachment, fileToAttachment } from "../attachments";
 
 /** A standalone document must retain its image bytes even if its originating
@@ -16,7 +16,7 @@ export async function independentAttachments(
           `Could not preserve ${attachment.name}; the source has been kept`,
         );
       }
-      const blob = await response.blob();
+      const blob = await apiReadBody(response, () => response.blob(), true, "http");
       return fileToAttachment(
         new File([blob], attachment.name, { type: attachment.mimeType }),
         attachment.id,

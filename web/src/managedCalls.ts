@@ -1,4 +1,4 @@
-import { apiFetch, apiFetchJson } from "./api/httpClient";
+import { apiFetch, apiFetchJson, apiFetchStatus } from "./api/httpClient";
 import { isContextClear } from "./contextBoundaries";
 import { compactModelDisplayLabel } from "./modelPresentation";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -513,7 +513,7 @@ export async function fetchCall(
 }
 
 export async function cancelCall(parent: string, call: string): Promise<void> {
-  const response = await apiFetch(
+  const response = await apiFetchStatus(
     `/api/sessions/${encodeURIComponent(parent)}/calls/${
       encodeURIComponent(call)
     }/cancel`,

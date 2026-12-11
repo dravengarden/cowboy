@@ -1,4 +1,4 @@
-import { apiFetch } from "./api/httpClient";
+import { apiFetch, apiReadBody, apiAcceptStatus } from "./api/httpClient";
 // Putting a sent message back in the Prompt after its turn failed.
 //
 // sess-1795343291454: Antigravity refused a message with an image while its
@@ -229,27 +229,31 @@ export async function loadPromptImage(
     redirect: "error",
   });
   const served = response.headers.get("content-type")?.split(";")[0]?.trim() ?? "";
-  if (!response.ok || !IMAGE_MIME.test(served)) return null;
+  if (!response.ok) return null;
+  if (!IMAGE_MIME.test(served)) { apiAcceptStatus(response); return null; }
   const limit = Math.min(budget, MAX_IMAGE_BYTES);
-  if (Number(response.headers.get("content-length") ?? "0") > limit) return null;
+  if (Number(response.headers.get("content-length") ?? "0") > limit) { apiAcceptStatus(response); return null; }
   // Read under the cap: a response without a usable length never buffers
   // more than the budget allows.
-  const parts: Uint8Array<ArrayBuffer>[] = [];
-  let size = 0;
-  const reader = response.body?.getReader();
-  if (!reader) return null;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > limit) {
-      await reader.cancel();
-      return null;
+  const blob = await apiReadBody(response, async () => {
+    const parts: Uint8Array<ArrayBuffer>[] = [];
+    let size = 0;
+    const reader = response.body?.getReader();
+    if (!reader) return null;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) {
+        await reader.cancel();
+        return null;
+      }
+      parts.push(new Uint8Array(value));
     }
-    parts.push(new Uint8Array(value));
-  }
-  if (size === 0) return null;
-  return { data: await readAsBase64(new Blob(parts)), mimeType: declared ?? served };
+    if (size === 0) return null;
+    return new Blob(parts);
+  }, true, "http");
+  return blob ? { data: await readAsBase64(blob), mimeType: declared ?? served } : null;
 }
 
 /** A Composer draft for a sent prompt's blocks: its text exactly, and each

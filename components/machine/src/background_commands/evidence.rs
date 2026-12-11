@@ -111,7 +111,13 @@ impl Drop for Reader {
             .take(MAX_REPORT_BYTES + 1)
             .read_to_end(&mut bytes)
         {
-            self.report("init_evidence", &io_cause(&error));
+            // The write end may outlive the runner's bounded drain. Bytes
+            // already read remain valid; EAGAIN is ordinary exhaustion.
+            if error.kind() == io::ErrorKind::WouldBlock {
+                signal_codes::discard(Err::<(), _>(error), DiscardReason::ExpectedAbsence);
+            } else {
+                self.report("init_evidence", &io_cause(&error));
+            }
         }
         if bytes.len() as u64 > MAX_REPORT_BYTES {
             self.report("init_evidence", "report_limit");
@@ -190,5 +196,48 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].attributes["cowboy.phase"], "init_status");
         assert_eq!(rows[0].attributes["error.type"], "io_BrokenPipe");
+    }
+
+    #[test]
+    fn nonblocking_init_drain_preserves_reports_without_spurious_failure() {
+        for reported in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("logs");
+            let store = crate::logs::storage::SqliteStore::open(path.clone(), true).unwrap();
+            let Pipe {
+                read,
+                write,
+                target,
+                directory,
+            } = Pipe::try_open(&path).unwrap();
+            let fd = write.as_raw_fd();
+            let mut writer = Some(File::from(write));
+            if reported {
+                observe_init(
+                    Err(io::ErrorKind::BrokenPipe.into()),
+                    InitPhase::Status,
+                    &mut writer,
+                );
+            }
+            // PID 1 may still own its write end when the runner finishes.
+            drop(Reader {
+                read: File::from(read),
+                fd,
+                target,
+                directory,
+            });
+            drop(writer);
+            let now = crate::logs::now_ms();
+            let query = serde_json::from_value(serde_json::json!({
+                "from_ms":now-1000,"to_ms":now+1000,"limit":10,"event":CODE.as_str()
+            }))
+            .unwrap();
+            let rows = store.query(&query).unwrap().items;
+            assert_eq!(rows.len(), usize::from(reported));
+            if reported {
+                assert_eq!(rows[0].attributes["cowboy.phase"], "init_status");
+                assert_eq!(rows[0].attributes["error.type"], "io_BrokenPipe");
+            }
+        }
     }
 }

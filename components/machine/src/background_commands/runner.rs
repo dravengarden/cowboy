@@ -448,9 +448,7 @@ pub fn execute_spec(spec: &RunnerSpecV1, spec_path: &Path) -> Result<RunnerResul
     );
 
     // Release PID 1 to spawn PID-2 shell.
-    let mut go_file = File::from(go_w);
-    go_file.write_all(b"G").context("sending go token")?;
-    drop(go_file);
+    release_go(go_w, task_cgroup.as_ref(), &mut helper)?;
 
     Ok(supervise_until_terminal(
         spec,
@@ -460,6 +458,24 @@ pub fn execute_spec(spec: &RunnerSpecV1, spec_path: &Path) -> Result<RunnerResul
         out_r,
         status_r,
     ))
+}
+
+#[cfg(target_os = "linux")]
+fn release_go(
+    go_w: OwnedFd,
+    task_cgroup: Option<&TaskCgroup>,
+    helper: &mut std::process::Child,
+) -> Result<()> {
+    let mut go_file = File::from(go_w);
+    if let Err(error) = go_file.write_all(b"G") {
+        // No token was sent. Closing this unique write end denies execution
+        // and wakes a waiting init. Drain the owned task cgroup/reap the
+        // helper, without signalling a PID which may already be recycled.
+        drop(go_file);
+        let _ = cleanup_child(task_cgroup, 0, helper, Duration::ZERO);
+        return Err(error).context("sending go token");
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -856,5 +872,27 @@ fn install_runner_sigterm_flag(flag: &Arc<AtomicBool>) {
     unsafe {
         libc::signal(libc::SIGTERM, on_sigterm as *const () as libc::sighandler_t);
         libc::signal(libc::SIGINT, on_sigterm as *const () as libc::sighandler_t);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn go_token_write_failure_reaps_owned_helper() {
+        let (read, write) = super::super::raw::pipe_cloexec().unwrap();
+        drop(read);
+        let mut helper = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let failed = release_go(write, None, &mut helper).is_err();
+        let reaped = helper.try_wait().unwrap().is_some();
+        if !reaped {
+            helper.kill().unwrap();
+            helper.wait().unwrap();
+        }
+        assert!(failed && reaped);
     }
 }

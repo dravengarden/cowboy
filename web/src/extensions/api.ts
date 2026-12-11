@@ -1,4 +1,4 @@
-import { apiFetch, apiFetchJson } from "../api/httpClient";
+import { apiFetch, apiFetchJson, apiReadBody } from "../api/httpClient";
 /** The resource protocol is intentionally independent of Plugin identity. */
 import {
   decodeRemoteReview,
@@ -278,10 +278,10 @@ export async function extensionRequest(
     !response.ok ||
     !response.headers.get("content-type")?.includes("application/json")
   ) {
-    await response.body?.cancel();
-    throw new Error(
-      "The workspace is unavailable. Reconnect and refresh Extensions.",
-    );
+    await apiReadBody(response, async () => {
+      await response.body?.cancel();
+      throw new Error("The workspace is unavailable. Reconnect and refresh Extensions.");
+    });
   }
   const value = decodeExtensionResponse(await apiFetchJson(response));
   if (value.type === "unavailable") throw new Error(failures[value.code]);

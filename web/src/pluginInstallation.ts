@@ -1,4 +1,4 @@
-import { apiFetch } from "./api/httpClient";
+import { apiFetch, apiReadBody } from "./api/httpClient";
 /** Core installation evidence, never a resumable or replayable capability. */
 const phases = [
   "prepared",
@@ -329,41 +329,43 @@ export async function loadInstallHistory(
       ...(signal ? { signal } : {}),
     },
   );
-  if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) {
-    await response.body?.cancel();
-    invalid();
-  }
-  const reader = response.body?.getReader();
-  if (!reader) invalid();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > 128 * 1024) {
-        await reader.cancel();
-        invalid();
-      }
-      chunks.push(value);
+  return apiReadBody(response, async () => {
+    if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) {
+      await response.body?.cancel();
+      invalid();
     }
-  } finally {
-    reader.releaseLock();
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  try {
-    return decodeInstallHistory(
-      JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
-    );
-  } catch {
-    return invalid();
-  }
+    const reader = response.body?.getReader();
+    if (!reader) invalid();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > 128 * 1024) {
+          await reader.cancel();
+          invalid();
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    try {
+      return decodeInstallHistory(
+        JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
+      );
+    } catch {
+      return invalid();
+    }
+  });
 }
 
 /** Allocate once for one explicit action. No retry loop or persisted grant. */

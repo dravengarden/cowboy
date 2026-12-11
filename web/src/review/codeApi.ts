@@ -1,4 +1,4 @@
-import { apiFetch, apiFetchJson } from "../api/httpClient";
+import { apiFetch, apiFetchJson, apiFetchText, apiFetchStatus } from "../api/httpClient";
 import { reportCodeRead } from "./reviewReadTelemetry";
 
 export type CodeChangeStatus =
@@ -432,7 +432,7 @@ export async function fetchReviewComparison(
   sessionId: string,
   comparison: string,
 ): Promise<void> {
-  const response = await apiFetch(
+  const response = await apiFetchStatus(
     `/api/sessions/${encodeURIComponent(sessionId)}/review-fetch`,
     {
       method: "POST",
@@ -441,7 +441,7 @@ export async function fetchReviewComparison(
     },
   );
   if (!response.ok) {
-    throw new Error((await response.text()) || "Could not fetch this branch");
+    throw new Error((await apiFetchText(response)) || "Could not fetch this branch");
   }
 }
 

@@ -420,6 +420,7 @@ fn run_pid1(
                             InitPhase::Status,
                             &mut evidence,
                         );
+                        drop(evidence);
                         drop(status_file);
                         return Ok(());
                     }

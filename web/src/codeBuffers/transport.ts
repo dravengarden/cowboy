@@ -1,4 +1,4 @@
-import { apiFetch } from "../api/httpClient";
+import { apiFetch, apiReadBody } from "../api/httpClient";
 import { BufferClientError, requireValue } from "./protocol.ts";
 
 export type BufferFetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -42,7 +42,7 @@ export function createTransport(options: TransportOptions) {
         );
       });
       context.addEventListener("abort", abort, { once: true });
-      const timer = setTimeout(abort, timeout);
+      const timer = setTimeout(() => controller.abort(new DOMException("Request timed out", "TimeoutError")), timeout);
       let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
       try {
         const sent = send(`/api/code/${surface}${path}`, {
@@ -58,53 +58,57 @@ export function createTransport(options: TransportOptions) {
           }),
         }).then((response) => {
           if (controller.signal.aborted) {
-            void response.body?.cancel().catch(() => undefined);
-            throw new BufferClientError("transport");
+            return apiReadBody(response, async () => {
+              void response.body?.cancel().catch(() => undefined);
+              throw new BufferClientError("transport");
+            });
           }
           return response;
         });
         const response = await Promise.race([sent, interrupted]);
-        reader = response.body?.getReader();
-        check();
-        if (response.status !== 200 && response.status !== 202) {
-          throw new BufferClientError("http", response.status);
-        }
-        requireValue(
-          response.headers.get("content-type")?.split(";")[0]?.trim()
-                .toLowerCase() === "application/json" && reader,
-        );
-        const chunks: Uint8Array[] = [];
-        let size = 0;
-        for (;;) {
-          const { done, value } = await Promise.race([
-            reader.read(),
-            interrupted,
-          ]);
+        return await apiReadBody(response, async () => {
+          reader = response.body?.getReader();
           check();
-          if (controller.signal.aborted) {
-            throw new BufferClientError("transport");
+          if (response.status !== 200 && response.status !== 202) {
+            throw new BufferClientError("http", response.status);
           }
-          if (done) break;
-          size += value.byteLength;
-          requireValue(size <= limit && chunks.length < 65_536);
-          chunks.push(value);
-        }
-        const bytes = new Uint8Array(size);
-        let offset = 0;
-        for (const chunk of chunks) {
-          bytes.set(chunk, offset);
-          offset += chunk.length;
-        }
-        let value: unknown;
-        try {
-          value = JSON.parse(
-            new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+          requireValue(
+            response.headers.get("content-type")?.split(";")[0]?.trim()
+                  .toLowerCase() === "application/json" && reader,
           );
-        } catch {
-          throw new BufferClientError("protocol");
-        }
-        check();
-        return { value, status: response.status };
+          const chunks: Uint8Array[] = [];
+          let size = 0;
+          for (;;) {
+            const { done, value } = await Promise.race([
+              reader.read(),
+              interrupted,
+            ]);
+            check();
+            if (controller.signal.aborted) {
+              throw new BufferClientError("transport");
+            }
+            if (done) break;
+            size += value.byteLength;
+            requireValue(size <= limit && chunks.length < 65_536);
+            chunks.push(value);
+          }
+          const bytes = new Uint8Array(size);
+          let offset = 0;
+          for (const chunk of chunks) {
+            bytes.set(chunk, offset);
+            offset += chunk.length;
+          }
+          let value: unknown;
+          try {
+            value = JSON.parse(
+              new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+            );
+          } catch {
+            throw new BufferClientError("protocol");
+          }
+          check();
+          return { value, status: response.status };
+        });
       } catch (error) {
         check();
         throw error instanceof BufferClientError

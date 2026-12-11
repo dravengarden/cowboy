@@ -1,3 +1,4 @@
+import { apiFetchText } from "../api/httpClient";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { refreshMachineInventoryRaw, revokeMachineRaw } from "../api/machineApi";
 import { machineCommandResultPresentation } from "../machineCommandResult";
@@ -49,7 +50,7 @@ export function useSettingsMachinesController() {
     async (machineId: string): Promise<void> => {
       const response = await refreshMachineInventoryRaw(machineId);
       if (!response.ok)
-        throw new Error((await response.text()) || "Could not refresh Machine inventory");
+        throw new Error((await apiFetchText(response)) || "Could not refresh Machine inventory");
       showCommandFeedback(machineId, true);
     },
     [showCommandFeedback],
@@ -61,7 +62,7 @@ export function useSettingsMachinesController() {
     setDeleteError("");
     void revokeMachineRaw(machineId)
       .then(async (response) => {
-        if (!response.ok) throw new Error((await response.text()) || "Could not delete Machine");
+        if (!response.ok) throw new Error((await apiFetchText(response)) || "Could not delete Machine");
         setDeleteTarget(null);
       })
       .catch((error: unknown) => {

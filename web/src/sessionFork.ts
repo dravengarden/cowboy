@@ -1,4 +1,4 @@
-import { apiFetch, apiParseJson } from "./api/httpClient";
+import { apiFetch, apiParseJson, apiFetchText } from "./api/httpClient";
 import { projectConfigOptions } from "./configOptionProjection";
 import type { ConfigOption, MachineSummary, SessionMeta } from "./protocol";
 
@@ -81,10 +81,10 @@ export async function forkSession(
       }),
     },
   );
-  const text = await response.text();
+  const text = await apiFetchText(response, true);
   let body: unknown = null;
   try {
-    body = text ? apiParseJson(response, text) : null;
+    body = apiParseJson(response, text);
   } catch {
     body = null;
   }
@@ -158,10 +158,10 @@ export async function duplicateSession(
       }),
     },
   );
-  const text = await response.text();
+  const text = await apiFetchText(response, true);
   let record: Record<string, unknown> = {};
   try {
-    const parsed: unknown = text ? apiParseJson(response, text) : null;
+    const parsed: unknown = apiParseJson(response, text);
     if (parsed !== null && typeof parsed === "object") record = parsed as Record<string, unknown>;
   } catch {
     record = {};
@@ -210,10 +210,10 @@ export async function duplicateOptions(
       ...(signal ? { signal } : {}),
     },
   );
-  const text = await response.text();
+  const text = await apiFetchText(response, true);
   let record: Record<string, unknown> = {};
   try {
-    const parsed: unknown = text ? apiParseJson(response, text) : null;
+    const parsed: unknown = apiParseJson(response, text);
     if (parsed !== null && typeof parsed === "object") record = parsed as Record<string, unknown>;
   } catch {
     record = {};

@@ -1,4 +1,4 @@
-import { apiFetch, apiFetchJson } from "./api/httpClient";
+import { apiFetch, apiFetchJson, apiFetchText } from "./api/httpClient";
 import { startWebKitStallProbe } from "./webkitStallProbe";
 import { networkDiagnostic } from "./networkUiTelemetry";
 import {
@@ -357,7 +357,7 @@ async function reportRuntimeIdentity(): Promise<void> {
       if (typeof value.version === "string") attributes.server_version = value.version.slice(0, 128);
     }
     if (workerResponse.ok) {
-      const version = /const VERSION = ["']([^"']+)/.exec(await workerResponse.text())?.[1];
+      const version = /const VERSION = ["']([^"']+)/.exec(await apiFetchText(workerResponse))?.[1];
       if (version) attributes.service_worker_version = version.slice(0, 128);
     }
   } catch {
