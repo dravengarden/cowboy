@@ -6,6 +6,9 @@ export default defineSpecChange({
   title: "Reserve committed SQLite reads under writer contention",
   kind: "bug",
   areas: ["state", "accounts", "observability"],
-  targets: ["specs/domains/durable-store.md"],
+  targets: [
+    "specs/domains/durable-store.md",
+    "specs/domains/observability/sqlite-and-cache-metrics.md",
+  ],
   created: "2026-12-11T06:04:18.595Z",
 });
