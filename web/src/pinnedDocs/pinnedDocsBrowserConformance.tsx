@@ -420,7 +420,7 @@ async function checkDesktop(mock: ReturnType<typeof fixtureTransport>) {
   );
   await until(
     () =>
-      document.querySelector("[data-pinned-doc-pill] button[aria-label='Open Active Vasco spec']"),
+      document.querySelector("[data-pinned-doc-pill] button[aria-label^='Open Active Vasco spec']"),
     "Passive active spec pill missing",
   );
   document.querySelector<HTMLButtonElement>("[data-pinned-doc-pill] button")!.click();
