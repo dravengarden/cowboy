@@ -10,28 +10,6 @@ pub(crate) struct ReaderHandoff {
     max_ns: AtomicU64,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sqlite_observe_reader_late_profile_is_cleared_at_checkout() {
-        let handoff = ReaderHandoff::default();
-        handoff.returned(100);
-        handoff.profile(200); // previous query reset after the return hook
-        handoff.reset_lease();
-        handoff.returned(1000);
-        assert_eq!(handoff.drain(), None);
-        handoff.profile(1100);
-        handoff.returned(1300);
-        handoff.profile(1400);
-        handoff.reset_lease(); // replacement, not a returned observation
-        assert_eq!(handoff.drain(), Some(200));
-        handoff.returned(1600);
-        assert_eq!(handoff.drain(), None);
-    }
-}
-
 impl ReaderHandoff {
     pub(crate) fn profile(&self, at: u64) {
         self.profile_at.store(at.max(1), Release);
@@ -54,5 +32,27 @@ impl ReaderHandoff {
     pub(crate) fn drain(&self) -> Option<u64> {
         let max = self.max_ns.swap(0, AcqRel);
         (max != 0).then_some(max)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sqlite_observe_reader_late_profile_is_cleared_at_checkout() {
+        let handoff = ReaderHandoff::default();
+        handoff.returned(100);
+        handoff.profile(200); // previous query reset after the return hook
+        handoff.reset_lease();
+        handoff.returned(1000);
+        assert_eq!(handoff.drain(), None);
+        handoff.profile(1100);
+        handoff.returned(1300);
+        handoff.profile(1400);
+        handoff.reset_lease(); // replacement, not a returned observation
+        assert_eq!(handoff.drain(), Some(200));
+        handoff.returned(1600);
+        assert_eq!(handoff.drain(), None);
     }
 }
