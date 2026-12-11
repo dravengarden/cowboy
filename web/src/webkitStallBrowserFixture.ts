@@ -24,11 +24,26 @@ export async function webkitStallTrial(enabled: boolean) {
   let uploads = 0;
   let uiUploads = 0;
   const legacy = enabled ? undefined : setInterval(() => performance.now(), 100);
-  const transport = () =>
+  // Successful local receipts exercise the real OTLP response handling in
+  // both independent transports, not just request attempts.
+  const transport = (count: () => void) =>
     new OtlpTransport(async () => {
-      uploads++;
-      return new Response(null, { status: 200 });
+      count();
+      return new Response(null, {
+        status: 200,
+        headers: { "content-type": "application/x-protobuf" },
+      });
     });
+  const stallTransport = enabled
+    ? transport(() => {
+        uploads++;
+      })
+    : undefined;
+  const uiTransport = enabled
+    ? transport(() => {
+        uiUploads++;
+      })
+    : undefined;
   const capture = enabled
     ? startMainThreadStallCapture({
         engine: "webkit",
@@ -40,7 +55,7 @@ export async function webkitStallTrial(enabled: boolean) {
           check = callback;
           return () => {};
         },
-        transport: transport(),
+        transport: stallTransport!,
       })
     : undefined;
   const uiCapture = enabled
@@ -54,10 +69,7 @@ export async function webkitStallTrial(enabled: boolean) {
           uiCheck = callback;
           return () => {};
         },
-        transport: new OtlpTransport(async () => {
-          uiUploads++;
-          return new Response(null, { status: 200 });
-        }),
+        transport: uiTransport!,
       })
     : undefined;
   const stop = enabled
@@ -108,6 +120,13 @@ export async function webkitStallTrial(enabled: boolean) {
       check();
       uiCheck();
       await sleep(1200);
+    }
+    for (const owner of [stallTransport, uiTransport]) {
+      if (
+        owner &&
+        (owner.pendingItems > 0 || Object.values(owner.health).some((count) => count !== 0))
+      )
+        throw new Error("Incomplete local performance transport receipt");
     }
     return {
       enabled,
