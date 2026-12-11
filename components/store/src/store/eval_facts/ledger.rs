@@ -22,7 +22,7 @@ const INSERT_FACT: &str = "INSERT INTO eval_facts (
 ) ON CONFLICT (fact_id) DO NOTHING";
 
 pub(super) const MARK_DIRTY: &str = "INSERT INTO eval_rollup_dirty (family, bucket_start_ms)
-    VALUES ($1, $2) ON CONFLICT (family, bucket_start_ms) DO NOTHING";
+    VALUES ($1, $2) ON CONFLICT (family, bucket_start_ms) DO UPDATE SET bucket_start_ms = excluded.bucket_start_ms";
 
 pub(super) fn hour_start(at_ms: i64) -> i64 {
     at_ms.saturating_sub(at_ms.rem_euclid(EVAL_HOUR_MS))

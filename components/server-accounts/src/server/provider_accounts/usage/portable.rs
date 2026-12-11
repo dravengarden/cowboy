@@ -359,6 +359,7 @@ pub async fn refresh(
     }
     let outcome = collection_outcome(result.as_ref().err().copied());
     let succeeded = result.is_ok();
+    super::eval_snapshots::spawn(state.store.as_ref(), id.as_str(), &result);
     cache.data.lock().finish(&scope, result);
     if succeeded {
         state.usage.native.persist();

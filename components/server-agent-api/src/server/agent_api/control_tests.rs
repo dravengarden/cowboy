@@ -1845,3 +1845,40 @@ async fn analytical_mcp_forwarding_preserves_fixed_http_400_and_retryable_http_4
         format!("http_429: {}", cowboy::analytical_query::BUSY_ERROR)
     );
 }
+
+#[tokio::test]
+async fn evals_health_mcp_requires_operator_and_returns_the_fixed_shape() {
+    use web::capability_exposure::test_support::Fixture;
+    let fixture = Fixture::new(Arc::new(super::super::Bridge)).await;
+    let parent = fixture.add("evals-reader", "codex", false).await;
+    let args = json!({"name":"evals.health","input":{},"selection":{"describe":false}});
+    fixture.state.hub.set_setting(
+        crate::admin::PERMISSIONS_SETTING.into(),
+        json!({"default_role":"viewer","grants":[]}),
+    );
+    assert_eq!(
+        read(&fixture.state, &parent, "control.read", args.clone())
+            .await
+            .unwrap_err(),
+        "permission_denied"
+    );
+    fixture.state.hub.set_setting(
+        crate::admin::PERMISSIONS_SETTING.into(),
+        json!({"default_role":"operator","grants":[]}),
+    );
+    let result = read(&fixture.state, &parent, "control.read", args)
+        .await
+        .unwrap();
+    assert_eq!(
+        result["page"]["data"],
+        json!({
+            "schema": "matrix.evals.health/v1",
+            "resolved_query": {},
+            "mode": "off",
+            "ledger": {"backend":"sqlite","rows":0,"bytes":null},
+            "capture": {"emitted_total":0,"dropped_total":0,"emitted_24h":0,"dropped_24h":0},
+            "projectors": [],
+            "facts_24h": [],
+        })
+    );
+}

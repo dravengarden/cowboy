@@ -435,7 +435,7 @@ pub fn spawn_purge_sweeper(
 
 /// Periodically hard-delete sessions soft-deleted past [`PURGE_RETENTION_DAYS`],
 /// reclaiming their event storage. Errors are logged, never fatal.
-pub async fn run_purge_sweeper(store: Store, _config: crate::config::Handle) {
+pub async fn run_purge_sweeper(store: Store, config: crate::config::Handle) {
     let mut tick = purge_sweep_interval();
     loop {
         tick.tick().await;
@@ -453,6 +453,9 @@ pub async fn run_purge_sweeper(store: Store, _config: crate::config::Handle) {
             tracing::warn!(%error, "expired pinned doc sweep failed");
         }
         crate::store::cache_events::prune(&store).await;
+        if let Err(error) = evals::maintenance::prune(&store, &config).await {
+            tracing::warn!(%error, "eval retention sweep failed");
+        }
         match store.reclaim_free_pages().await {
             Ok(0) => {}
             Ok(bytes) => tracing::info!(bytes, "returned free database pages to the filesystem"),

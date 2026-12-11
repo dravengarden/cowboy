@@ -5,6 +5,7 @@ pub mod events_map;
 pub mod families;
 mod ledger;
 mod retention;
+mod rollups;
 mod sqlite;
 mod vocabulary;
 
