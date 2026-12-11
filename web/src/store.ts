@@ -195,7 +195,7 @@ export { conn } from "./clientConnection";
 export type { MobileReviewTabState, MobileReviewState } from "./mobileReviewState";
 export { useQueueEditHoldStatus } from "./queueEditingHold";
 export { type ErrorNotice, type QueuedMessage, type State, type TranscriptSource, contentOf, type SessionObligations, type HeldDeliverySummary, type TrashSelection } from "./store/types";
-export { sessionTurnActivityAt, peekSession, holdStorePresentation, canonicalTimeline, notify, useConnected, subscribe, readPresentedDrafts, useStore, currentSessions, currentSessionFolders, useStoreSelector } from "./store/state";
+export { sessionTurnActivityAt, peekSession, holdStorePresentation, canonicalTimeline, notify, notifySessionMachineWait, useConnected, subscribe, readPresentedDrafts, useStore, currentSessions, currentSessionFolders, useStoreSelector } from "./store/state";
 export { readPresentedTranscriptStatus } from "./store/state";
 export { useCachedTailSessions, useSessionTailCached, prefetchSessionTail, useHeldDeliveries, heldDeliveryDetails, saveHeldDeliveryAsDraft, hasPendingPriorSends, useSessionObligations, useSyncStatus, getSyncStatus, canApplyUpdateNow } from "./store/replica";
 export { useMobileReviewState, mutateMobileReview, trashFolderKeeping, stopAndTrashSession, trashItems, restoreItems, purgeItems, createSessionFolder, renameSessionFolder, renameSessionFolderAcknowledged, moveSessionFolder, reorderSessionFolders, bindSessionFolderProject, setSessionFolderDefault, setSessionFolderDefaults, placeSessions, removeSessionFolder, organizeSessionsByProject, renameSession, renameSessionAcknowledged, reorderWorkspaceItems, reorderSessions, reorderQueue, reorderDrafts } from "./store/workspace";

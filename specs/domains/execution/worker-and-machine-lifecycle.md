@@ -104,6 +104,10 @@ Source: `components/server-runtime/src/server/session_provider_updates.rs`.
 
 Inspection of a crashed session preserves its failure. Explicit preparation
 can recycle a crashed worker while retaining the native thread and cwd.
+A disconnected runtime Machine defers open reconciliation, not inspection.
+Keep the Session selected with its existing history and drafts and report
+the temporary Machine wait; only absence from the authoritative Session list
+permits fallback to another Session.
 A crashed-worker drain fences prompt admission and replacement until
 retirement evidence arrives. Unacknowledged uncertain effects block drain
 admission; stale connection acknowledgements do not settle it.
@@ -112,6 +116,8 @@ Source: `src/supervisor.rs`,
 `components/machine/src/machine_broker/crashed_drain.rs`.
 
 - Verified-by: `test:src/supervisor.rs::inspecting_a_crashed_session_preserves_the_failure_without_restarting`
+- Verified-by: `test:components/server-runtime/src/server/client_commands/open.rs::open_disconnected_machine_retains_session_and_publishes_presence`
+- Verified-by: `test:web/src/newSessionWorkspace.test.ts::opening a session on a disconnected Machine keeps the selected history and reports its wait`
 - Verified-by: `test:src/supervisor.rs::crashed_session_recycles_worker_and_resumes_native_thread`
 - Verified-by: `test:components/machine/src/machine_broker/crashed_drain.rs::full_crashed_drain_fences_prompts_and_emits_retired_notice_on_disconnect`
 - Verified-by: `test:components/machine/src/machine_broker/crashed_drain.rs::drain_refuses_legacy_worker_legacy_controller_and_unacked_uncertain_effect`

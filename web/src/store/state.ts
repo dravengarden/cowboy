@@ -435,10 +435,23 @@ export const transcriptEpoch = new Map<string, number>();
  * messages use. `severity` defaults to "error"; pass "warning" for recoverable
  * conditions (e.g. a persisted focus session that no longer exists on reload).
  */
-export function notify(message: string, severity: "error" | "warning" | "info" = "error"): void {
+export function notify(message: string, severity: "error" | "warning" | "info" = "error", sessionId?: string): void {
   rt.errorSeq += 1;
   console.warn("cowboy notice:", message);
-  setState({ ...rt.state, lastError: { seq: rt.errorSeq, message, severity } });
+  setState({ ...rt.state, lastError: { seq: rt.errorSeq, message, severity, ...(sessionId !== undefined ? { sessionId } : {}) } });
+}
+
+/** A Machine wait is transient, not an agent failure. Remove only this
+ * warning on reconnect/focus change, never a newer unrelated notice. */
+export function notifySessionMachineWait(sessionId: string, message: string): () => void {
+  const seq = rt.errorSeq + 1;
+  notify(message, "warning", sessionId);
+  return () => {
+    if (rt.state.lastError?.seq !== seq) return;
+    const next = { ...rt.state };
+    delete next.lastError;
+    setState(next);
+  };
 }
 
 export function isConnected(): boolean {

@@ -5,12 +5,14 @@ use super::*;
 use std::ops::ControlFlow;
 
 mod clear;
+mod open;
 mod residency;
 use clear::clear_conversation;
 #[cfg(test)]
 pub(in crate::server) use clear::{
     clear_conversation_checked, clear_conversation_with, clear_fenced,
 };
+pub use open::open_session_command;
 
 /// Refuse a command for a missing, foreign, view-only, trashed or
 /// context-pending session, reporting why. Returns whether it was refused.
@@ -484,81 +486,6 @@ pub fn reset_session_command(
             state.hub.end_clear_conversation(&session_id);
         });
         ControlFlow::Break(true)
-    }
-}
-
-/// Open a session, reviving it unless its last turn was interrupted or it
-/// failed with a terminal Provider error.
-#[allow(clippy::too_many_arguments)]
-pub fn open_session_command(state: &Arc<AppState>, session_id: String) -> Result<(), String> {
-    // Do NOT revive an INTERRUPTED session on open. Reviving would flip it
-    // to Starting→Running, hiding the fact that its last turn was cut off
-    // by a restart — and a stale in-flight tool from that turn would then
-    // drive a misleading "working" spinner (the reported bug: after a
-    // deploy + reload it looked like the agent was still thinking). Left
-    // interrupted, the client shows the "last turn was interrupted — send
-    // a message to start a new one" bar and no spinner; submitting a
-    // message revives it via the drain. Exited sessions also stay asleep.
-    let meta = state
-        .hub
-        .session_list()
-        .into_iter()
-        .find(|meta| meta.id == session_id);
-    let terminal_provider_error = meta.as_ref().is_some_and(|meta| {
-        meta.status == Status::Crashed
-            && state
-                .hub
-                .latest_crash_detail(&session_id)
-                .as_deref()
-                .is_some_and(|detail| {
-                    let behavior = meta
-                        .provider_behavior
-                        .clone()
-                        .unwrap_or_else(|| crate::provider::legacy_behavior(&meta.provider));
-                    behavior
-                        .matching_error_rule(detail)
-                        .is_some_and(|rule| rule.user_detail.is_some())
-                })
-    });
-    if terminal_provider_error || state.hub.status(&session_id) == Some(Status::Interrupted) {
-        // Interrupted sessions remain stopped until the user submits a
-        // message or explicitly sends queued work.
-        if terminal_provider_error {
-            tracing::info!(
-                session_id = %session_id,
-                "not auto-reviving session with terminal provider startup error"
-            );
-        }
-        Ok(())
-    } else {
-        // A client opens the focus it restored from localStorage on
-        // reload. If that session is gone (deleted while the client was
-        // away), this is NOT an error condition: the client already pops a
-        // one-shot *warning* snackbar and falls back to another session.
-        // Log a server-side warning and swallow the error so no error
-        // toast is broadcast (which would otherwise read as a hard
-        // failure).
-        match state.supervisor.open(&session_id) {
-            Ok(revived) => {
-                if revived {
-                    tokio::spawn(session_reclaim::rebalance_after_wake(
-                        Arc::clone(state),
-                        session_id.clone(),
-                    ));
-                } else if let Some(meta) = meta.as_ref() {
-                    session_provider_updates::request_on_open(state, meta);
-                }
-                Ok(())
-            }
-            Err(e) => {
-                tracing::warn!(
-                    session_id = %session_id,
-                    error = %e,
-                    "open of unknown/gone session ignored — client will fall back",
-                );
-                Ok(())
-            }
-        }
     }
 }
 

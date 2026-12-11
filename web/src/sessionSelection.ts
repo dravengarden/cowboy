@@ -1,4 +1,18 @@
-import type { SessionMeta } from "./protocol";
+import { machineWait } from "./outgoingDelivery";
+import type { MachineSummary, SessionMeta } from "./protocol";
+
+/** Opening is inspection. A live session on a disconnected Machine is
+ * still in the Controller's session list; its worker cannot be reconciled
+ * until the Machine returns. Keep this separate from missing focus. */
+export function sessionOpenMachineWait(
+  session: SessionMeta | null,
+  machines: readonly MachineSummary[],
+  connected: boolean,
+): string | null {
+  if (!connected || !session || !["starting", "running", "busy"].includes(session.status))
+    return null;
+  return machineWait(session, machines)?.label ?? null;
+}
 
 /** Continuations are placed directly after their source in the sidebar, so
  *  in wire order (its reverse) the latest one comes last. A source kept open
@@ -17,11 +31,11 @@ export function continuationOf(
 ): SessionMeta | undefined {
   const seen = new Set<string>([sessionId]);
   let live: SessionMeta | undefined;
-  for (let from = sessionId; ;) {
+  for (let from = sessionId; ; ) {
     const source = from;
     const next =
       newestContinuation(sessions.filter((session) => session.continued_from === source)) ??
-        newestContinuation(trashed.filter((session) => session.continued_from === source));
+      newestContinuation(trashed.filter((session) => session.continued_from === source));
     if (!next || seen.has(next.id)) return live;
     seen.add(next.id);
     if (sessions.includes(next)) live = next;
@@ -37,9 +51,12 @@ export function resolveActiveSession(
   pendingCreatedSession: SessionMeta | null,
   trashed: readonly SessionMeta[] = [],
 ): SessionMeta | null {
-  return sessions.find((session) => session.id === activeId) ??
+  return (
+    sessions.find((session) => session.id === activeId) ??
     (pendingCreatedSession?.id === activeId
       ? pendingCreatedSession
-      : (activeId === null ? undefined : continuationOf(sessions, activeId, trashed)) ??
-        sessions[0] ?? null);
+      : ((activeId === null ? undefined : continuationOf(sessions, activeId, trashed)) ??
+        sessions[0] ??
+        null))
+  );
 }

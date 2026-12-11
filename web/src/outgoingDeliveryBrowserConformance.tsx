@@ -4,9 +4,12 @@
 import { Box, CssBaseline } from "@mui/material";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+import { useRef, useState } from "react";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
+import { AppErrorSnackbar } from "./app/AppDialogsHost";
 import { BrowserProductTheme } from "./browserProductTheme";
 import { ComposerWorkspace } from "./Composer";
+import { getActiveSessionId } from "./controlPlane";
 import { expandComposerStackPanel } from "./composerStackAccordion";
 import { DesktopCommandProvider } from "./desktop/commands/DesktopCommandProvider";
 import { DesktopWorkspaceProvider } from "./desktop/DesktopWorkspaceController";
@@ -15,6 +18,9 @@ import { bindProductSyncPrincipal } from "./productSyncIdentity";
 import type { Envelope, MachineSummary, SessionMeta, WireQueued } from "./protocol";
 import { ComposerRecovery } from "./PutBackButton";
 import type { SessionContext } from "./sessionContext";
+import { shouldShowSessionErrorSnackbar } from "./sessionErrorNotice";
+import { useSessionFocusLifecycle } from "./sessionFocusLifecycle";
+import { resolveActiveSession } from "./sessionSelection";
 import { openSession, setQueueEditing, useStore } from "./store";
 import { classifySurface } from "./surface/profile";
 import { SurfaceScope } from "./surface/SurfaceProfile";
@@ -227,7 +233,40 @@ export async function runOutgoingDeliveryBrowserConformance(): Promise<string[]>
   document.body.append(container);
   const root = createRoot(container);
 
-  function Fixture({ surface }: { surface: Surface }): React.JSX.Element {
+  function FocusOpenNotice({ desktop }: { desktop: boolean }) {
+    const state = useStore();
+    const active = resolveActiveSession(state.sessions, session.id, null);
+    const restoredFocusRef = useRef<string | null>(session.id);
+    const goneCheckedRef = useRef(false);
+    const [shown, setShown] = useState(0);
+    useSessionFocusLifecycle({
+      active,
+      sessions: state.sessions,
+      trashedSessions: state.trashedSessions,
+      sessionsSource: state.sessionsSource,
+      draftActive: false,
+      restoredFocusRef,
+      goneCheckedRef,
+    });
+    return (
+      <AppErrorSnackbar
+        mobile={!desktop}
+        errorOpen={shouldShowSessionErrorSnackbar(state.lastError, active?.id, shown)}
+        lastError={state.lastError}
+        setShownErrorSeq={setShown}
+        providerAuthShortcut={null}
+        openSettings={() => {}}
+      />
+    );
+  }
+
+  function Fixture({
+    surface,
+    focusNotice = false,
+  }: {
+    surface: Surface;
+    focusNotice?: boolean;
+  }): React.JSX.Element {
     const state = useStore();
     const current = state.sessionsById.get(session.id) ?? meta;
     const desktop = surface === "desktop";
@@ -271,6 +310,7 @@ export async function runOutgoingDeliveryBrowserConformance(): Promise<string[]>
                   </ComposerRecovery.Provider>
                 </Box>
                 <Box
+                  data-open-check-composer=""
                   data-desktop-pane={desktop ? "prompt" : undefined}
                   sx={{
                     ...(desktop
@@ -287,6 +327,7 @@ export async function runOutgoingDeliveryBrowserConformance(): Promise<string[]>
                   />
                 </Box>
               </Box>
+              {focusNotice && <FocusOpenNotice desktop={desktop} />}
             </DesktopCommandProvider>
           </DesktopWorkspaceProvider>
         </BrowserProductTheme>
@@ -611,6 +652,42 @@ export async function runOutgoingDeliveryBrowserConformance(): Promise<string[]>
     drafts = [];
     publishQueue();
     await homes(surface, [], [], "reset between surfaces");
+    // Open the already-readable session while its Machine is disconnected.
+    // Only the warning overlay may appear: the actual reader and composer
+    // must stay mounted and neither viewport may change dimensions.
+    const reader = container.querySelector<HTMLElement>("[data-transcript-session]")!;
+    const prompt = container.querySelector<HTMLElement>("[data-open-check-composer]")!;
+    check(reader && prompt, `${surface}: reader and prompt are present`);
+    const geometry = () =>
+      [reader, prompt].map((node) => {
+        const rect = node.getBoundingClientRect();
+        return [rect.x, rect.y, rect.width, rect.height];
+      });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const before = JSON.stringify(geometry());
+    publishMachine(false);
+    flushSync(() => root.render(<Fixture key={surface} surface={surface} focusNotice />));
+    const warning = () =>
+      [...document.querySelectorAll("[role='alert']")].find((node) =>
+        node.textContent?.includes("Session history and drafts remain available"),
+      );
+    await until(() => warning() !== undefined, `${surface}: disconnected Machine open warning`);
+    check(getActiveSessionId() === session.id, `${surface}: disconnected focus retained`);
+    check(
+      reader === container.querySelector("[data-transcript-session]") &&
+        prompt === container.querySelector("[data-open-check-composer]"),
+      `${surface}: reader and composer stay mounted`,
+    );
+    check(
+      JSON.stringify(geometry()) === before,
+      `${surface}: warning does not move the conversation or composer`,
+    );
+    publishMachine(true);
+    await until(() => warning() === undefined, `${surface}: warning clears on Machine reconnect`);
+    check(JSON.stringify(geometry()) === before, `${surface}: recovery stays in place`);
+    results.push(
+      "Opening on a disconnected Machine keeps focus and reader/composer geometry through reconnect",
+    );
     return results;
   }
 

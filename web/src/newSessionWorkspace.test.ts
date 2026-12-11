@@ -1,8 +1,12 @@
 import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 import { defaultNewSessionWorkspace } from "./newSessionWorkspace.ts";
-import { continuationOf, resolveActiveSession } from "./sessionSelection.ts";
-import type { SessionMeta } from "./protocol.ts";
+import {
+  continuationOf,
+  resolveActiveSession,
+  sessionOpenMachineWait,
+} from "./sessionSelection.ts";
+import type { MachineSummary, SessionMeta } from "./protocol.ts";
 import {
   declarationSource,
   readAppSource,
@@ -124,6 +128,41 @@ test("new session stays selected before the sessions broadcast arrives", () => {
 
   assertEquals(resolveActiveSession([existing], pending.id, pending), pending);
   assertEquals(resolveActiveSession([pending, existing], pending.id, pending), pending);
+});
+
+test("opening a session on a disconnected Machine keeps the selected history and reports its wait", () => {
+  const selected: SessionMeta = {
+    id: "selected",
+    title: "Selected",
+    provider: "codex",
+    cwd: "/workspace",
+    machine_id: "hawk",
+    status: "running",
+  };
+  const other: SessionMeta = { ...selected, id: "other", machine_id: "ovh" };
+  const sessions = [other, selected];
+  const unavailable = {
+    id: "hawk",
+    display_name: "Hawk",
+    connected: false,
+    status: "reconnecting",
+  } as MachineSummary;
+  const active = resolveActiveSession(sessions, selected.id, null);
+  assertEquals(active, selected);
+  assertEquals(
+    sessionOpenMachineWait(active, [unavailable], true),
+    "Waiting for Machine Hawk to reconnect",
+  );
+  assertEquals(
+    sessionOpenMachineWait(active, [{ ...unavailable, connected: true, status: "online" }], true),
+    null,
+  );
+  assertEquals(sessionOpenMachineWait(active, [unavailable], false), null);
+  assertEquals(sessionOpenMachineWait(other, [unavailable], true), null);
+  assertEquals(sessionOpenMachineWait(active, [], true), null);
+  // The only reason to fall back is a missing Session in the list, not a
+  // disconnected runtime.
+  assertEquals(resolveActiveSession([other], selected.id, null), other);
 });
 
 test("a replaced session reopens its continuation, not the first session", () => {

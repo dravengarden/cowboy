@@ -1,8 +1,9 @@
 import { type MutableRefObject, useEffect } from "react";
 import { setActiveSessionId } from "./controlPlane";
 import { type SessionMeta } from "./protocol";
-import { continuationOf } from "./sessionSelection";
-import { notify, openSession } from "./store";
+import { continuationOf, sessionOpenMachineWait } from "./sessionSelection";
+import { notify, notifySessionMachineWait, openSession, useStoreSelector } from "./store";
+import { UI_MOTION } from "./ui/tokens/designTokens";
 
 /** Effects that follow the resolved focused session: persist it, report a
  *  restored focus that vanished, self-heal a load that never received a
@@ -25,6 +26,28 @@ export function useSessionFocusLifecycle({
   restoredFocusRef: MutableRefObject<string | null>;
   goneCheckedRef: MutableRefObject<boolean>;
 }): void {
+  const machineWait = useStoreSelector((snapshot) =>
+    sessionOpenMachineWait(draftActive ? null : active, snapshot.machines, snapshot.connected),
+  );
+  const activeSessionId = active?.id;
+  // Presence, not a failed open or an absent worker, owns this warning.
+  // Use the existing out-of-flow notice; never replace the readable history
+  // or remount the composer. Coalesce short disconnect/reconnect blips.
+  useEffect(() => {
+    if (machineWait === null || activeSessionId === undefined) return;
+    let clearWarning: (() => void) | undefined;
+    const timer = globalThis.setTimeout(() => {
+      clearWarning = notifySessionMachineWait(
+        activeSessionId,
+        `${machineWait}. Session history and drafts remain available.`,
+      );
+    }, UI_MOTION.asyncSpinnerDelayMs);
+    return () => {
+      globalThis.clearTimeout(timer);
+      clearWarning?.();
+    };
+  }, [activeSessionId, machineWait]);
+
   // Persist the *resolved* focus so a reload reopens it. Keyed on `active.id`
   // (not raw `activeId`) so a stale stored id that fell back to sessions[0]
   // gets corrected to what's actually shown. Skip while `active` is null —
@@ -46,13 +69,11 @@ export function useSessionFocusLifecycle({
     goneCheckedRef.current = true;
     const restored = restoredFocusRef.current;
     if (
-      restored && !sessions.some((s) => s.id === restored) &&
+      restored &&
+      !sessions.some((s) => s.id === restored) &&
       continuationOf(sessions, restored, trashedSessions) === undefined
     ) {
-      notify(
-        "Last session is no longer available — opened another instead.",
-        "warning",
-      );
+      notify("Last session is no longer available — opened another instead.", "warning");
     }
   }, [sessionsSource, sessions, trashedSessions]);
 
