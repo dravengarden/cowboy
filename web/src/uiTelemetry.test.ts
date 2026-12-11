@@ -1,3 +1,4 @@
+import { UI_DOMAIN_EVENTS, type UiSignalCode } from "./signalCodes.generated";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
 import {
@@ -86,7 +87,7 @@ test("UiTelemetryClient attaches breadcrumbs to anomalies and drops sensitive ke
   );
   client.anomaly(
     "richtext",
-    "richtext.anomaly.caret_zero",
+    "richtext.anomaly.caret_zero_after_swap",
     "Caret reset",
     {
       doc_len: 42,
@@ -105,7 +106,7 @@ test("UiTelemetryClient attaches breadcrumbs to anomalies and drops sensitive ke
   assertEquals(events[0]!.fields.duration_ms, 1.2);
   assertEquals(events[0]!.fields.prompt, undefined);
   assertEquals(events[0]!.fields.document_text, undefined);
-  assertEquals(events[1]!.code, "richtext.anomaly.caret_zero");
+  assertEquals(events[1]!.code, "richtext.anomaly.caret_zero_after_swap");
   assertEquals(events[1]!.level, "warning");
   assertEquals(events[1]!.fields.incident, events[0]!.fields.incident);
   assertEquals(events[1]!.fields.clipboard_raw, undefined);
@@ -124,9 +125,9 @@ test("UiTelemetryClient bounds queue size, prioritizes warnings, and drops faile
     identity: () => ({ platform: "web", surface: "desktop", build: "dev" }),
   });
 
-  client.record("transcript", "warn", "transcript.scroll.warn1", "Keep me");
+  client.record("transcript", "warn", "transcript.scroll.anomaly.unexpected_jump", "Keep me");
   for (let i = 0; i < 6; i += 1) {
-    client.record("transcript", "debug", "transcript.scroll.step", `Step ${i}`);
+    client.record("transcript", "debug", "transcript.scroll.gesture_start", `Step ${i}`);
   }
   assertEquals(client.pendingCount, 4);
   assert(client.droppedCount >= 3);
@@ -153,18 +154,20 @@ for (const target of ["draft", "queue", "delivery", "network"] as const) {
       },
     });
     for (const domain of UI_TELEMETRY_DOMAINS) {
-      client.breadcrumb(domain, `${domain}.step`, "step");
-      client.record(domain, "info", `${domain}.ok`, "ok");
-      client.record(domain, "info", `${domain}.extra`, "extra");
+      const code = Object.values(UI_DOMAIN_EVENTS[domain])[0]! as UiSignalCode;
+      client.breadcrumb(domain, code, "step");
+      client.record(domain, "info", code, "ok");
+      client.record(domain, "info", code, "extra");
     }
-    assertEquals(client.droppedCount, 6);
-    client.anomaly(target, `${target}.anomaly.failure`, "failure");
+    assertEquals(client.droppedCount, UI_TELEMETRY_DOMAINS.length);
+    const anomaly = Object.values(UI_DOMAIN_EVENTS[target]).find((code) => code.includes(".anomaly."))!;
+    client.anomaly(target, anomaly, "failure");
     await client.flush();
     const incident = sent.flatMap((batch) => batch.events).filter((event) => event.fields.incident);
     assertEquals(incident.length, 4);
     assert(incident.every((event) => event.code.startsWith(`${target}.`)));
     client.clear();
-    client.anomaly(target, `${target}.anomaly.after_clear`, "failure");
+    client.anomaly(target, anomaly, "failure");
     await client.flush();
     assertEquals(sent.at(-1)!.events.length, 1);
   });

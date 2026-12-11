@@ -15,6 +15,8 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
+pub use signal_codes::UiDomain;
+use signal_codes::{FieldKind, SignalCode, UI_DOMAINS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead as _, BufReader, Read, Write as _};
@@ -32,7 +34,6 @@ pub const MAX_EVENTS_PER_BATCH: usize = 64;
 const MAX_PENDING_BATCHES: usize = 128;
 const MAX_PENDING_BYTES: usize = 4 * 1024 * 1024;
 const MAX_FIELDS: usize = 40;
-const MAX_MSG_BYTES: usize = 256;
 const MAX_FIELD_STRING_BYTES: usize = 160;
 const SERVICE_NAME: &str = "cowboy-web-ui";
 const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(600);
@@ -541,17 +542,11 @@ fn normalize_level(raw: Option<&str>) -> &'static str {
 }
 
 fn valid_code(code: &str) -> bool {
-    [
-        "transcript.",
-        "richtext.",
-        "draft.",
-        "queue.",
-        "delivery.",
-        "network.",
-    ]
-    .iter()
-    .any(|prefix| code.starts_with(*prefix) && code.len() > prefix.len())
+    UiDomain::from_code(code).is_some()
         && code.len() <= 96
+        && code
+            .split_once('.')
+            .is_some_and(|(_, suffix)| !suffix.is_empty())
         && code
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
@@ -588,6 +583,18 @@ fn truncate_utf8(input: &str, max_bytes: usize) -> &str {
     &input[..end]
 }
 
+pub(crate) fn matches_field(kind: FieldKind, value: &Value) -> bool {
+    match kind {
+        FieldKind::Scalar => {
+            value.is_null() || value.is_boolean() || value.is_number() || value.is_string()
+        }
+        FieldKind::String => value.is_string(),
+        FieldKind::Integer => value.is_i64() || value.is_u64(),
+        FieldKind::Number => value.is_number(),
+        FieldKind::Boolean => value.is_boolean(),
+    }
+}
+
 fn format_record_v1(
     event: &UiLogEvent,
     now_ms: i64,
@@ -597,34 +604,38 @@ fn format_record_v1(
     build: &str,
     seq: u64,
 ) -> Option<String> {
-    if !valid_code(&event.code) {
-        return None;
-    }
+    let known = SignalCode::parse(&event.code).filter(|code| code.definition().ui());
+    let definition = known.unwrap_or(SignalCode::SignalsUnknownCode).definition();
     let ts_ms = event
         .ts_ms
         .unwrap_or(now_ms)
         .clamp(now_ms - MAX_PAST_SKEW_MS, now_ms + MAX_FUTURE_SKEW_MS);
     let ts_ms_u64 = u64::try_from(ts_ms.max(0)).unwrap_or(0);
-    let level = normalize_level(event.level.as_deref());
+    let level = if known.is_some() {
+        normalize_level(event.level.as_deref())
+    } else {
+        "warning"
+    };
     let trace_id = event
         .trace_id
         .as_deref()
         .filter(|t| valid_token(t, 64))
         .map(str::to_owned);
-    let msg = event
-        .msg
-        .as_deref()
-        .map(|m| truncate_utf8(&redact_message(m), MAX_MSG_BYTES).to_owned())
-        .filter(|m| !m.is_empty())
-        .unwrap_or_else(|| event.code.clone());
-
+    // Registry descriptions are content-free; never persist browser-supplied
+    // exception text, request bodies or document contents as a log body.
+    let msg = definition.description.to_owned();
     let mut fields = Map::new();
     fields.insert("platform".into(), Value::String(platform.into()));
     fields.insert("surface".into(), Value::String(surface.into()));
     fields.insert("build".into(), Value::String(build.into()));
     fields.insert("owner".into(), Value::String(owner_hash.into()));
 
-    if let Some(obj) = event.fields.as_object() {
+    if known.is_none() {
+        fields.insert(
+            "submitted_code".into(),
+            Value::String(signal_codes::bounded_submitted_code(&event.code)),
+        );
+    } else if let Some(obj) = event.fields.as_object() {
         let mut added = 0usize;
         for (key, value) in obj {
             if added >= MAX_FIELDS {
@@ -633,7 +644,10 @@ fn format_record_v1(
             if matches!(key.as_str(), "platform" | "surface" | "build" | "owner") {
                 continue;
             }
-            if !valid_token(key, 64) || sensitive_field_key(key) {
+            let Some(kind) = definition.field(key) else {
+                continue;
+            };
+            if !valid_token(key, 64) || sensitive_field_key(key) || !matches_field(kind, value) {
                 continue;
             }
             let sanitized = match value {
@@ -657,7 +671,7 @@ fn format_record_v1(
     record.insert("id".into(), Value::String(format!("ui-{ts_ms_u64}-{seq}")));
     record.insert("level".into(), Value::String(level.into()));
     record.insert("service".into(), Value::String(SERVICE_NAME.into()));
-    record.insert("code".into(), Value::String(event.code.clone()));
+    record.insert("code".into(), Value::String(definition.name.into()));
     if let Some(tid) = trace_id {
         record.insert("trace_id".into(), Value::String(tid));
     }
@@ -685,17 +699,6 @@ pub enum UiAnomalyLevel {
     Critical,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum UiDomain {
-    Transcript,
-    Richtext,
-    Draft,
-    Queue,
-    Delivery,
-    Network,
-}
-
 impl UiAnomalyLevel {
     fn as_str(self) -> &'static str {
         match self {
@@ -703,33 +706,6 @@ impl UiAnomalyLevel {
             Self::Error => "error",
             Self::Critical => "critical",
         }
-    }
-}
-
-impl UiDomain {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Transcript => "transcript",
-            Self::Richtext => "richtext",
-            Self::Draft => "draft",
-            Self::Queue => "queue",
-            Self::Delivery => "delivery",
-            Self::Network => "network",
-        }
-    }
-    fn from_code(code: &str) -> Option<Self> {
-        if !valid_code(code) {
-            return None;
-        }
-        Some(match code.split_once('.')?.0 {
-            "transcript" => Self::Transcript,
-            "richtext" => Self::Richtext,
-            "draft" => Self::Draft,
-            "queue" => Self::Queue,
-            "delivery" => Self::Delivery,
-            "network" => Self::Network,
-            _ => return None,
-        })
     }
 }
 
@@ -869,15 +845,8 @@ impl UiAnomaliesQuery {
         let mut filter = UiAnomalyFilter {
             domain: query::enum_filter(
                 self.domain.as_deref(),
-                &[
-                    "transcript",
-                    "richtext",
-                    "draft",
-                    "queue",
-                    "delivery",
-                    "network",
-                ],
-                "domain must be a CSV of transcript,richtext,draft,queue,delivery,network",
+                UI_DOMAINS,
+                "domain must be a CSV of registered UI signal domains",
             )?,
             level: query::enum_filter(
                 self.level.as_deref(),
@@ -1305,7 +1274,13 @@ fn project_anomaly(row: &Value, at: i64, line_hash: u64) -> Option<UiAnomaly> {
         surface: normalize_surface(fields["surface"].as_str()),
         build: build.into(),
         trace_id,
-        summary: truncate_utf8(&redact_message(row["msg"].as_str().unwrap_or(code)), 128).into(),
+        summary: if code == SignalCode::SignalsUnknownCode.as_str() {
+            signal_codes::bounded_submitted_code(
+                fields["submitted_code"].as_str().unwrap_or("unknown"),
+            )
+        } else {
+            truncate_utf8(&redact_message(row["msg"].as_str().unwrap_or(code)), 128).into()
+        },
     })
 }
 
@@ -1927,12 +1902,12 @@ mod tests {
                 UiLogEvent {
                     ts_ms: Some(chrono::Utc::now().timestamp_millis()),
                     level: Some("warn".into()),
-                    code: "transcript.scroll.anomaly".into(),
+                    code: "transcript.scroll.anomaly.unexpected_jump".into(),
                     trace_id: Some("s:1234abcd".into()),
                     msg: Some("Unexpected jump Authorization: Bearer supersecret".into()),
                     fields: json!({
                         "delta_px": 420,
-                        "stick": false,
+                        "following": false,
                         "prompt": "must-be-dropped",
                         "clipboard_data": "must-be-dropped",
                         "document_text": "must-be-dropped",
@@ -1964,18 +1939,23 @@ mod tests {
             ],
         };
 
-        for domain in ["draft", "queue", "delivery", "network"] {
+        for code in [
+            "draft.local.persist",
+            "queue.mutation",
+            "delivery.send.captured",
+            "network.load.bootstrap",
+        ] {
             batch.events.push(UiLogEvent {
                 ts_ms: None,
                 level: Some("info".into()),
-                code: format!("{domain}.event"),
+                code: code.into(),
                 trace_id: Some("s:1234abcd".into()),
                 msg: None,
                 fields: json!({ "doc_len": 12, "prompt": "private", "token": "private" }),
             });
         }
         let admitted = writer.submit("user-principal-1", batch).unwrap();
-        assert_eq!(admitted, UiLogAdmission::Accepted(6));
+        assert_eq!(admitted, UiLogAdmission::Accepted(7));
         writer.drain().await;
         assert_eq!(writer.health().pending_bytes(), 0);
 
@@ -1996,8 +1976,10 @@ mod tests {
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
-        assert_eq!(lines.len(), 6);
-        for row in &lines[2..] {
+        assert_eq!(lines.len(), 7);
+        assert_eq!(lines[1]["code"], "signals.unknown_code");
+        assert_eq!(lines[1]["fields"]["submitted_code"], "arbitrary.disallowed");
+        for row in &lines[3..6] {
             assert_eq!(row["fields"]["doc_len"], 12);
             assert!(row["fields"].get("prompt").is_none());
             assert!(row["fields"].get("token").is_none());
@@ -2006,20 +1988,20 @@ mod tests {
         let first = &lines[0];
         assert_eq!(first["service"], "cowboy-web-ui");
         assert_eq!(first["level"], "warning");
-        assert_eq!(first["code"], "transcript.scroll.anomaly");
+        assert_eq!(first["code"], "transcript.scroll.anomaly.unexpected_jump");
         assert_eq!(first["trace_id"], "s:1234abcd");
         assert!(!first["msg"].as_str().unwrap().contains("supersecret"));
         assert_eq!(first["fields"]["platform"], "ios");
         assert_eq!(first["fields"]["surface"], "mobile");
         assert_eq!(first["fields"]["build"], "main-abc123.js");
         assert_eq!(first["fields"]["delta_px"], 420);
-        assert_eq!(first["fields"]["stick"], false);
+        assert_eq!(first["fields"]["following"], false);
         assert!(first["fields"].get("prompt").is_none());
         assert!(first["fields"].get("clipboard_data").is_none());
         assert!(first["fields"].get("document_text").is_none());
         assert!(first["fields"].get("nested").is_none());
 
-        let second = &lines[1];
+        let second = &lines[2];
         assert_eq!(second["code"], "richtext.host_swap");
         assert_eq!(second["level"], "debug");
         assert!(

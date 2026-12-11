@@ -115,7 +115,7 @@ impl BrowserManager {
                     }
                     previous.id
                 });
-                tracing::info!(event_name = "browser.viewer.attached",
+                tracing::info!(event_name = signal_codes::SignalCode::BrowserViewerAttached.as_str(),
                     browser_instance = %instance.instance_id, browser_attachment = %attachment_id,
                     browser_request = %request_id,
                     browser_cause = if replaced.is_some() { "takeover" } else { "attach" },
@@ -171,7 +171,7 @@ impl BrowserManager {
             }
         };
         if detached {
-            tracing::info!(event_name = "browser.viewer.detached",
+            tracing::info!(event_name = signal_codes::SignalCode::BrowserViewerDetached.as_str(),
                 browser_instance = %instance.instance_id, browser_attachment = %attachment_id,
                 browser_cause = "stream_ended", browser_end = end.kind(), detail = ?end,
                 "browser viewer detached");
@@ -242,7 +242,7 @@ impl BrowserManager {
             live.phase = Phase::Detached;
             live.detached_since = Some(Instant::now());
             drop(live);
-            tracing::info!(event_name = "browser.viewer.detached",
+            tracing::info!(event_name = signal_codes::SignalCode::BrowserViewerDetached.as_str(),
                 browser_instance = %instance.instance_id, browser_attachment = %attachment_id,
                 browser_request = %request_id, browser_cause = "detach", "browser viewer detached");
             return instance.state(Some(request_id.to_owned()));

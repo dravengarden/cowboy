@@ -252,7 +252,7 @@ impl Guard {
                 .map(|e| format!("io_{:?}", e.kind()))
                 .unwrap_or_else(|| "returned_error".into());
             self.capture.submit(self.capture.entry(
-                "cowboy.process.failed",
+                signal_codes::SignalCode::CowboyProcessFailed.as_str(),
                 17,
                 vec![text("error.type", &reason)],
             ));
@@ -274,7 +274,7 @@ impl Drop for Guard {
     fn drop(&mut self) {
         if self.outcome_pending {
             self.capture.submit(self.capture.entry(
-                "cowboy.process.outcome_missing",
+                signal_codes::SignalCode::CowboyProcessOutcomeMissing.as_str(),
                 13,
                 vec![text(
                     "error.type",
@@ -286,8 +286,11 @@ impl Drop for Guard {
                 )],
             ));
         }
-        self.capture
-            .submit(self.capture.entry("cowboy.logs.writer.stopping", 9, vec![]));
+        self.capture.submit(self.capture.entry(
+            signal_codes::SignalCode::CowboyLogsWriterStopping.as_str(),
+            9,
+            vec![],
+        ));
         self.capture.stopping.store(true, Ordering::Release);
         if let Some(job) = self.job.take() {
             if self.finished.recv_timeout(Duration::from_secs(5)).is_ok() || job.is_finished() {
@@ -396,7 +399,11 @@ pub fn init(directory: PathBuf, context: Context) -> Result<Guard> {
             run(store, writer, rx, errors);
             let _ = done.send(());
         })?;
-    capture.submit(capture.entry("cowboy.logs.writer.started", 9, vec![]));
+    capture.submit(capture.entry(
+        signal_codes::SignalCode::CowboyLogsWriterStarted.as_str(),
+        9,
+        vec![],
+    ));
     Ok(Guard {
         capture,
         job: Some(job),
@@ -720,9 +727,7 @@ impl<S: Subscriber> Layer<S> for LogLayer {
         }
         let mut fields = Fields::default();
         event.record(&mut fields);
-        let name = fields
-            .name
-            .unwrap_or_else(|| format!("{}:{}", meta.target(), meta.line().unwrap_or(0)));
+        let name = fields.normalize_name(meta.target(), meta.line().unwrap_or(0));
         fields
             .attributes
             .push(text("code.file.path", meta.file().unwrap_or("")));
@@ -743,147 +748,7 @@ struct Fields {
     attributes: Vec<KeyValue>,
 }
 fn field_name(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "session" | "session_id" => "cowboy.session.id",
-        "environment_id" => "cowboy.execution.environment.id",
-        "incarnation" => "cowboy.execution.incarnation",
-        "machine" | "machine_id" => "cowboy.machine.id",
-        "runtime_machine" => "cowboy.runtime.machine.id",
-        "reason" => "error.type",
-        "error_kind" => "cowboy.error.kind",
-        "frontend_performance" => "cowboy.frontend_performance",
-        "phase" => "cowboy.phase",
-        "duration_ms" => "cowboy.duration_ms",
-        "bytes" => "cowboy.bytes",
-        "pending" => "cowboy.pending",
-        "cursor" => "cowboy.cursor",
-        "count" => "cowboy.count",
-        "exit_code" => "process.exit.code",
-        "error_code" => "rpc.jsonrpc.error_code",
-        "retained_bytes" => "cowboy.retained_bytes",
-        "retained_events" => "cowboy.retained_events",
-        "operation" => "cowboy.operation",
-        "generation" => "cowboy.generation",
-        // Per tool call: which executor method, and how its duration splits
-        // between the backend and Cowboy.
-        "method" => "rpc.method",
-        "total_ms" => "cowboy.total_ms",
-        "executed_ms" => "cowboy.executed_ms",
-        // Machine browser lifecycle: identifiers and outcomes only, never a
-        // page, URL, title or input.
-        "browser_instance" => "cowboy.browser.instance.id",
-        "browser_account" => "cowboy.provider.account.id",
-        "browser_attachment" => "cowboy.browser.attachment.id",
-        "browser_request" => "cowboy.browser.request.id",
-        "browser_cause" => "cowboy.browser.cause",
-        "browser_phase" => "cowboy.browser.phase",
-        "browser_end" => "cowboy.browser.stream.end",
-        "graceful" => "cowboy.graceful",
-        "unsaved" => "cowboy.unsaved",
-        "age_ms" => "cowboy.age_ms",
-        "idle_ms" => "cowboy.idle_ms",
-        "budget_bytes" => "cowboy.budget_bytes",
-        "headroom_bytes" => "cowboy.headroom_bytes",
-        "memory_bytes" => "cowboy.memory_bytes",
-        "attempt" => "cowboy.attempt",
-        // Context renewal decisions and the first turn that follows them:
-        // counts and identifiers only, never prompt or transcript text.
-        "provider" => "cowboy.provider.id",
-        "outcome" => "cowboy.outcome",
-        "renewed" => "cowboy.context.renewed",
-        "context_used" => "cowboy.context.used_tokens",
-        "min_context" => "cowboy.context.min_tokens",
-        "threshold_ms" => "cowboy.threshold_ms",
-        "boundary" => "cowboy.context.boundary_seq",
-        "digest_bytes" => "cowboy.context.digest_bytes",
-        "input_tokens" => "gen_ai.usage.input_tokens",
-        "output_tokens" => "gen_ai.usage.output_tokens",
-        "cached_input_tokens" => "gen_ai.usage.cache_read.input_tokens",
-        "cache_write_tokens" => "gen_ai.usage.cache_creation.input_tokens",
-        "uncached_input_tokens" => "cowboy.usage.uncached_input_tokens",
-        // What a renewal handed the fresh context, and how that context read
-        // its earlier history: sizes, positions and coverage, never text.
-        "preamble_bytes" => "cowboy.context.preamble_bytes",
-        "first_request" => "cowboy.context.first_request",
-        "first_request_bytes" => "cowboy.context.first_request_bytes",
-        "recent_requests" => "cowboy.context.recent_requests",
-        "recent_requests_bytes" => "cowboy.context.recent_requests_bytes",
-        "last_reply_bytes" => "cowboy.context.last_reply_bytes",
-        "read_depth" => "cowboy.read.depth",
-        "read_limit" => "cowboy.read.limit",
-        "read_chars" => "cowboy.read.chars",
-        "read_query_chars" => "cowboy.read.query_chars",
-        "read_kinds" => "cowboy.read.kinds",
-        "read_items" => "cowboy.read.items",
-        "read_scanned" => "cowboy.read.scanned",
-        "read_more" => "cowboy.read.more",
-        "read_reached_start" => "cowboy.read.reached_start",
-        "read_source" => "cowboy.read.source",
-        // A context ask: its export and its answer's checked citations.
-        "call_id" => "cowboy.call.id",
-        "call_preset" => "cowboy.call.preset",
-        "ask_scopes" => "cowboy.ask.scopes",
-        "ask_records" => "cowboy.ask.records",
-        "ask_omitted" => "cowboy.ask.omitted_scopes",
-        "ask_stop_reason" => "cowboy.ask.stop_reason",
-        "ask_answer_bytes" => "cowboy.ask.answer_bytes",
-        "ask_citations_checked" => "cowboy.ask.citations.checked",
-        "ask_citations_verified" => "cowboy.ask.citations.verified",
-        // Worker heartbeat-gap attribution (machine_broker/liveness.rs):
-        // clocks, frame progress and cgroup counter deltas, never payloads.
-        "gap_worker_epoch" => "cowboy.worker.epoch",
-        "gap_connection_id" => "cowboy.connection.id",
-        "gap_id" => "cowboy.heartbeat_gap.id",
-        "gap_kind" => "cowboy.heartbeat_gap.kind",
-        "gap_ms" => "cowboy.heartbeat_gap.ms",
-        "gap_unread_bytes" => "cowboy.heartbeat_gap.unread_bytes",
-        "gap_heartbeat_age_ms" => "cowboy.heartbeat_gap.heartbeat_age_ms",
-        "gap_frame_age_ms" => "cowboy.heartbeat_gap.frame_age_ms",
-        "gap_progress_age_ms" => "cowboy.heartbeat_gap.progress_age_ms",
-        "gap_frame_phase" => "cowboy.heartbeat_gap.frame_phase",
-        "gap_frame_declared_bytes" => "cowboy.heartbeat_gap.frame_declared_bytes",
-        "gap_frame_read_bytes" => "cowboy.heartbeat_gap.frame_read_bytes",
-        "gap_binding" => "cowboy.heartbeat_gap.binding",
-        "gap_invocation" => "systemd.invocation.id",
-        "gap_dropped_notices" => "cowboy.heartbeat_gap.dropped_notices",
-        "gap_sampler_enabled" => "cowboy.heartbeat_gap.sampler_enabled",
-        "gap_detail" => "cowboy.heartbeat_gap.detail",
-        "gap_scope_kind" => "cowboy.heartbeat_gap.scope.kind",
-        "gap_scope_depth" => "cowboy.heartbeat_gap.scope.depth",
-        "gap_cgroup" => "cowboy.heartbeat_gap.scope.cgroup",
-        "gap_coverage_ms" => "cowboy.heartbeat_gap.scope.coverage_ms",
-        "gap_cpu_some_us" => "cowboy.heartbeat_gap.scope.cpu_some_us",
-        "gap_cpu_full_us" => "cowboy.heartbeat_gap.scope.cpu_full_us",
-        "gap_memory_some_us" => "cowboy.heartbeat_gap.scope.memory_some_us",
-        "gap_memory_full_us" => "cowboy.heartbeat_gap.scope.memory_full_us",
-        "gap_io_some_us" => "cowboy.heartbeat_gap.scope.io_some_us",
-        "gap_io_full_us" => "cowboy.heartbeat_gap.scope.io_full_us",
-        "gap_memory_high_events" => "cowboy.heartbeat_gap.scope.memory_high_events",
-        "gap_memory_max_events" => "cowboy.heartbeat_gap.scope.memory_max_events",
-        "gap_oom_events" => "cowboy.heartbeat_gap.scope.oom_events",
-        "gap_oom_kill_events" => "cowboy.heartbeat_gap.scope.oom_kill_events",
-        "gap_local_high_events" => "cowboy.heartbeat_gap.scope.local_high_events",
-        "gap_local_max_events" => "cowboy.heartbeat_gap.scope.local_max_events",
-        "gap_memory_current" => "cowboy.heartbeat_gap.scope.memory_current",
-        "gap_memory_high_limit" => "cowboy.heartbeat_gap.scope.memory_high_limit",
-        "gap_memory_max_limit" => "cowboy.heartbeat_gap.scope.memory_max_limit",
-        "gap_instance" => "cowboy.heartbeat_gap.instance",
-        "gap_frame_current_ms" => "cowboy.heartbeat_gap.frame_current_ms",
-        "gap_frame_waiting_ms" => "cowboy.heartbeat_gap.frame_waiting_ms",
-        "gap_slowest_frame_ms" => "cowboy.heartbeat_gap.slowest_frame_ms",
-        "gap_slowest_frame_bytes" => "cowboy.heartbeat_gap.slowest_frame_bytes",
-        "gap_longest_idle_ms" => "cowboy.heartbeat_gap.longest_idle_ms",
-        "gap_frames" => "cowboy.heartbeat_gap.frames",
-        "gap_broker_lag_ms" => "cowboy.heartbeat_gap.broker_lag_ms",
-        "gap_broker_lag_complete" => "cowboy.heartbeat_gap.broker_lag_complete",
-        "gap_observed_unix_ms" => "cowboy.heartbeat_gap.observed_unix_ms",
-        "gap_episode_unix_ms" => "cowboy.heartbeat_gap.episode_unix_ms",
-        "gap_unit" => "cowboy.heartbeat_gap.unit",
-        "gap_cgroup_truncated" => "cowboy.heartbeat_gap.scope.cgroup_truncated",
-        "gap_baseline_lead_ms" => "cowboy.heartbeat_gap.scope.baseline_lead_ms",
-        "gap_end_lag_ms" => "cowboy.heartbeat_gap.scope.end_lag_ms",
-        _ => return None,
-    })
+    signal_codes::tracing_field(name)
 }
 /// The telemetry attribute a tracing field is projected to, if any.
 #[cfg(test)]
@@ -891,16 +756,34 @@ pub(super) fn telemetry_field(name: &str) -> Option<&'static str> {
     field_name(name)
 }
 impl Fields {
+    fn normalize_name(&mut self, target: &str, line: u32) -> String {
+        let Some(name) = self.name.take() else {
+            // Existing uncoded diagnostics remain readable during the ratchet.
+            return format!("{target}:{line}");
+        };
+        if let Some(code) = signal_codes::SignalCode::parse(&name) {
+            let definition = code.definition();
+            self.attributes.retain(|attr| {
+                definition.fields.iter().any(|(field, kind)| {
+                    field_name(field) == Some(attr.key.as_str()) && field_kind_matches(*kind, attr)
+                })
+            });
+            return name;
+        }
+        self.attributes.clear();
+        self.attributes.push(text(
+            "cowboy.signal.submitted_code",
+            &signal_codes::bounded_submitted_code(&name),
+        ));
+        signal_codes::SignalCode::SignalsUnknownCode.as_str().into()
+    }
+
     fn string(&mut self, field: &Field, value: &str) {
-        if value.len() > 256 || value.chars().any(char::is_control) {
+        if field.name() == "event_name" {
+            self.name = Some(signal_codes::bounded_submitted_code(value));
             return;
         }
-        if field.name() == "event_name"
-            && value
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        {
-            self.name = Some(value.into());
+        if value.len() > 256 || value.chars().any(char::is_control) {
             return;
         }
         if let Some(name) = field_name(field.name()) {
@@ -908,6 +791,27 @@ impl Fields {
         }
     }
 }
+fn field_kind_matches(kind: signal_codes::FieldKind, attr: &KeyValue) -> bool {
+    use any_value::Value;
+    use signal_codes::FieldKind;
+    let value = attr.value.as_ref().and_then(|v| v.value.as_ref());
+    match kind {
+        FieldKind::Scalar => matches!(
+            value,
+            Some(
+                Value::StringValue(_)
+                    | Value::BoolValue(_)
+                    | Value::IntValue(_)
+                    | Value::DoubleValue(_)
+            )
+        ),
+        FieldKind::String => matches!(value, Some(Value::StringValue(_))),
+        FieldKind::Integer => matches!(value, Some(Value::IntValue(_))),
+        FieldKind::Number => matches!(value, Some(Value::IntValue(_) | Value::DoubleValue(_))),
+        FieldKind::Boolean => matches!(value, Some(Value::BoolValue(_))),
+    }
+}
+
 impl Visit for Fields {
     fn record_str(&mut self, field: &Field, value: &str) {
         self.string(field, value);
@@ -915,6 +819,17 @@ impl Visit for Fields {
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
         if field_name(field.name()).is_some() {
             self.string(field, &format!("{value:?}"));
+        }
+    }
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        if let Some(name) = field_name(field.name()) {
+            self.attributes.push(KeyValue {
+                key: name.into(),
+                value: Some(AnyValue {
+                    value: Some(any_value::Value::BoolValue(value)),
+                }),
+                ..Default::default()
+            });
         }
     }
     fn record_u64(&mut self, field: &Field, value: u64) {
@@ -1047,7 +962,7 @@ pub fn provider_usage(event: &crate::machine_protocol::ProviderUsageEvent) {
         ));
     }
     capture.submit(capture.entry(
-        "cowboy.provider.request_observed",
+        signal_codes::SignalCode::CowboyProviderRequestObserved.as_str(),
         if failed { 17 } else { 9 },
         attributes,
     ));

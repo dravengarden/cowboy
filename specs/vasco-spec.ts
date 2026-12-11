@@ -282,6 +282,11 @@ export default defineSpecConfig({
     },
     "observability": {
       paths: [
+        "components/signal-codes/**",
+        "observability/**",
+        "tools/signal-registry.ts",
+        "tools/generate-signal-codes.ts",
+        "tools/check-failure-signals.ts",
         "components/server-telemetry/**",
         "components/sqlite-observe/**",
         "src/observability*.rs",

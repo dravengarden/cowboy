@@ -91,6 +91,11 @@ mod controller {
         (platform, surface)
     }
 
+    #[cfg(test)]
+    pub(super) fn test_sanitize_attributes(attrs: &mut Vec<KeyValue>) {
+        attributes(attrs);
+    }
+
     fn attributes(attrs: &mut Vec<KeyValue>) {
         let input = serde_json::Value::Object(
             attrs
@@ -355,26 +360,7 @@ mod controller {
                                     _ => "",
                                 }
                                 .into();
-                                let body = log
-                                    .body
-                                    .as_ref()
-                                    .and_then(|v| match &v.value {
-                                        Some(any_value::Value::StringValue(s)) => Some(s.as_str()),
-                                        _ => None,
-                                    })
-                                    .unwrap_or("[non-text body omitted]");
-                                log.body = Some(AnyValue {
-                                    value: Some(any_value::Value::StringValue(redact_message(
-                                        body,
-                                    ))),
-                                });
-                                log.event_name = if valid_name(&log.event_name) {
-                                    log.event_name.clone()
-                                } else {
-                                    "client.log".into()
-                                };
-                                attributes(&mut log.attributes);
-                                log.attributes.retain(|a| !reserved(&a.key));
+                                sanitize_signal_log(log);
                                 log.attributes.push(text("cowboy.owner", &owner));
                             }
                         }
@@ -609,6 +595,49 @@ mod controller {
                 }
             }
             output
+        }
+    }
+
+    fn sanitize_signal_log(log: &mut opentelemetry_proto::tonic::logs::v1::LogRecord) {
+        use signal_codes::SignalCode;
+        let known = SignalCode::parse(&log.event_name).filter(|code| code.definition().otlp());
+        let definition = known.unwrap_or(SignalCode::SignalsUnknownCode).definition();
+        log.body = Some(AnyValue {
+            value: Some(any_value::Value::StringValue(definition.description.into())),
+        });
+        attributes(&mut log.attributes);
+        log.attributes.retain(|attr| {
+            !reserved(&attr.key)
+                && definition.field(&attr.key).is_some_and(|kind| {
+                    use any_value::Value;
+                    use signal_codes::FieldKind;
+                    let value = attr.value.as_ref().and_then(|v| v.value.as_ref());
+                    match kind {
+                        FieldKind::Scalar => matches!(
+                            value,
+                            Some(
+                                Value::StringValue(_)
+                                    | Value::BoolValue(_)
+                                    | Value::IntValue(_)
+                                    | Value::DoubleValue(_)
+                            )
+                        ),
+                        FieldKind::String => matches!(value, Some(Value::StringValue(_))),
+                        FieldKind::Integer => matches!(value, Some(Value::IntValue(_))),
+                        FieldKind::Number => {
+                            matches!(value, Some(Value::IntValue(_) | Value::DoubleValue(_)))
+                        }
+                        FieldKind::Boolean => matches!(value, Some(Value::BoolValue(_))),
+                    }
+                })
+        });
+        if known.is_none() {
+            let submitted = signal_codes::bounded_submitted_code(&log.event_name);
+            log.event_name = definition.name.into();
+            log.attributes.clear();
+            log.attributes.push(text("submitted_code", &submitted));
+            log.severity_number = 13;
+            log.severity_text = "WARN".into();
         }
     }
 
@@ -913,21 +942,13 @@ mod tests {
 
     #[test]
     fn sanitization_preserves_scalar_types_and_full_integer_precision() {
-        let (_, bytes) = client_fixtures()
-            .into_iter()
-            .find(|(signal, _)| *signal == Signal::Logs)
-            .unwrap();
-        let mut request = Request::decode(Signal::Logs, &bytes).unwrap();
         let expected = vec![
             ("integer_max", any_value::Value::IntValue(i64::MAX)),
             ("integer_min", any_value::Value::IntValue(i64::MIN)),
             ("double", any_value::Value::DoubleValue(1.5)),
             ("boolean", any_value::Value::BoolValue(true)),
         ];
-        let Request::Logs(ref mut logs) = request else {
-            panic!("logs")
-        };
-        logs.resource_logs[0].scope_logs[0].log_records[0].attributes = expected
+        let mut attrs: Vec<KeyValue> = expected
             .iter()
             .map(|(key, value)| KeyValue {
                 key: (*key).into(),
@@ -937,11 +958,7 @@ mod tests {
                 ..Default::default()
             })
             .collect();
-        request.sanitize("principal").unwrap();
-        let Request::Logs(logs) = request else {
-            panic!("logs")
-        };
-        let attrs = &logs.resource_logs[0].scope_logs[0].log_records[0].attributes;
+        super::controller::test_sanitize_attributes(&mut attrs);
         for (key, value) in expected {
             assert_eq!(
                 attrs.iter().find(|attr| attr.key == key).unwrap().value,

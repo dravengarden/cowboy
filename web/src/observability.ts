@@ -14,6 +14,7 @@ import { newUuid } from "./uuid";
 import { cleanTelemetryAttributes, cleanTelemetryMessage, retryTelemetryStatus, TelemetryQueue } from "./telemetryQueue.ts";
 import { type ClientSpan, createClientOtel } from "./otel.ts";
 import { OtlpTransport } from "./otelTransport.ts";
+import { type OtlpSignalCode, SignalCodes } from "./signalCodes.generated";
 import { installUiTelemetry } from "./uiTelemetry.ts";
 
 type LogLevel = "debug" | "info" | "warn" | "error";
@@ -101,7 +102,7 @@ export function markClientReloadIntent(reason: string, targetBuild?: string): vo
   } catch {
     // Reload still proceeds when WebKit denies session storage.
   }
-  reportClientLog("info", "client_reload_planned", "Matrix client reload planned", {
+  reportClientLog("info", SignalCodes.ClientClientReloadPlanned, "Matrix client reload planned", {
     reason,
     target_build: targetBuild ?? "unknown",
   });
@@ -110,7 +111,7 @@ export function markClientReloadIntent(reason: string, targetBuild?: string): vo
 
 export function reportClientLog(
   level: LogLevel,
-  eventName: string,
+  eventName: OtlpSignalCode,
   message: unknown,
   attributes: Record<string, Scalar> = {},
   operation?: ClientSpan,
@@ -139,7 +140,7 @@ export function reportClientIncident(
 ): void {
   if (!/^[a-zA-Z0-9_.:-]{1,64}$/.test(classification)) return;
   if (signedOut) return;
-  telemetry()?.log(severity === "warning" ? "warn" : "error", "runtime_incident", summary, { ...detail, classification, severity });
+  telemetry()?.log(severity === "warning" ? "warn" : "error", SignalCodes.RuntimeIncident, summary, { ...detail, classification, severity });
   queue.capture("incidents", {
     id: newId(),
     occurred_at_ms: Date.now(),

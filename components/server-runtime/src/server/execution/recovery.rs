@@ -131,7 +131,7 @@ pub fn end_turn_for_lost_environment(
             return;
         }
         tracing::warn!(
-            event_name = "cowboy.execution.lost_environment_turn_ended",
+            event_name = signal_codes::SignalCode::CowboyExecutionLostEnvironmentTurnEnded.as_str(),
             session = %session,
             environment_id = %binding.environment.id,
             "target proved the execution lifetime lost; ending the active turn"

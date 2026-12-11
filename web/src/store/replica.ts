@@ -1,3 +1,4 @@
+import type { OtlpSignalCode } from "../signalCodes.generated";
 import { deferredReceipt, type DeferredReceipt } from "../deferredReceipt";
 import { networkLoad } from "../networkUiTelemetry";
 import { createAuthoredSendGate } from "../authoredSendGate";
@@ -546,7 +547,7 @@ export function acceptsText(target: unknown): boolean {
  * separates a boot race from a permanently fenced record, so it reaches both
  * the telemetry log and the notification a reader can read back to us. */
 export function reportSyncStorageFailure(
-  event: string,
+  event: OtlpSignalCode,
   syncState: string,
   operation: string,
   error: unknown,

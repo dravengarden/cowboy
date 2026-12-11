@@ -1329,7 +1329,7 @@ fn executor_finished(
 ) {
     let usage = summary.and_then(|turn| turn.usage);
     tracing::info!(
-        event_name = "cowboy.delegation.finished",
+        event_name = signal_codes::SignalCode::CowboyDelegationFinished.as_str(),
         provider,
         preset = setting["preset"].as_str().unwrap_or(""),
         outcome,

@@ -960,6 +960,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "shell-words",
+ "signal-codes",
  "sqlite-observe",
  "sqlx",
  "syn 2.0.119",
@@ -1104,6 +1105,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "shell-words",
+ "signal-codes",
  "tar",
  "tempfile",
  "tokio",
@@ -1197,6 +1199,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "signal-codes",
  "sqlx",
  "tempfile",
  "tokio",
@@ -1227,6 +1230,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "signal-codes",
  "tempfile",
  "tokio",
  "tower",
@@ -1381,6 +1385,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "signal-codes",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -1440,6 +1445,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "signal-codes",
  "sqlite-observe",
  "sqlx",
  "tempfile",
@@ -4532,6 +4538,14 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "signal-codes"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "tracing",
+]
 
 [[package]]
 name = "signal-hook-registry"

@@ -643,7 +643,7 @@ pub async fn round_documents(
         .count();
     tracing::info!(
         target: "cowboy::evidence",
-        event_name = "cowboy.context_ask.export",
+        event_name = signal_codes::SignalCode::CowboyContextAskExport.as_str(),
         session = %record.placement.parent_session_id,
         call_id = %record.call_id,
         ask_scopes = documents.len() as u64,
@@ -697,7 +697,7 @@ fn measure_answer(record: &Record, request: &Request, result: &Value, answer_byt
     });
     tracing::info!(
         target: "cowboy::evidence",
-        event_name = "cowboy.context_ask.answered",
+        event_name = signal_codes::SignalCode::CowboyContextAskAnswered.as_str(),
         session = %record.placement.parent_session_id,
         call_id = %record.call_id,
         provider = %record.provider,

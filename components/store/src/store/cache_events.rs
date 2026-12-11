@@ -93,7 +93,7 @@ impl Store {
             StorageBackend::Sqlite(db) => write!(db.pool),
         }
         for event in events {
-            tracing::info!(event_name = "cowboy.cache.heartbeat_shadow", kind = %event.kind,
+            tracing::info!(event_name = signal_codes::SignalCode::CowboyCacheHeartbeatShadow.as_str(), kind = %event.kind,
                 session = %event.session_id, event_id = %event.event_id, provider = %event.provider,
                 account = %event.account_id, at_ms = event.at_ms, evidence = %event.payload);
         }

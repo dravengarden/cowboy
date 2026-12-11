@@ -260,6 +260,7 @@
         fileset = pkgs.lib.fileset.unions ([
           ./Cargo.toml
           ./Cargo.lock
+          ./components/signal-codes
           ./src
           # Generated configuration templates; a unit test proves they match
           # the schema in src/config/schema.rs.
@@ -298,6 +299,7 @@
         fileset = pkgs.lib.fileset.unions ([
           ./Cargo.toml
           ./Cargo.lock
+          ./components/signal-codes
           ./src/lib.rs
           ./src/config.rs
           ./src/config
@@ -366,6 +368,7 @@
         fileset = pkgs.lib.fileset.unions ([
           ./Cargo.toml
           ./Cargo.lock
+          ./components/signal-codes
           ./src/lib.rs
           ./src/code_adapter.rs
           ./src/logs.rs
@@ -400,6 +403,7 @@
         (pkgs.lib.fileset.toList (pkgs.lib.fileset.unions ([
         ./Cargo.toml
         ./Cargo.lock
+        ./components/signal-codes
         ./components/store/Cargo.toml
         ./components/store/build.rs
         ./components/store/src/lib.rs
@@ -576,7 +580,7 @@
         version = "0.1.0";
         src = web-build-src;
         workspaces = web-workspaces;
-        depsHash = "sha256-IhB4KAZM+e2lIjJoRT9n2qEBg8GAPXp94Bw5Rq4uA3A=";
+        depsHash = "sha256-15Bjvw5gJFyFn98Hk1FqLJSsOH9Gv92NmAeFkbIRyl0=";
       };
       cowboy-web-check = pkgs.stdenvNoCC.mkDerivation {
         pname = "cowboy-web-check";
@@ -671,7 +675,7 @@
         pname = "cowboy";
         version = "0.1.0";
         src = cowboy-src;
-        hash = "sha256-uxQfKs+Mqj9BrHpOofJ5JSpma3eBc1lE7bwGzO8sP8k=";
+        hash = "sha256-gsPKBCDdoHyi4Izaa3N2ZB6HMIjoVuuNGVR3iWojeDY=";
         preBuild = staticCratesVendorPatch + ''
           export PATH="${cardeaVendorGit}/bin:$PATH"
         '';
@@ -1039,10 +1043,13 @@
       structure-check-src = pkgs.lib.fileset.toSource {
         root = ./.;
         fileset = pkgs.lib.fileset.unions [
+          ./apps/native-shell/tauri/src
           ./tools/check-structure.ts
           ./tools/check-module-layers.ts
           ./tools/lib/command.ts
           ./tools/structure-baseline.json
+          ./tools/failure-signals-baseline.json
+          ./observability/signal-codes.toml
           ./tools/module-edges-baseline.json
           ./tools/session-mutation-inventory.json
           (pkgs.lib.fileset.fileFilter (file:
@@ -1072,6 +1079,7 @@
           bun tools/check-structure.ts
           bun tools/check-module-layers.ts
           bun tools/check-session-mutation-inventory.ts
+          bun tools/check-failure-signals.ts
           touch "$out"
         '';
 

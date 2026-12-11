@@ -701,7 +701,7 @@ impl Client {
                 && ledger.mark_termination_uncertain_if_tracked(&process, generation);
             if parked || ledger.is_tracked(&process, generation) {
                 tracing::warn!(
-                    event_name = "cowboy.execution.terminate_unconfirmed",
+                    event_name = signal_codes::SignalCode::CowboyExecutionTerminateUnconfirmed.as_str(),
                     session = %self.session,
                     %process,
                     park_on_unconfirmed,

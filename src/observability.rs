@@ -26,9 +26,12 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::Duration;
 
 use crate::logs::EvidenceSink;
+mod signal_fields;
+mod sink_failure;
 use crate::store::{RuntimeIncidentWrite, Store};
 #[cfg(test)]
 use crate::telemetry_file::TelemetryFile;
+use sink_failure::{SinkPhase, record_sink_failure, record_write_failure};
 
 const QUEUE_CAPACITY: usize = 64;
 const MAX_BATCH_BYTES: usize = 256 * 1024;
@@ -779,7 +782,6 @@ fn validate_batch(batch: &TelemetryBatch) -> Result<(), &'static str> {
     if batch.logs.iter().any(|entry| {
         entry.occurred_at_ms <= 0
             || !matches!(entry.level.as_str(), "debug" | "info" | "warn" | "error")
-            || !valid_name(&entry.event_name)
             || entry.message.len() > MAX_MESSAGE_BYTES
             || serde_json::to_vec(&entry.attributes)
                 .is_ok_and(|value| value.len() > MAX_ATTRIBUTE_BYTES)
@@ -918,8 +920,7 @@ fn sanitize_batch(scope: &str, batch: &mut TelemetryBatch) {
     };
     for entry in &mut batch.logs {
         entry.occurred_at_ms = bounded_time(entry.occurred_at_ms);
-        entry.message = redact_message(&entry.message);
-        entry.attributes = sanitize_attributes(&entry.attributes);
+        signal_fields::sanitize_client_log(entry);
     }
     for metric in &mut batch.metrics {
         metric.occurred_at_ms = bounded_time(metric.occurred_at_ms);
@@ -1126,72 +1127,6 @@ async fn run_writer(
         health.pending.fetch_sub(1, Ordering::Relaxed);
         health.pending_bytes.fetch_sub(bytes, Ordering::Relaxed);
     }
-}
-
-#[derive(Clone, Copy)]
-enum SinkPhase {
-    Write,
-    Maintenance,
-}
-
-fn record_write_failure(
-    written: Result<anyhow::Result<()>, tokio::task::JoinError>,
-    health: &ObservabilityHealth,
-    local_performance: bool,
-) {
-    record_sink_failure(written, health, local_performance, SinkPhase::Write);
-}
-
-fn record_sink_failure(
-    outcome: Result<anyhow::Result<()>, tokio::task::JoinError>,
-    health: &ObservabilityHealth,
-    local_performance: bool,
-    phase: SinkPhase,
-) {
-    let error_kind = match outcome {
-        Ok(Ok(())) => return,
-        Ok(Err(error)) => crate::logs::storage::write_error_kind(&error),
-        Err(error) if error.is_panic() => "writer_panicked".into(),
-        Err(_) => "writer_cancelled".into(),
-    };
-    let (code, phase, counter) = match (phase, local_performance) {
-        (SinkPhase::Write, true) => (
-            "cowboy.logs.write_failed",
-            "write",
-            &health.frontend_performance_errors,
-        ),
-        (SinkPhase::Write, false) => (
-            "cowboy.logs.write_failed",
-            "write",
-            &health.controller_errors,
-        ),
-        (SinkPhase::Maintenance, true) => (
-            "cowboy.logs.maintenance_failed",
-            "maintenance",
-            &health.frontend_performance_maintenance_failures,
-        ),
-        (SinkPhase::Maintenance, false) => (
-            "cowboy.logs.maintenance_failed",
-            "maintenance",
-            &health.controller_maintenance_failures,
-        ),
-    };
-    counter.fetch_add(1, Ordering::Relaxed);
-    health.failed_file_batches.fetch_add(1, Ordering::Relaxed);
-    let last = if local_performance {
-        &health.frontend_performance_last_error
-    } else {
-        &health.controller_last_error
-    };
-    *last.lock() = Some((code, error_kind.clone()));
-    tracing::warn!(
-        event_name = code,
-        reason = %error_kind,
-        error_kind = %error_kind,
-        frontend_performance = local_performance,
-        phase,
-        "local telemetry sink failed"
-    );
 }
 
 async fn run_exporter(
@@ -1427,7 +1362,7 @@ fn logs_payload(batch: &TelemetryBatch) -> String {
             "message": incident.summary,
             "component": "cowboy-client",
             "level": incident.severity,
-            "event_name": "runtime_incident",
+            "event_name": signal_codes::SignalCode::RuntimeIncident.emitted_name(),
             "event_id": format!("{}:incident:{index}", batch.batch_id),
             "incident_id": incident.id,
             "classification": incident.classification,

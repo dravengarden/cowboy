@@ -1,3 +1,4 @@
+import { UI_DOMAIN_EVENTS, type UiSignalCode } from "./signalCodes.generated";
 import {
   recordUiAnomaly,
   recordUiBreadcrumb,
@@ -8,16 +9,18 @@ import {
 } from "./uiTelemetry";
 
 type Domain = "draft" | "queue" | "delivery";
-export function deliveryDiagnostic(
-  domain: Domain,
+type DomainEvent<D extends Domain> = D extends Domain ? keyof (typeof UI_DOMAIN_EVENTS)[D] : never;
+export function deliveryDiagnostic<D extends Domain>(
+  domain: D,
   sessionId: string,
-  event: string,
+  event: DomainEvent<D>,
   fields: UiTelemetryFields = {},
   level: "breadcrumb" | "info" | "anomaly" = "info",
   client?: UiTelemetryClient,
 ): void {
   const trace = sanitizeUiTraceId("s", sessionId);
-  const code = `${domain}.${event}`;
+  const code = (UI_DOMAIN_EVENTS[domain] as Record<string, UiSignalCode>)[event];
+  if (!code) return; // A mixed-domain call never manufactures a new code.
   if (client) {
     if (level === "anomaly") client.anomaly(domain, code, code, fields, trace);
     else if (level === "breadcrumb") client.breadcrumb(domain, code, code, fields, trace);
@@ -51,7 +54,7 @@ export function draftLocal(
   deliveryDiagnostic(
     "draft",
     sessionId,
-    `local.${action}`,
+    ({ persist: "local.persist", restore: "local.restore", clear: "local.clear", discard: "local.discard" } as const)[action],
     {
       doc_len: draft?.text.length ?? 0,
       attachment_count: draft?.attachments.length ?? 0,

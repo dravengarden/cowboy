@@ -1,3 +1,4 @@
+import { type OtlpSignalCode, SIGNAL_DESCRIPTIONS, SIGNAL_FIELDS } from "./signalCodes.generated";
 import {
   type Attributes,
   type Histogram,
@@ -42,7 +43,6 @@ import {
 } from "./otelTransport.ts";
 import {
   cleanTelemetryAttributes,
-  cleanTelemetryMessage,
 } from "./telemetryQueue.ts";
 
 export const DURATION_BUCKETS = [
@@ -301,8 +301,8 @@ export function createClientOtel(
     },
     log(
       level: Level,
-      eventName: string,
-      message: unknown,
+      eventName: OtlpSignalCode,
+      _message: unknown,
       attributes: Record<string, Scalar> = {},
       operation?: ClientSpan,
     ) {
@@ -315,10 +315,10 @@ export function createClientOtel(
       };
       logger.emit({
         eventName,
-        body: cleanTelemetryMessage(message),
+        body: SIGNAL_DESCRIPTIONS[eventName],
         severityNumber: severity[level],
         severityText: level.toUpperCase(),
-        attributes: cleanTelemetryAttributes(attributes),
+        attributes: cleanTelemetryAttributes(Object.fromEntries(Object.entries(attributes).filter(([key]) => Object.hasOwn(SIGNAL_FIELDS[eventName], key)))),
         context: operation?.context ?? ROOT_CONTEXT,
       });
     },

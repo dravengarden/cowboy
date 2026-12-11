@@ -18,6 +18,7 @@ machine-host = ["cowboy/machine-host", "cowboy-server-runtime/machine-host"]
 test-support = ["cowboy/test-support", "cowboy-server-runtime/test-support"]
 
 [dependencies]
+signal-codes = { path = "../signal-codes" }
 blitz-protocol.workspace = true
 blitz-discovery.workspace = true
 blitz-resources.workspace = true

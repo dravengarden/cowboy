@@ -201,7 +201,7 @@ impl Trees {
     pub(super) fn admit_start(&mut self, process: &str, id: u64) -> Option<PathBuf> {
         if self.entries.len() >= MAX_TREES {
             tracing::warn!(
-                event_name = "cowboy.execution.tree_capacity",
+                event_name = signal_codes::SignalCode::CowboyExecutionTreeCapacity.as_str(),
                 "too many tracked process trees; this start runs without one"
             );
             return None;
@@ -231,7 +231,7 @@ impl Trees {
                 }
                 Err(error) => {
                     tracing::warn!(
-                        event_name = "cowboy.execution.tree_unavailable",
+                        event_name = signal_codes::SignalCode::CowboyExecutionTreeUnavailable.as_str(),
                         %error,
                         "a start runs without a process tree"
                     );
@@ -355,7 +355,7 @@ impl Trees {
         }
         if !all {
             tracing::warn!(
-                event_name = "cowboy.execution.tree_kill_failed",
+                event_name = signal_codes::SignalCode::CowboyExecutionTreeKillFailed.as_str(),
                 "a process tree could not be killed; retrying"
             );
         }
@@ -443,7 +443,7 @@ impl super::Host {
             tokio::time::sleep(TREE_SETTLE_INTERVAL).await;
         }
         tracing::warn!(
-            event_name = "cowboy.execution.trees_unsettled",
+            event_name = signal_codes::SignalCode::CowboyExecutionTreesUnsettled.as_str(),
             "process trees remain after the backend stopped"
         );
     }

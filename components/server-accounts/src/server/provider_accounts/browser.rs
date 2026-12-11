@@ -1205,7 +1205,7 @@ async fn send_hibernate(
 /// Why the Controller asked a Machine to hibernate a browser; the Machine
 /// logs the same request id with the stop it carried out.
 fn hibernate_sent(machine_id: &str, instance: &InstanceRef, request: &str, cause: &'static str) {
-    tracing::info!(event_name = "browser.hibernate.requested", machine = %machine_id,
+    tracing::info!(event_name = signal_codes::SignalCode::BrowserHibernateRequested.as_str(), machine = %machine_id,
         browser_account = %instance.account_id.as_str(), browser_instance = %instance.instance_id,
         browser_request = %request, browser_cause = %cause, "browser hibernate requested");
 }

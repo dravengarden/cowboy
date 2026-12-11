@@ -257,7 +257,7 @@ impl BrowserManager {
                 // or command can reach it, and the next open starts it
                 // under the policy. The inventory fence holds every open of
                 // the account meanwhile.
-                tracing::warn!(event_name = "browser.adopt.network_replaced",
+                tracing::warn!(event_name = signal_codes::SignalCode::BrowserAdoptNetworkReplaced.as_str(),
                     instance = %record.instance_id, running = ?instance.network,
                     enforced = ?self.enforced_network, identified,
                     "surviving browser unit not proven to run the Device network policy; stopping");

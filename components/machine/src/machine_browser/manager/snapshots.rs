@@ -488,7 +488,7 @@ impl BrowserManager {
         live.last_snapshot = Some((generation, unix_ms()));
         live.last_periodic = Instant::now();
         tracing::info!(
-            event_name = "browser.snapshot.published",
+            event_name = signal_codes::SignalCode::BrowserSnapshotPublished.as_str(),
             browser_instance = %instance.instance_id,
             generation,
             bytes = stats.bytes,

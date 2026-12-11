@@ -89,7 +89,7 @@ pub(super) async fn admit_review_fable(
         .get(crate::managed_calls::review::RISK)
         .map_or("undeclared", String::as_str);
     tracing::info!(
-        event_name = "cowboy.review.routed",
+        event_name = signal_codes::SignalCode::CowboyReviewRouted.as_str(),
         request_id = %request.request_id,
         purpose = ?request.purpose,
         provider,
@@ -133,7 +133,7 @@ pub(super) async fn admit_analysis_fable(
     }
     let context_ask = !request.context.sessions.is_empty();
     tracing::info!(
-        event_name = "cowboy.analysis.routed",
+        event_name = signal_codes::SignalCode::CowboyAnalysisRouted.as_str(),
         request_id = %request.request_id,
         provider,
         context_ask,

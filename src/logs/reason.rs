@@ -103,7 +103,7 @@ pub fn text_reason(text: &str) -> &'static str {
 /// reason `agent_stderr`, never the line; journald keeps the line.
 pub fn agent_stderr(session: &dyn std::fmt::Display, provider: &dyn std::fmt::Display, line: &str) {
     tracing::warn!(
-        event_name = "cowboy.agent.stderr",
+        event_name = signal_codes::SignalCode::CowboyAgentStderr.as_str(),
         session = %session,
         provider = %provider,
         child = true,

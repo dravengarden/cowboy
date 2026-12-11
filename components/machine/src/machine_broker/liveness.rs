@@ -1170,7 +1170,7 @@ impl Sampler {
         if dropped > self.reported_dropped {
             tracing::warn!(
                 target: "cowboy_machine::heartbeat_gap",
-                event_name = "cowboy.machine.heartbeat_gap.dropped",
+                event_name = signal_codes::SignalCode::CowboyMachineHeartbeatGapDropped.as_str(),
                 gap_instance = self.links.instance,
                 count = dropped - self.reported_dropped,
                 "heartbeat gap notices dropped; this observation window is incomplete"
@@ -1204,7 +1204,7 @@ impl Sampler {
         };
         tracing::warn!(
             target: "cowboy_machine::heartbeat_gap",
-            event_name = "cowboy.machine.heartbeat_gap",
+            event_name = signal_codes::SignalCode::CowboyMachineHeartbeatGap.as_str(),
             session = %observed.session,
             gap_worker_epoch = %observed.epoch,
             gap_connection_id = observed.connection,
@@ -1346,7 +1346,7 @@ fn log_scope(scope: &Scope<'_>, session: &str, ring: &History, gap: &GapNotice) 
     let opt = |value: Option<u64>| value.map_or(UNAVAILABLE, saturate);
     tracing::warn!(
         target: "cowboy_machine::heartbeat_gap",
-        event_name = "cowboy.machine.heartbeat_gap.scope",
+        event_name = signal_codes::SignalCode::CowboyMachineHeartbeatGapScope.as_str(),
         session = %session,
         gap_instance = scope.instance,
         gap_id = scope.gap_id,

@@ -1,3 +1,4 @@
+import { SignalCodes } from "./signalCodes.generated";
 import { createConnectionStore } from "@cowboy/app-shell";
 import { clientNetworkRecovery } from "./networkRecovery";
 import { moduleEntryFromHtml } from "./serviceWorkerUpdates";
@@ -131,7 +132,7 @@ function reportChallengeDiagnostic(value: unknown): void {
     !Number.isFinite(detail.delay_ms) || !Number.isInteger(detail.status)) return;
   try {
     reportClientLog(detail.event === "recovered" ? "info" : "warn",
-      `device_challenge_${detail.event}`, "Browser device challenge recovery", {
+      detail.event === "retry" ? SignalCodes.ClientDeviceChallengeRetry : detail.event === "failed" ? SignalCodes.ClientDeviceChallengeFailed : SignalCodes.ClientDeviceChallengeRecovered, "Browser device challenge recovery", {
         reason: detail.reason, attempt: detail.attempt, delay_ms: detail.delay_ms, status: detail.status,
       });
   } catch { /* Diagnostics must not disrupt a retry. */ }

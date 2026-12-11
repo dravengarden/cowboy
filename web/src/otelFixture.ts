@@ -30,7 +30,7 @@ export async function clientOtelFixture() {
     })!;
     client.log(
       "error",
-      "fixture_error",
+      "react_render_error",
       "Authorization: Bearer fixture-secret https://example.test/a?token=fixture-secret",
       { token: "fixture-secret", count: 2 },
       command,

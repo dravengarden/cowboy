@@ -11,23 +11,24 @@
 //    drop silently without retry storms or unbounded memory growth.
 // 4. Content-free: never log document text, prompts, or clipboard contents.
 
+import {
+  SIGNAL_DESCRIPTIONS,
+  SIGNAL_FIELDS,
+  UI_SIGNAL_CODES,
+  UI_TELEMETRY_DOMAINS,
+  type UiSignalCode,
+  type UiTelemetryDomain,
+} from "./signalCodes.generated";
+export { UI_TELEMETRY_DOMAINS, type UiTelemetryDomain } from "./signalCodes.generated";
+
 export type UiTelemetryLevel = "debug" | "info" | "warn" | "error";
-export const UI_TELEMETRY_DOMAINS = [
-  "transcript",
-  "richtext",
-  "draft",
-  "queue",
-  "delivery",
-  "network",
-] as const;
-export type UiTelemetryDomain = (typeof UI_TELEMETRY_DOMAINS)[number];
 export type UiTelemetryScalar = string | number | boolean | null;
 export type UiTelemetryFields = Record<string, UiTelemetryScalar | undefined>;
 
 export interface UiTelemetryRecord {
   ts_ms: number;
   level: "debug" | "info" | "warning" | "error";
-  code: string;
+  code: UiSignalCode;
   trace_id?: string;
   msg: string;
   fields: Record<string, UiTelemetryScalar>;
@@ -72,8 +73,7 @@ const DEFAULT_RATE_BUDGET = 48;
 const MAX_FIELDS_PER_RECORD = 36;
 const SENSITIVE_KEY_RE =
   /token|secret|password|authorization|cookie|clipboard|prompt|raw_text|document_text|selection_text|content_text|inner_html/i;
-const VALID_CODE_RE =
-  /^(?:transcript|richtext|draft|queue|delivery|network)\.[a-zA-Z0-9_.-]{1,84}$/;
+const VALID_CODES = new Set<string>(UI_SIGNAL_CODES);
 const VALID_TOKEN_RE = /^[a-zA-Z0-9_.:-]{1,64}$/;
 
 interface RateState {
@@ -169,14 +169,22 @@ export function sanitizeUiTraceId(
   return cleaned ? `${prefix}:${cleaned}` : undefined;
 }
 
-function sanitizeFields(input: UiTelemetryFields | undefined): Record<string, UiTelemetryScalar> {
+export function sanitizeFields(code: keyof typeof SIGNAL_FIELDS, input: UiTelemetryFields | undefined): Record<string, UiTelemetryScalar> {
   if (!input) return {};
   const out: Record<string, UiTelemetryScalar> = {};
+  const schema = SIGNAL_FIELDS[code] as Record<string, string> | undefined;
+  if (!schema) return out;
   let count = 0;
   for (const [key, value] of Object.entries(input)) {
     if (count >= MAX_FIELDS_PER_RECORD) break;
     if (value === undefined) continue;
-    if (!VALID_TOKEN_RE.test(key) || SENSITIVE_KEY_RE.test(key)) continue;
+    if (!VALID_TOKEN_RE.test(key) || SENSITIVE_KEY_RE.test(key) || !Object.hasOwn(schema, key)) continue;
+    const kind = schema[key];
+    if (kind !== "scalar" &&
+      !(kind === "string" && typeof value === "string") &&
+      !(kind === "boolean" && typeof value === "boolean") &&
+      !(kind === "number" && typeof value === "number") &&
+      !(kind === "integer" && Number.isInteger(value))) continue;
     if (typeof value === "number") {
       if (!Number.isFinite(value)) continue;
       out[key] = Number.isInteger(value) ? value : round1(value);
@@ -304,19 +312,19 @@ export class UiTelemetryClient {
    *  an anomaly subsequently flushes the breadcrumb ring). */
   breadcrumb(
     domain: UiTelemetryDomain,
-    code: string,
-    msg: string,
+    code: UiSignalCode,
+    _msg: string,
     fields?: UiTelemetryFields,
     traceId?: string,
   ): void {
-    if (this.signedOut || !VALID_CODE_RE.test(code)) return;
+    if (this.signedOut || !VALID_CODES.has(code) || !code.startsWith(`${domain}.`)) return;
     const record: UiTelemetryRecord = {
       ts_ms: this.now(),
       level: "debug",
       code,
       ...(traceId && VALID_TOKEN_RE.test(traceId) ? { trace_id: traceId } : {}),
-      msg: msg.slice(0, 200),
-      fields: sanitizeFields(fields),
+      msg: SIGNAL_DESCRIPTIONS[code],
+      fields: sanitizeFields(code, fields),
     };
     this.pushBreadcrumb(domain, record);
   }
@@ -326,20 +334,20 @@ export class UiTelemetryClient {
   record(
     domain: UiTelemetryDomain,
     level: UiTelemetryLevel,
-    code: string,
-    msg: string,
+    code: UiSignalCode,
+    _msg: string,
     fields?: UiTelemetryFields,
     traceId?: string,
   ): void {
-    if (this.signedOut || !VALID_CODE_RE.test(code)) return;
+    if (this.signedOut || !VALID_CODES.has(code) || !code.startsWith(`${domain}.`)) return;
     const ts = this.now();
-    const sanitized = sanitizeFields(fields);
+    const sanitized = sanitizeFields(code, fields);
     const record: UiTelemetryRecord = {
       ts_ms: ts,
       level: normalizeLevel(level),
       code,
       ...(traceId && VALID_TOKEN_RE.test(traceId) ? { trace_id: traceId } : {}),
-      msg: msg.slice(0, 200),
+      msg: SIGNAL_DESCRIPTIONS[code],
       fields: sanitized,
     };
     this.pushBreadcrumb(domain, record);
@@ -371,12 +379,12 @@ export class UiTelemetryClient {
    *  the ring buffer). */
   anomaly(
     domain: UiTelemetryDomain,
-    code: string,
-    msg: string,
+    code: UiSignalCode,
+    _msg: string,
     fields?: UiTelemetryFields,
     traceId?: string,
   ): void {
-    if (this.signedOut || !VALID_CODE_RE.test(code)) return;
+    if (this.signedOut || !VALID_CODES.has(code) || !code.startsWith(`${domain}.`)) return;
     const ts = this.now();
     const incident = `inc-${this.bootTag}-${++this.incidentSeq}`;
     const recent = this.breadcrumbs[domain];
@@ -395,7 +403,7 @@ export class UiTelemetryClient {
       }
       this.breadcrumbs[domain] = [];
     }
-    const sanitized = sanitizeFields(fields);
+    const sanitized = sanitizeFields(code, fields);
     sanitized.incident = incident;
     if (this.queueDropped > 0) {
       sanitized.queue_dropped = this.queueDropped;
@@ -406,7 +414,7 @@ export class UiTelemetryClient {
       level: "warning",
       code,
       ...(traceId && VALID_TOKEN_RE.test(traceId) ? { trace_id: traceId } : {}),
-      msg: msg.slice(0, 200),
+      msg: SIGNAL_DESCRIPTIONS[code],
       fields: sanitized,
     });
     this.requestIdleFlush();
@@ -526,7 +534,7 @@ export function setUiTelemetryBusy(channel: "scroll" | "ime", active: boolean): 
 
 export function recordUiBreadcrumb(
   domain: UiTelemetryDomain,
-  code: string,
+  code: UiSignalCode,
   msg: string,
   fields?: UiTelemetryFields,
   traceId?: string,
@@ -537,7 +545,7 @@ export function recordUiBreadcrumb(
 export function recordUiEvent(
   domain: UiTelemetryDomain,
   level: UiTelemetryLevel,
-  code: string,
+  code: UiSignalCode,
   msg: string,
   fields?: UiTelemetryFields,
   traceId?: string,
@@ -547,7 +555,7 @@ export function recordUiEvent(
 
 export function recordUiAnomaly(
   domain: UiTelemetryDomain,
-  code: string,
+  code: UiSignalCode,
   msg: string,
   fields?: UiTelemetryFields,
   traceId?: string,

@@ -30,7 +30,11 @@ impl Outcome {
             Self::Skipped(detail) => ("skipped", *detail),
             Self::Timeout => ("timeout", "deadline_exceeded"),
         };
-        tracing::info!(event_name = "cowboy.call.preflight", outcome, detail);
+        tracing::info!(
+            event_name = signal_codes::SignalCode::CowboyCallPreflight.as_str(),
+            outcome,
+            detail
+        );
         if let Self::Refused(detail) = self {
             let mut refusal = error("invalid_input", "not_submitted");
             refusal["error"]["hint"] = json!(input_hint(&detail));

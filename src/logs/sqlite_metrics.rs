@@ -255,7 +255,10 @@ impl Interval {
                     }
                 }));
             }
-            submit_local_event("sqlite.lock.outlier", attributes);
+            submit_local_event(
+                signal_codes::SignalCode::SqliteLockOutlier.as_str(),
+                attributes,
+            );
         }
     }
     fn export(mut self, namespace: &str, caps: &mut Caps, start: u64, end: u64) {

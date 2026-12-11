@@ -102,7 +102,7 @@ test("stall KPI is the highest reported active cohort bound, never a merged perc
   assert.equal(mainThreadStallReading({ ...multi, slo_rows: [] }).value, "—");
 });
 
-test("anomaly domain chips are six exact domains, plus bounded runtime incidents, never a false zero for partial rollups", () => {
+test("anomaly domain chips are the registered domains, plus bounded runtime incidents, never a false zero for partial rollups", () => {
   const report = overviewFixture();
   report.anomaly_rollups = [report.anomaly_rollups[0]!];
   report.omitted_anomaly_rollups = 3;
@@ -110,7 +110,7 @@ test("anomaly domain chips are six exact domains, plus bounded runtime incidents
   assert.equal(partial, true);
   assert.deepEqual(
     options.map(({ value }) => value),
-    ["all", "transcript", "richtext", "draft", "queue", "delivery", "network", "incidents"],
+    ["all", "transcript", "richtext", "draft", "queue", "delivery", "network", "signals", "incidents"],
   );
   assert.equal(options[1]?.label, "transcript · ≥4");
   assert.equal(options[2]?.label, "richtext · —");
