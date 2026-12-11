@@ -355,7 +355,13 @@ pub async fn api_ui_logs(
         .ui_logs
         .submit(&authenticated.principal.user_id, batch)
     {
-        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Ok(
+            crate::ui_logs::UiLogAdmission::Accepted(_) | crate::ui_logs::UiLogAdmission::Duplicate,
+        ) => StatusCode::NO_CONTENT.into_response(),
+        Ok(crate::ui_logs::UiLogAdmission::Dropped) => {
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+        Err("UI batch principal changed") => StatusCode::FORBIDDEN.into_response(),
         Err(_) => StatusCode::BAD_REQUEST.into_response(),
     }
 }

@@ -2759,3 +2759,21 @@ disposition = "fix"
 description = "transcript viewport restore timeout"
 fingerprint = []
 fields = { "breadcrumb" = "scalar", "incident" = "scalar", "queue_dropped" = "scalar", "rate_dropped" = "scalar" }
+
+[codes."signals.client_dropped"]
+level = "warning"
+channel = "ui"
+owner = "web/src/uiSignalSpool.ts"
+disposition = "fix"
+description = "Client diagnostic evidence was lost"
+fingerprint = ["cause", "channel"]
+fields = { count = "integer", cause = "string", channel = "string" }
+
+[codes."signals.spool_unavailable"]
+level = "warning"
+channel = "ui"
+owner = "web/src/uiTelemetry.ts"
+disposition = "fix"
+description = "Persistent client signal spool is unavailable"
+fingerprint = ["phase", "kind"]
+fields = { phase = "string", kind = "string" }

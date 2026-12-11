@@ -18,6 +18,8 @@ use sha2::{Digest as _, Sha256};
 pub use signal_codes::UiDomain;
 use signal_codes::{FieldKind, SignalCode, UI_DOMAINS};
 use std::collections::{BTreeMap, BTreeSet};
+mod dedup;
+use dedup::UiDedup;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead as _, BufReader, Read, Write as _};
 #[cfg(unix)]
@@ -66,6 +68,7 @@ impl Default for UiLogPolicy {
 #[derive(Debug, Default)]
 pub struct UiLogHealth {
     accepted_batches: AtomicU64,
+    duplicate_batches: AtomicU64,
     accepted_events: AtomicU64,
     refused_batches: AtomicU64,
     dropped_batches: AtomicU64,
@@ -80,6 +83,9 @@ pub struct UiLogHealth {
 impl UiLogHealth {
     pub fn accepted_batches(&self) -> u64 {
         self.accepted_batches.load(Ordering::Relaxed)
+    }
+    pub fn duplicate_batches(&self) -> u64 {
+        self.duplicate_batches.load(Ordering::Relaxed)
     }
     pub fn accepted_events(&self) -> u64 {
         self.accepted_events.load(Ordering::Relaxed)
@@ -110,8 +116,14 @@ impl UiLogHealth {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct UiLogBatch {
+    /// Old clients omit these fields. A new spool binds its immutable batch
+    /// to the principal it captured before a cookie or page lifetime changes.
+    #[serde(default)]
+    pub batch_id: Option<String>,
+    #[serde(default)]
+    pub principal: Option<String>,
     #[serde(default)]
     pub platform: Option<String>,
     #[serde(default)]
@@ -121,7 +133,7 @@ pub struct UiLogBatch {
     pub events: Vec<UiLogEvent>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct UiLogEvent {
     #[serde(default)]
     pub ts_ms: Option<i64>,
@@ -139,6 +151,7 @@ pub struct UiLogEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiLogAdmission {
     Accepted(usize),
+    Duplicate,
     Dropped,
 }
 
@@ -151,6 +164,7 @@ pub struct UiLogWriter {
     shutdown: Arc<watch::Sender<bool>>,
     done: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
     seq: Arc<AtomicU64>,
+    dedup: Arc<parking_lot::Mutex<UiDedup>>,
 }
 
 impl UiLogWriter {
@@ -165,6 +179,7 @@ impl UiLogWriter {
             shutdown: Arc::new(shutdown),
             done: Arc::new(tokio::sync::Mutex::new(None)),
             seq: Arc::new(AtomicU64::new(1)),
+            dedup: Arc::new(parking_lot::Mutex::new(UiDedup::default())),
         }
     }
 
@@ -190,6 +205,7 @@ impl UiLogWriter {
             shutdown: Arc::new(shutdown_tx),
             done: Arc::new(tokio::sync::Mutex::new(Some(handle))),
             seq: Arc::new(AtomicU64::new(1)),
+            dedup: Arc::new(parking_lot::Mutex::new(UiDedup::default())),
         })
     }
 
@@ -216,6 +232,22 @@ impl UiLogWriter {
         if batch.events.is_empty() || batch.events.len() > MAX_EVENTS_PER_BATCH {
             self.health.refused_batches.fetch_add(1, Ordering::Relaxed);
             return Err("invalid UI log batch size");
+        }
+        if batch
+            .principal
+            .as_deref()
+            .is_some_and(|owner| owner != principal)
+        {
+            self.health.refused_batches.fetch_add(1, Ordering::Relaxed);
+            return Err("UI batch principal changed");
+        }
+        let mut dedup = self.dedup.lock();
+        let identity = dedup.check(principal, &batch)?;
+        if matches!(identity, dedup::Admission::Duplicate) {
+            self.health
+                .duplicate_batches
+                .fetch_add(1, Ordering::Relaxed);
+            return Ok(UiLogAdmission::Duplicate);
         }
         let Some(tx) = self.tx.as_ref() else {
             self.health.dropped_batches.fetch_add(1, Ordering::Relaxed);
@@ -268,6 +300,9 @@ impl UiLogWriter {
                     .is_ok() =>
             {
                 permit.send(payload);
+                if let dedup::Admission::New(key, digest) = identity {
+                    dedup.admit(key, digest);
+                }
                 self.health.accepted_batches.fetch_add(1, Ordering::Relaxed);
                 self.health
                     .accepted_events
@@ -1895,6 +1930,8 @@ mod tests {
         let writer = UiLogWriter::start(temp.path().to_path_buf(), UiLogPolicy::default()).unwrap();
 
         let mut batch = UiLogBatch {
+            batch_id: None,
+            principal: None,
             platform: Some("ios".into()),
             surface: Some("mobile".into()),
             build: Some("main-abc123.js".into()),
@@ -2010,6 +2047,45 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn unknown_codes_are_retained_with_submitted_code_and_batches_dedupe() {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = UiLogWriter::start(dir.path().into(), UiLogPolicy::default()).unwrap();
+        let raw = serde_json::json!({
+            "batch_id":"immutable-retry","principal":"owner-a",
+            "events":[{"code":"network.future_failure","msg":"private error body","fields":{"token":"private"}}]
+        });
+        let submit = |principal: &str, body: &Value| {
+            writer.submit(principal, serde_json::from_value(body.clone()).unwrap())
+        };
+        assert_eq!(
+            submit("owner-a", &raw).unwrap(),
+            UiLogAdmission::Accepted(1)
+        );
+        assert_eq!(submit("owner-a", &raw).unwrap(), UiLogAdmission::Duplicate);
+        let mut changed = raw.clone();
+        changed["events"][0]["code"] = "network.other".into();
+        assert!(submit("owner-a", &changed).is_err());
+        assert_eq!(submit("owner-b", &raw), Err("UI batch principal changed"));
+        let mut other = raw.clone();
+        other["principal"] = "owner-b".into();
+        assert_eq!(
+            submit("owner-b", &other).unwrap(),
+            UiLogAdmission::Accepted(1)
+        );
+        writer.drain().await;
+        let rows = fs::read_to_string(dir.path().join("active.jsonl")).unwrap();
+        assert_eq!(rows.lines().count(), 2);
+        assert_eq!(writer.health().duplicate_batches(), 1);
+        assert!(!rows.contains("private"));
+        for line in rows.lines() {
+            let row: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(row["code"], "signals.unknown_code");
+            assert_eq!(row["fields"]["submitted_code"], "network.future_failure");
+            assert_eq!(row["level"], "warning");
+        }
+    }
+
     #[test]
     fn legacy_rotation_keeps_one_backup_and_prunes_expired_data() {
         let dir = tempfile::tempdir().unwrap();
@@ -2039,6 +2115,8 @@ mod tests {
     fn disabled_writer_drops_silently() {
         let writer = UiLogWriter::disabled();
         let batch = UiLogBatch {
+            batch_id: None,
+            principal: None,
             platform: None,
             surface: None,
             build: None,
@@ -2062,6 +2140,8 @@ mod tests {
     fn rejects_empty_or_oversized_batches() {
         let writer = UiLogWriter::disabled();
         let empty = UiLogBatch {
+            batch_id: None,
+            principal: None,
             platform: None,
             surface: None,
             build: None,
@@ -2070,6 +2150,8 @@ mod tests {
         assert!(writer.submit("user-1", empty).is_err());
 
         let too_many = UiLogBatch {
+            batch_id: None,
+            principal: None,
             platform: None,
             surface: None,
             build: None,

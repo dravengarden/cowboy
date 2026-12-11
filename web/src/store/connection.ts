@@ -1,3 +1,4 @@
+import { sealUiTelemetry } from "../uiTelemetry";
 import { noteStallMessage } from "../stallContext";
 import { resetCallApprovals } from "../callApproval";
 import { directDispatch, wireMutation } from "../deliveryUiTelemetry";
@@ -60,7 +61,7 @@ export function abandonProductSocket(reason: AbandonReason): Promise<void> {
         ? replica.discardAll().catch((error: unknown) => console.warn("replica discard failed", error))
         : Promise.resolve(replica.seal()),
   };
-  const closing = closeProductSync([...syncClients.values(), ...qClients.values(), replicaShutdown]);
+  const closing = closeProductSync([...syncClients.values(), ...qClients.values(), replicaShutdown, { dispose: sealUiTelemetry }]);
   void closing.catch(() => console.warn("sync owner cleanup failed"));
   if (rt.state.connected) setState({ ...rt.state, connected: false });
   reconcileStallWatchdogsForEverySession();
