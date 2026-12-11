@@ -827,11 +827,12 @@
         mv "$out/bin/cowboy-controller" "$out/bin/cowboy"
         ln -s ${bun}/bin/bun "$out/bin/cowboy-plugin-js"
         mkdir -p "$out/libexec/review-signal-risk"
+        : > "$out/libexec/review-signal-risk/bunfig.toml"
         ${bun}/bin/bun build ${review-signal-checker-src}/tools/review-signal-risk.ts --target=bun --outfile="$out/libexec/review-signal-risk/checker.js"
         cat >"$out/bin/cowboy-review-signal-risk" <<EOF
         #!${pkgs.runtimeShell}
         cd "$out/libexec/review-signal-risk"
-        exec ${pkgs.coreutils}/bin/env -i PATH=${pkgs.git}/bin ${bun}/bin/bun run --no-install --no-env-file --no-macros --no-addons "$out/libexec/review-signal-risk/checker.js" "\$@"
+        exec ${pkgs.coreutils}/bin/env -i PATH=${pkgs.git}/bin HOME="$out/libexec/review-signal-risk" XDG_CONFIG_HOME="$out/libexec/review-signal-risk" ${bun}/bin/bun run --config="$out/libexec/review-signal-risk/bunfig.toml" --no-install --no-env-file --no-macros --no-addons "$out/libexec/review-signal-risk/checker.js" "\$@"
         EOF
         chmod +x "$out/bin/cowboy-review-signal-risk"
       '';

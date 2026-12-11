@@ -1225,6 +1225,12 @@ fn product_request(
         .uri(path)
         .header("content-type", "application/json")
         .extension(scoped);
+    if matches!(
+        name,
+        "diagnostics.observability_overview" | "diagnostics.ui_anomalies"
+    ) {
+        request = request.header("x-matrix-signal-domains", "extended");
+    }
     if let Some(parent) = delegation_source {
         request = request.extension(web::SessionCreationInheritance {
             source_session_id: parent.id.clone(),

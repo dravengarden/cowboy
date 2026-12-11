@@ -208,6 +208,7 @@ function checkTsLiterals(
 const telemetryTransports = new Set([
   "web/src/api/httpClient.ts",
   "web/src/uiTelemetry.ts",
+  "web/src/uiSignalPorts.ts",
   "web/src/otelTransport.ts",
   "web/src/performanceCapture.ts",
   "web/src/mainThreadStalls.ts",

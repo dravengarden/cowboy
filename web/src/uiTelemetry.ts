@@ -1,9 +1,12 @@
 import { SignalRing } from "./uiSignalRing";
+import { defaultIdentity, defaultScheduleIdle, defaultSend } from "./uiSignalPorts";
+import { createSignalPageFence, type SignalPageFence } from "./uiSignalFence";
 // Content-free failure/anomaly capture. Recording is a bounded in-memory
 // operation; persistence, serialization and retry live on the idle lane.
 
 import {
   SignalSpool,
+  SignalSpoolFencedError,
   DEFAULT_SPOOL_LIMITS,
   dropEvent,
   prepareSpoolBatch,
@@ -14,8 +17,12 @@ import {
   type SpoolLimits,
 } from "./uiSignalSpool";
 import { productSyncPrincipal } from "./productSyncIdentity";
-import { productSessionSignal, ProductSessionEndEvent } from "./productSessionEnd";
-import { PRODUCT_AUTH_COOKIE_CHANGED_EVENT, PRODUCT_AUTH_SESSION_EVENT } from "./productAuthEvents";
+import {
+  clearProductSignalSpool,
+  installSignalLifecycle,
+  openProductSpool,
+  resolveProductSignalDataset,
+} from "./uiSignalLifecycle";
 import { SignalCodes } from "./signalCodes.generated";
 import { discardSignal } from "./discardSignal";
 import {
@@ -50,6 +57,11 @@ export interface UiTelemetryBatchPayload {
   principal: string;
 }
 
+export interface SignalDataset {
+  readonly id: string;
+  readonly signal: AbortSignal;
+}
+
 export interface UiTelemetryOptions {
   endpoint?: string;
   maxQueue?: number;
@@ -66,10 +78,14 @@ export interface UiTelemetryOptions {
     body: string,
     keepalive: boolean,
     signal?: AbortSignal,
+    datasetId?: string,
   ) => Promise<number | void> | number | void;
   principal?: () => string | undefined;
   online?: () => boolean;
-  openSpool?: () => Promise<BoundSpool | null>;
+  openSpool?: (datasetId?: string) => Promise<BoundSpool | null>;
+  dataset?: () => Promise<SignalDataset | null>;
+  fence?: SignalPageFence;
+  clearSpool?: (epoch: string | undefined, replacement: string | undefined) => Promise<void>;
   withLease?: (key: string, drain: () => Promise<void>) => Promise<void>;
   spoolLimits?: Partial<SpoolLimits>;
   scheduleIdle?: (cb: () => void) => () => void;
@@ -99,78 +115,6 @@ interface RateState {
   windowStart: number;
   count: number;
   dropped: number;
-}
-
-function defaultIdentity(): {
-  platform: "ios" | "macos" | "web";
-  surface: "mobile" | "tablet" | "desktop";
-  build: string;
-} {
-  const ua = globalThis.navigator?.userAgent ?? "";
-  const platform: "ios" | "macos" | "web" =
-    /iPad|iPhone|iPod/.test(ua) ||
-    (/Macintosh/.test(ua) && (globalThis.navigator?.maxTouchPoints ?? 0) > 1)
-      ? "ios"
-      : /Macintosh/.test(ua)
-        ? "macos"
-        : "web";
-  const coarse = globalThis.matchMedia?.("(pointer: coarse)").matches === true;
-  const width = globalThis.innerWidth ?? 0;
-  const surface: "mobile" | "tablet" | "desktop" = !coarse
-    ? "desktop"
-    : width >= 768
-      ? "tablet"
-      : "mobile";
-  const build =
-    globalThis.document
-      ?.querySelector<HTMLScriptElement>('script[type="module"][src]')
-      ?.src.split("/")
-      .pop()
-      ?.slice(0, 128) ?? "development";
-  return { platform, surface, build };
-}
-
-function defaultScheduleIdle(cb: () => void): () => void {
-  const ric = (
-    globalThis as typeof globalThis & {
-      requestIdleCallback?: (callback: () => void, options?: { timeout?: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    }
-  ).requestIdleCallback;
-  const cic = (
-    globalThis as typeof globalThis & {
-      cancelIdleCallback?: (id: number) => void;
-    }
-  ).cancelIdleCallback;
-  if (typeof ric === "function") {
-    const id = ric(cb, { timeout: 2_000 });
-    return () => {
-      if (typeof cic === "function") cic(id);
-    };
-  }
-  const timer = globalThis.setTimeout(cb, 200);
-  return () => globalThis.clearTimeout(timer);
-}
-
-async function defaultSend(
-  url: string,
-  body: string,
-  keepalive: boolean,
-  signal?: AbortSignal,
-): Promise<number> {
-  const timeout = AbortSignal.timeout(6000);
-  const init: RequestInit & { priority?: "low" } = {
-    method: "POST",
-    credentials: "same-origin",
-    redirect: "error",
-    headers: { "content-type": "application/json" },
-    body,
-    keepalive,
-    priority: "low",
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-  };
-  const response = await globalThis.fetch(url, init);
-  return response.status;
 }
 
 export function round1(value: number): number {
@@ -239,6 +183,11 @@ export class UiTelemetryClient {
   private readonly endpoint: string;
   private readonly limits: SpoolLimits;
   private readonly spool: SignalSpool;
+  private readonly resolveDataset: UiTelemetryOptions["dataset"];
+  private readonly clearSpool: UiTelemetryOptions["clearSpool"];
+  private readonly fence: SignalPageFence | undefined;
+  private dataset: SignalDataset | undefined;
+  private replacementEpoch: string | undefined;
   private readonly principal: () => string | undefined;
   private readonly online: () => boolean;
   private readonly withLease: UiTelemetryOptions["withLease"];
@@ -290,7 +239,15 @@ export class UiTelemetryClient {
     this.rateWindowMs = options.rateWindowMs ?? DEFAULT_RATE_WINDOW_MS;
     this.rateBudget = options.rateBudgetPerDomain ?? DEFAULT_RATE_BUDGET;
     this.now = options.now ?? (() => Date.now());
-    this.spool = new SignalSpool(this.limits, this.now, options.openSpool);
+    this.resolveDataset = options.dataset;
+    this.clearSpool = options.clearSpool;
+    this.fence = options.fence;
+    this.spool = new SignalSpool(
+      this.limits,
+      this.now,
+      options.openSpool ? () => options.openSpool!(this.dataset?.id) : undefined,
+      this.fence,
+    );
     this.send = options.send ?? defaultSend;
     this.scheduleIdle = options.scheduleIdle ?? defaultScheduleIdle;
     this.identity = options.identity ?? defaultIdentity;
@@ -321,13 +278,49 @@ export class UiTelemetryClient {
   }
 
   sealAndClear(): Promise<void> {
+    this.replacementEpoch ??= this.fence?.advance();
+    return this.sealFromPeer();
+  }
+
+  sealFromPeer(): Promise<void> {
+    this.fence?.end();
     if (this.sealPromise) return this.sealPromise;
     this.signedOut = true;
     this.active?.abort();
     this.clear();
     this.stop();
-    this.sealPromise = (this.inFlight ?? Promise.resolve()).then(() => this.spool.clear());
+    this.sealPromise = (this.inFlight ?? Promise.resolve()).then(async () => {
+      await this.spool.clear(this.replacementEpoch);
+      await this.clearSpool?.(this.fence?.epoch, this.replacementEpoch);
+    });
     return this.sealPromise;
+  }
+
+  private authorityCurrent(): boolean {
+    return (
+      !this.signedOut &&
+      !this.dataset?.signal.aborted &&
+      (this.owner === undefined || this.owner === this.principal()) &&
+      (this.fence?.current() ?? true)
+    );
+  }
+
+  private endAuthority(): void {
+    this.sealFromPeer().catch((error) => discardSignal("shutdown", error));
+  }
+
+  private async bindDataset(): Promise<boolean> {
+    if (!this.resolveDataset) return this.authorityCurrent();
+    if (this.dataset) return this.authorityCurrent();
+    const dataset = await this.resolveDataset();
+    if (!dataset) return false;
+    if (dataset.signal.aborted || !this.authorityCurrent()) {
+      this.endAuthority();
+      return false;
+    }
+    this.dataset = dataset;
+    dataset.signal.addEventListener("abort", () => this.endAuthority(), { once: true });
+    return this.authorityCurrent();
   }
 
   clear(): void {
@@ -340,13 +333,18 @@ export class UiTelemetryClient {
 
   private admit(domain: UiTelemetryDomain, code: UiSignalCode): boolean {
     const owner = this.principal();
-    if (this.signedOut || !owner || !VALID_CODES.has(code) || !code.startsWith(`${domain}.`))
+    if (
+      this.signedOut ||
+      this.dataset?.signal.aborted ||
+      !owner ||
+      !VALID_CODES.has(code) ||
+      !code.startsWith(`${domain}.`)
+    )
       return false;
     if (this.owner !== undefined && this.owner !== owner) {
       // A page lifetime never rebinds to another principal. Seal memory now;
       // its borrowed dataset is cleared by the existing sign-out barrier.
-      this.signedOut = true;
-      this.queue.clear();
+      this.endAuthority();
       return false;
     }
     this.owner = owner;
@@ -358,8 +356,8 @@ export class UiTelemetryClient {
     this.requestIdleFlush();
   }
 
-  resumeAuthenticated(): void {
-    if (this.owner === this.principal() && !this.signedOut) {
+  resumeAuthenticated(verifiedPrincipal?: string): void {
+    if (verifiedPrincipal && verifiedPrincipal === this.owner && this.authorityCurrent()) {
       this.authPaused = false;
       this.reconnect();
     }
@@ -530,7 +528,7 @@ export class UiTelemetryClient {
 
   flush(keepalive = false): Promise<void> {
     if (this.signedOut || !this.principal()) return Promise.resolve();
-    if (this.owner !== undefined && this.owner !== this.principal()) return this.sealAndClear();
+    if (!this.authorityCurrent()) return this.sealFromPeer();
     if (!keepalive && this.interactionBusy) return Promise.resolve();
     this.owner ??= this.principal();
     if (this.inFlight) return this.inFlight;
@@ -551,6 +549,10 @@ export class UiTelemetryClient {
   }
 
   private storageFailure(error: unknown): void {
+    if (error instanceof SignalSpoolFencedError || !this.authorityCurrent()) {
+      this.endAuthority();
+      return;
+    }
     if (this.storageReported || this.signedOut) return;
     this.storageReported = true;
     this.record("signals", "warn", SignalCodes.SignalsSpoolUnavailable, "spool unavailable", {
@@ -563,6 +565,11 @@ export class UiTelemetryClient {
   }
 
   private async persistAndDrain(keepalive: boolean, signal: AbortSignal): Promise<void> {
+    if (!(await this.bindDataset()) || signal.aborted) return;
+    if (!this.authorityCurrent()) {
+      this.endAuthority();
+      return;
+    }
     if (!this.lossRestored) {
       this.lossRestored = true;
       this.restorePagehideLoss();
@@ -575,14 +582,7 @@ export class UiTelemetryClient {
     const outcome = await this.spool.append(records.map((record) => spoolItem(record, identity)));
     if (outcome === "unavailable") this.storageFailure(this.spool.lastFailure);
     else this.storageReported = false;
-    if (
-      signal.aborted ||
-      this.signedOut ||
-      !this.online() ||
-      this.authPaused ||
-      this.owner !== this.principal()
-    )
-      return;
+    if (signal.aborted || !this.authorityCurrent() || !this.online() || this.authPaused) return;
     const run = () => this.drainOne(identity, keepalive, signal);
     const key = this.spool.key;
     if (key && this.withLease) await this.withLease(key, run);
@@ -595,24 +595,27 @@ export class UiTelemetryClient {
     signal: AbortSignal,
   ): Promise<void> {
     const owner = this.owner;
-    if (!owner || signal.aborted || this.signedOut || owner !== this.principal()) return;
+    if (!owner || signal.aborted || !this.authorityCurrent()) return;
     const state = await this.spool.update((stored) => {
       prepareSpoolBatch(stored, this.limits, this.now(), identity, owner);
       if (this.wakeRetry && stored.batch) stored.batch.next = 0;
     });
     this.wakeRetry = false;
     const batch = state.batch;
-    if (
-      !batch ||
-      batch.next > this.now() ||
-      signal.aborted ||
-      this.signedOut ||
-      owner !== this.principal()
-    )
-      return;
+    if (!batch || batch.next > this.now() || signal.aborted || !this.authorityCurrent()) return;
     let outcome: "accepted" | "transient" | "rejected" = "transient";
     try {
-      const status = await this.send(this.endpoint, batch.body, keepalive, signal);
+      const status = await this.send(
+        this.endpoint,
+        batch.body,
+        keepalive,
+        signal,
+        this.dataset?.id,
+      );
+      if (status === 409 && this.dataset) {
+        this.endAuthority();
+        return;
+      }
       if (status === 401 || status === 403) {
         this.authPaused = true;
         return;
@@ -624,7 +627,7 @@ export class UiTelemetryClient {
       if (signal.aborted || this.signedOut) return;
       outcome = "transient";
     }
-    if (signal.aborted || this.signedOut) return;
+    if (signal.aborted || !this.authorityCurrent()) return;
     await this.spool.update((stored) => settleSpoolBatch(stored, batch.id, outcome, this.now()));
   }
 
@@ -657,22 +660,13 @@ export class UiTelemetryClient {
   }
 }
 
-async function openProductSpool(): Promise<BoundSpool | null> {
-  if (!globalThis.navigator?.locks || productSessionSignal().aborted) return null;
-  const owner = productSyncPrincipal();
-  if (!owner) return null;
-  const { productSyncDatabase } = await import("./productSyncDatabase");
-  const dataset = await productSyncDatabase.ready();
-  if (dataset.user_id !== owner || productSessionSignal().aborted) return null;
-  return {
-    key: `cowboy:signals:${dataset.dataset_id}`,
-    cache: productSyncDatabase.cache({ kind: "service", state: "signal-spool" }, { strict: true }),
-  };
-}
-
+const browserFence = createSignalPageFence();
 const singleton = new UiTelemetryClient({
   principal: productSyncPrincipal,
-  openSpool: openProductSpool,
+  dataset: resolveProductSignalDataset,
+  fence: browserFence,
+  clearSpool: clearProductSignalSpool,
+  openSpool: (expected) => openProductSpool(expected, browserFence),
   withLease: async (key, drain) => {
     await globalThis.navigator.locks.request(key, { ifAvailable: true }, async (lock) => {
       if (lock) await drain();
@@ -681,46 +675,14 @@ const singleton = new UiTelemetryClient({
 });
 let installed = false;
 
-export function sealUiTelemetry(): Promise<void> {
-  return singleton.sealAndClear();
+export function sealUiTelemetry(permanentSignOut = false): Promise<void> {
+  return permanentSignOut ? singleton.sealAndClear() : singleton.sealFromPeer();
 }
 
 export function installUiTelemetry(): void {
   if (installed || typeof globalThis.window === "undefined") return;
   installed = true;
-  singleton.start();
-  globalThis.addEventListener("cowboy:product-sign-out", (event) => {
-    const cleanup = singleton.sealAndClear();
-    if (event instanceof ProductSessionEndEvent) event.waitUntil(cleanup);
-    else
-      cleanup.catch((error) => {
-        discardSignal("shutdown", error);
-        singleton.accountPagehide();
-      });
-  });
-  globalThis.addEventListener("online", () => singleton.reconnect());
-  globalThis.addEventListener(PRODUCT_AUTH_COOKIE_CHANGED_EVENT, () =>
-    singleton.resumeAuthenticated(),
-  );
-  globalThis.addEventListener(PRODUCT_AUTH_SESSION_EVENT, () => {
-    singleton.restorePagehideLoss();
-    singleton.resumeAuthenticated();
-  });
-  globalThis.addEventListener("pagehide", (event) => {
-    const leaving = !(event as PageTransitionEvent).persisted;
-    if (leaving && globalThis.navigator?.onLine === false) singleton.accountPagehide();
-    singleton
-      .flush(true)
-      .then(() => {
-        if (leaving && globalThis.navigator?.onLine !== false) singleton.accountPagehide();
-      })
-      .catch(() => singleton.accountPagehide());
-  });
-  globalThis.document?.addEventListener("visibilitychange", () => {
-    if (globalThis.document.visibilityState === "hidden") {
-      singleton.flush(true).catch(() => singleton.accountPagehide());
-    }
-  });
+  installSignalLifecycle(singleton, browserFence);
 }
 
 export function recordClientSignalDrop(

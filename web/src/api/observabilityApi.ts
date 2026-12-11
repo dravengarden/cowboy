@@ -500,6 +500,7 @@ async function readJson(
   const response = await apiFetch(`${path}?${query}`, {
     method: "GET",
     cache: "no-store",
+    headers: { "x-matrix-signal-domains": "extended" },
     ...(signal === undefined ? {} : { signal }),
   });
   if (!response.ok) {

@@ -12,6 +12,7 @@ import {
 } from "@cowboy/state-sync-idb";
 import { productSyncPrincipal } from "./productSyncIdentity.ts";
 import { productSessionSignal } from "./productSessionEnd.ts";
+import { emptySpool, type SpoolState } from "./uiSignalSpool";
 
 export interface SyncDataset {
   readonly schema: "dravengarden.cowboy.product-sync-dataset/v1";
@@ -371,9 +372,35 @@ async function discardDocumentOutbox<T>(
 
 function ownedPaintCache(key:string,start:string):boolean {
   return key.startsWith(start) && (
-    ["sessions","machines","drafts","signal-spool"].some(state=>key===`${start}service:${state}`) ||
+    ["sessions","machines","drafts"].some(state=>key===`${start}service:${state}`) ||
     CACHE_SESSION_STATES.some(state=>key.startsWith(`${start}session:`) && key.endsWith(`:${state}`))
   );
+}
+
+async function discardOwnedPaintCaches(owner: IdbPersistenceOwner, resolvePrefix: () => Promise<string>, assertCurrent: () => void): Promise<void> {
+  const start = await resolvePrefix();
+  assertCurrent();
+  const keys = await owner.listKeys({ strict: true, prefix: start });
+  assertCurrent();
+  const owned = keys.filter(key => ownedPaintCache(key, start));
+  const outcomes = await Promise.allSettled(owned.map(key => owner.discard(key)));
+  const failed = outcomes.find(outcome => outcome.status === "rejected");
+  if (failed?.status === "rejected") throw failed.reason;
+}
+
+/** The signal spool has its own shared page epoch, not a paint-cache
+ * deletion. A late sign-out may clear only its adopted epoch; another
+ * already authenticated tab's newer generation survives. No discovery
+ * or new dataset admission during the root's cleanup barrier. */
+async function sealOwnedSignalSpool(owner: IdbPersistenceOwner, start: string | undefined, assertCurrent: () => void, epoch: string | undefined, replacement: string | undefined): Promise<void> {
+  if (!start || !epoch) return;
+  assertCurrent();
+  const record = owner.persistence<SpoolState>(`${start}service:signal-spool`, { strictReads: true, strictWrites: true });
+  await record.update(stored => {
+    if (stored?.epoch && stored.epoch !== epoch) return stored;
+    return replacement ? { ...emptySpool(), epoch: replacement } : null;
+  });
+  assertCurrent();
 }
 
 export function createProductSyncDatabase(
@@ -464,6 +491,8 @@ export function createProductSyncDatabase(
      */
     stopAdmission: endAdmission,
     ready,
+    // Diagnostic borrowers never initiate their own product HTTP discovery.
+    adoptedDataset: () => { assertAdmission(); return dataset; },
     rememberedDatasetId: (): string | undefined => {
       const principal = currentPrincipal();
       return dataset?.dataset_id ?? (principal ? datasetCache?.read(principal)?.dataset_id : undefined);
@@ -591,17 +620,9 @@ export function createProductSyncDatabase(
       listScopedIds(owner, async () => prefix(dataset ?? (await ready())), assertCurrent, "session", `:${state}`),
     /** Delete every paint cache of this dataset. Outboxes are untouched: a
      * sign-out ends what this device shows, not what it still owes. */
-    async discardCaches(): Promise<void> {
-      const identity = dataset ?? (await ready());
-      assertCurrent();
-      const start = prefix(identity);
-      const keys = await owner.listKeys({ strict: true, prefix: start });
-      assertCurrent();
-      const owned = keys.filter(key=>ownedPaintCache(key,start));
-      const outcomes = await Promise.allSettled(owned.map((key) => owner.discard(key)));
-      const failed = outcomes.find((outcome) => outcome.status === "rejected");
-      if (failed?.status === "rejected") throw failed.reason;
-    },
+    discardCaches: () => discardOwnedPaintCaches(owner, async () => prefix(dataset ?? (await ready())), assertCurrent),
+    sealSignalSpool: (epoch: string | undefined, replacement: string | undefined) =>
+      sealOwnedSignalSpool(owner, dataset ? prefix(dataset) : undefined, assertCurrent, epoch, replacement),
     async legacyRecords(): Promise<string[]> {
       await ready();
       assertAdmission();
