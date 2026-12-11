@@ -52,7 +52,7 @@ Queue submissions with notify were accepted for:
 
 | Owner/session | Boundary |
 | --- | --- |
-| `sess-q25qeb5x` / chg-kaszke | Client process memory/CPU/IO, memory ceilings, device evidence and repeat-cycle locks. Consume its signal catalog and capability/coverage, don't alter measurements or ceiling policy. |
+| `sess-q25qeb5x` / chg-kaszke | Desktop/iOS/PWA/native client sources, independent admission and capture/transport/report/query budgets, ownership/resource ceilings and regression gates. Provisional manifest verified at `415c4132e2622c337b12d4a2cbb7369706228151` (req-cm6m02/04/06/07/08), not an approved wire; consume only accepted semantic contract. |
 | `sess-9w3615m6` | Server process/runtime/channel/DB and owned-unit instruments, resource budget/verdict/cohort/alert rules, host-infrastructure requirements to Columbus (not implementation). This change alone owns generic Clio **query/trace** requests. Neither needs a Clio host collector or profile feature. Producer/consumer boundary acknowledged; interface handoff queued with notify. |
 | `sess-8xtekz5t` / chg-mtg03g, chg-q9hvcn/chg-s8y7kc | SQLite scheduling and field-evidence reliability. Reuse interval markers and attributed evidence. |
 | `sess-ch2s8zn5` (created in Clio workspace; initial prompt `initial:sess-ch2s8zn5`, notify accepted) | Generic, versioned offline caller query/trace/metric-interval/aggregate interface: exact IDs and bounded windows, stable keys/continuations, per-source coverage and clock metadata, mergeable results; distinct output vs work caps, tests across rotation and stopped collector. Clio owner must approve its own new contracts. No consumer topology, auth, client ingest, skew algorithm, resource collection/profiling, forwarding or deployment. |
@@ -152,6 +152,22 @@ the actual resolved interval per track. Do not force a common sampling grid,
 recompute producer verdicts against another cohort, or use the RUM evidence
 window as a resource ceiling denominator. The find/compare primitives consume
 accepted budget/breach/alert evidence; they do not define a new alert policy.
+
+The provisional client manifest uses service.name/service.version, os.type,
+closed matrix.component, matrix.resource.source/coverage; preserve the
+producer coverage enum separately from federation availability, scan and
+clock state. Form factor, engine, platform, native/installed/tab container,
+loaded Web and native build and admitted workload/visibility/phase/context
+buckets remain distinct. Use standard process/system/network instruments
+only for actual OS measurements with matching units/types; Apple footprint
+is not RSS, one-core percent is not normalized utilization ratio, logical
+browser/cache/IDB I/O is not physical IO, and daily MetricKit report scope
+is not an interval/page sample. Match only accepted semantic revisions of
+matrix.client.* and common standard metrics. No raw resource sample, page
+ID, PID, URL, stack, or exact owner/session/connection inference from a
+cohort/time overlap. Exact correlation requires separately authorized trusted
+lifecycle detail. No third client collector, additional flush or unadmitted
+native bridge; use the producer's existing bounded local aggregate reader.
 
 ### Origin, correlation and capture
 
@@ -270,7 +286,11 @@ Common inputs: one time range (default 24h; trace/around recommend narrower
 window), Machine filter, role/client kind/platform/engine, build/source
 revision, optional authorized session/connection/turn, catalog filters,
 limit and cursor. Up to 16 scalar filter values, closed tokens and bounded
-lengths. `compare` pins both ranges and same semantics separately. New ID
+lengths. Select one producer population/lane per analytical page; `series`
+metric IDs and `compare` pairs share that population. `find/around` return
+typed refs to other populations rather than embedding a second heavy scan;
+UI/agents compose separate reads. `compare` pins both ranges and same
+semantics separately. New ID
 values use existing opaque identifier rules; standard W3C IDs stay standard.
 Result `cowboy.observability.perf/v1`: resolved query/window, source snapshot,
 coverage, clock quality, typed rows/series, omission/paging evidence and
@@ -330,7 +350,13 @@ reuse only bounded immutable closed evidence caches (max 64 compact pages,
 5m TTL; no cache crossing owner, query, source-generation or clock map).
 Historical cached data is labelled with its observed state; cannot answer
 for a newly offline source as live. Admission saturation is typed busy
-(`429` + retry-after for HTTP), not an ever-growing task list.
+(`429` + retry-after for HTTP), not an ever-growing task list. Keep distinct
+frontend latency, client-resource, server-resource, and detail scan/point/
+response budgets and cache/admission lanes, including existing local readers'
+reserved limits; one population cannot spend another's budget or wait in its
+lane. Apply global federation bounds additionally, with nonblocking admission
+and explicit busy/deferred status if a shared target is occupied. No extra
+worker pool or query pressure on the existing frontend path.
 
 **Coverage and merge.** Snapshot the requested authorized Machine/source
 inventory including offline/unavailable/unsupported, not just responses.
@@ -544,8 +570,11 @@ adapters, 1.5s, 8,192 scanned records, 65,536 metric points, 16 MiB decoded scan
 Total deadline 3s; at most 16 KiB single Machine reply/frame, 12 KiB final
 projection incl coverage and 50 detail rows or 120 buckets/series, max 4 metric
 IDs/request. Bound intermediate memory and recheck every continuation.
-Reserve coverage metadata; overflow is explicit. Cache only immutable scoped
-evidence (max 64 pages, 5m TTL), never cross owner/query/source/clock generation.
+Reserve coverage metadata; overflow is explicit. Keep distinct frontend
+latency, client-resource, server-resource and detail query lanes/scan/point/
+response/cache budgets in addition to global limits; no population spends
+another's budget. Cache only immutable scoped evidence (max 64 pages, 5m
+TTL), never cross owner/query/source/clock generation or population.
 Admit without blocking runtime/heartbeat, Store or client work; bounded
 low-priority diagnostic queue, cancel/settle tasks, drop on pressure with
 reason, no unbounded backlogs. Page via stable total selection ordering with
@@ -593,7 +622,12 @@ verdict refs into the query catalog. Resource, RUM and client-resource
 windows/denominators remain independent, aligned only for display and
 correlation, not a shared verdict population. Unsupported or unverified
 evidence is explicit; resource budget/cohort/verdict/alert ownership stays
-with the accepted producer spec.
+with the accepted producer spec. Producer observation coverage is distinct
+from scan, availability and clock quality. Preserve closed measurement
+semantics and capability cohorts; never use a browser estimate as OS
+resource measurement or infer exact page/session/connection from an
+aggregate overlap. Only trusted scoped lifecycle evidence authorizes
+detail correlation; resource series never expose raw samples or private IDs.
 
 - Verified-by: manual:Planned mixed complete/partial/offline/unverified source fixtures, duplicate/conflicting spans, compatible/incompatible histograms/delta resets, gauge and ranking semantics, engine/build separation and SQLite observation gaps.
 
