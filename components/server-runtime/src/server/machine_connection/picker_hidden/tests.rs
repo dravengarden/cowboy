@@ -83,6 +83,31 @@ async fn assert_picker_hidden_republish(fail_first_read: bool) {
         service_config: Handle::new(Config::defaults(Scope::Service)),
     };
     let before = snapshots.load().await.unwrap().pop().unwrap();
+    if !fail_first_read {
+        let mut held = crate::store::fixtures::SqliteMainContention::hold(&store).await;
+        let message = tokio::time::timeout(Duration::from_secs(3), snapshots.connect_message())
+            .await
+            .expect("connect inventory must progress before writer release")
+            .unwrap();
+        let Outbound::Machines {
+            machines,
+            resync: true,
+            ..
+        } = message
+        else {
+            panic!("expected authoritative connect inventory");
+        };
+        assert_eq!(machines.len(), 1);
+        assert_eq!(machines[0].id, before.id);
+        assert_eq!(machines[0].workspaces, before.workspaces);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), snapshots.load())
+                .await
+                .is_err()
+        );
+        held.assert_held();
+        held.release().await;
+    }
     assert!(before.picker_hidden_workspaces.is_empty());
     let old_payload = serde_json::to_value(&before).unwrap();
     assert!(old_payload.get("picker_hidden_workspaces").is_none());

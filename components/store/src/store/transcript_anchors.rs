@@ -97,14 +97,26 @@ impl Store {
         // queue behind BEGIN IMMEDIATE. Clear atomically reinstates the marker;
         // an absent marker still takes the original transaction and rechecks
         // before scanning or writing anything.
-        if let StorageBackend::Sqlite(db) = &self.backend
-            && db
-                .transcript_anchor(session_id, BACKFILL_SENTINEL)
-                .await?
-                .is_some()
-        {
+        if self.has_sqlite_backfill_marker(session_id).await? {
             return Ok(None);
         }
+        self.backfill_missing_subagent_anchors(session_id).await
+    }
+
+    pub(super) async fn has_sqlite_backfill_marker(&self, session_id: &str) -> Result<bool> {
+        if let StorageBackend::Sqlite(db) = &self.backend {
+            return Ok(db
+                .transcript_anchor(session_id, BACKFILL_SENTINEL)
+                .await?
+                .is_some());
+        }
+        Ok(false)
+    }
+
+    pub(super) async fn backfill_missing_subagent_anchors(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<usize>> {
         let found = dispatch!(self, backfill_subagent_anchors(session_id))?;
         if let Some(count) = found {
             METRICS

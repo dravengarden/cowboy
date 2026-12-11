@@ -4,7 +4,7 @@ import { useOptionalStage } from "../desktop/tiling/stageContext";
 import { useSessionPinnedDocs, pinDocument } from "./library";
 import { activeSessionDocs, preferredPin } from "./model";
 import { documentNotice } from "../documents/DocumentNotifications";
-import { showSessionReview } from "../desktop/tiling/usePinnedStageRoutes";
+import { showSessionReviewInPlace } from "../desktop/tiling/usePinnedStageRoutes";
 import { pinnedReviewTab, sessionAvailable } from "../desktop/tiling/stageModel";
 import { productSessionSignal } from "../productSessionEnd";
 import { desktopCompositionActive } from "../desktop/commands/keyIntent";
@@ -74,7 +74,7 @@ export function usePinnedDocSwitcher(sessionIdOverride?: string) {
               })
             ).doc.id;
       if (live.current?.rootKey === root && !productSessionSignal().aborted)
-        showSessionReview(live.current, pick.sessionId, pinnedReviewTab(docId, pick.sessionId));
+        showSessionReviewInPlace(live.current, pick.sessionId, pinnedReviewTab(docId, pick.sessionId));
     } catch (error) {
       documentNotice(error instanceof Error ? error.message : String(error));
     } finally {

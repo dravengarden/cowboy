@@ -17,14 +17,23 @@ pub struct ActionTimer<'a> {
 
 impl<'a> ActionTimer<'a> {
     pub async fn start(conn: &'a mut SqliteConnection) -> Self {
+        let requested = Instant::now();
         let state = connection_state(conn)
             .await
             .ok()
             .flatten()
             .filter(|state| state.holds_write_lock());
+        let start = Instant::now();
+        if let Some(state) = &state {
+            // The worker handoff/lock_handle await was previously omitted
+            // from action time. Keep it separate; neither is SQL execution.
+            state
+                .action_setup_ns
+                .fetch_add(start.duration_since(requested).as_nanos() as u64, Relaxed);
+        }
         Self {
             state,
-            start: Instant::now(),
+            start,
             _conn: PhantomData,
         }
     }

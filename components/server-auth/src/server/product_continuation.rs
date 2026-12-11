@@ -104,7 +104,8 @@ impl ProductContinuation {
         }
         let permissions = self.permissions.as_ref()?;
         let store = auth.store?;
-        let user = store.user_by_id(&self.user_id).await.ok()??;
+        let reads = store.control_reads();
+        let user = reads.user_by_id(&self.user_id).await.ok()??;
         if user.disabled_at_ms.is_some() || !permissions.current(auth.hub, &user.username) {
             return None;
         }
@@ -116,13 +117,17 @@ impl ProductContinuation {
                 token_hash,
                 session_id,
             } => {
-                let session = store.user_session_by_token_hash(token_hash).await.ok()??;
+                let session = reads.user_session_by_token_hash(token_hash).await.ok()??;
                 if &session.session_id != session_id
                     || session.revoked_at_ms.is_some()
                     || session.expires_at_ms <= auth_now_ms()
-                    || ensure_product_session_fresh(store, &session, auth.product_authentication)
-                        .await
-                        .is_err()
+                    || ensure_request_product_session_fresh(
+                        store,
+                        &session,
+                        auth.product_authentication,
+                    )
+                    .await
+                    .is_err()
                     || session.expires_at_ms <= auth_now_ms()
                 {
                     return None;
@@ -130,7 +135,7 @@ impl ProductContinuation {
                 session.user_id
             }
             Credential::PersonalToken { token_hash } => {
-                let token = store.user_api_token_by_hash(token_hash).await.ok()??;
+                let token = reads.user_api_token_by_hash(token_hash).await.ok()??;
                 if token.revoked_at_ms.is_some()
                     || token
                         .expires_at_ms
@@ -145,7 +150,7 @@ impl ProductContinuation {
                 identity,
             } => {
                 if !identity.is_automation()
-                    && !store
+                    && !reads
                         .list_user_devices_for_user(&identity.user_id)
                         .await
                         .is_ok_and(|devices| {

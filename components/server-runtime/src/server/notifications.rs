@@ -878,7 +878,11 @@ pub async fn acknowledgements(
     owner: &str,
     session_id: &str,
 ) -> Option<Value> {
-    let rows = store?.task_acknowledgements(owner, session_id).await.ok()?;
+    let rows = store?
+        .content_reads()
+        .task_acknowledgements(owner, session_id)
+        .await
+        .ok()?;
     Some(Value::Array(
         rows.into_iter()
             .map(|(task_key, marker)| json!({"task_key": task_key, "marker": marker}))

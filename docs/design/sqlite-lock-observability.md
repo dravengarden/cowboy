@@ -46,6 +46,27 @@ Non-goals: changing busy semantics, transaction scopes or pool size; logging
 bound parameter values; per-statement log records; exporting to
 VictoriaMetrics.
 
+## Reading the bounded hold evidence
+
+A completed hold's `idle_ms` is total hold minus measured SQL execution.
+It is not CPU time: it can include SQLite busy waits within the hold and
+application work, result delivery, task scheduling or worker handoff between
+statements. The largest completed hold retained in the existing five-minute
+used-pool marker also carries the longest *completed* PROFILE-to-next-STMT
+gap and the two sanitized fingerprints and compile-time source sites when
+available. The optional next-dispatch duration bounds first poll of the
+next execution through its trace start; it is not a pure scheduler or
+SQLite execution measurement. A multi-statement execution or missing span
+cannot establish that phase. A final close without another traced statement
+does not invent an endpoint.
+
+Action time starts once the observing connection handle is acquired.
+`action_setup_ms` now measures that preceding handoff separately from the
+action body. Both are subsets of the idle interval, not additional hold
+duration. These fields ride the capped outlier and independent peak marker
+records; there is no per-statement evidence stream and no change to the
+busy schedule or writer fences.
+
 ## Crate and safety boundary
 
 A new crate `components/sqlite-observe` owns all FFI. It is the only crate

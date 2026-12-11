@@ -50,6 +50,7 @@ impl Store {
                 .with_context(|| format!("connecting to SQLite {url} read-only"))?;
             StorageBackend::Sqlite(SqliteStorage {
                 _observe_lifeline: None,
+                reservations: None,
                 pool,
                 artifacts,
                 database_path: None,

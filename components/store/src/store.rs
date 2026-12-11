@@ -114,6 +114,8 @@ pub use plugin_operations::PluginOperationPage;
 pub use plugin_operations::UninstallPreEffectRefusal;
 mod provider_action_reads;
 mod read_only;
+mod read_reservations;
+pub use read_reservations::{ContentReads, ControlReads};
 mod restore;
 pub use restore::{AutomationTurnEvidence, RestoreIndexRow, RestoreTail, StartupSession};
 mod sqlite;

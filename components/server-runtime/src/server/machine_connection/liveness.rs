@@ -116,10 +116,12 @@ impl LivenessBackend for LiveBackend {
         machine_id: &'a str,
         connection_epoch: &'a str,
     ) -> BoxFuture<'a, anyhow::Result<bool>> {
-        Box::pin(
+        Box::pin(async move {
             self.store
-                .machine_connection_is_current(machine_id, connection_epoch),
-        )
+                .control_reads()
+                .machine_connection_is_current(machine_id, connection_epoch)
+                .await
+        })
     }
 
     fn apply_contradicted_deliveries(

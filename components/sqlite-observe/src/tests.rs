@@ -50,7 +50,10 @@ async fn sqlite_observe_slow_acquire_carries_source_callsite() {
         .unwrap();
     let held = pool.acquire().await.unwrap();
     let expected_line = line!() + 1;
-    let scope = ErrorScope::new();
+    let site = std::panic::Location::caller();
+    let scope = PoolLane::ControlRead
+        .scope(async { ErrorScope::for_store(site) })
+        .await;
     let wait = scope.run(sqlx::query_scalar::<_, i64>("SELECT 1").fetch_one(&pool));
     let release = async {
         tokio::time::sleep(Duration::from_millis(30)).await;
@@ -75,6 +78,7 @@ async fn sqlite_observe_slow_acquire_carries_source_callsite() {
         warning.contains(&format!("source_line={expected_line}")),
         "{warning}"
     );
+    assert!(warning.contains("pool_lane=\"control_read\""), "{warning}");
 }
 fn snapshot(observer: &Observer) -> Snapshot {
     let mut result = Snapshot::default();
@@ -659,7 +663,8 @@ fn sqlite_observe_process_counters_are_not_drained_with_pools() {
         errors.drain(),
         ProcessErrors {
             busy: 2,
-            busy_snapshot: 3
+            busy_snapshot: 3,
+            ..Default::default()
         }
     );
     assert_eq!(errors.drain(), ProcessErrors::default());
@@ -757,4 +762,43 @@ async fn sqlite_observe_labeled_begin_reaches_holder() {
             .iter()
             .any(|row| { row.origin == "test::begin" && row.hold.count() == 1 })
     );
+}
+
+#[tokio::test]
+async fn sqlite_observe_terminal_pool_timeouts_are_not_busy_and_keep_lane() {
+    let counters = Arc::new(ErrorCounters::default());
+    counters
+        .scope(async {
+            let pool = SqlitePoolOptions::new()
+                .max_connections(1)
+                .acquire_timeout(Duration::from_millis(50))
+                .connect("sqlite::memory:")
+                .await
+                .unwrap();
+            let held = pool.acquire().await.unwrap();
+            for lane in PoolLane::ALL {
+                let result = lane
+                    .scope(async {
+                        let scope = if lane == PoolLane::Unknown {
+                            ErrorScope::new()
+                        } else {
+                            ErrorScope::for_store(std::panic::Location::caller())
+                        };
+                        scope
+                            .run(sqlx::query_scalar::<_, i64>("SELECT 1").fetch_one(&pool))
+                            .await
+                    })
+                    .await;
+                assert!(matches!(result, Err(sqlx::Error::PoolTimedOut)));
+            }
+            drop(held);
+            assert_eq!(
+                counters.drain(),
+                ProcessErrors {
+                    pool_timed_out: [1; 4],
+                    ..Default::default()
+                }
+            );
+        })
+        .await;
 }

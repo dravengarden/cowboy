@@ -18,6 +18,7 @@ const SQLITE_MIGRATIONS: sqlx::migrate::Migrator = sqlx::migrate!("../../migrati
 #[derive(Clone)]
 pub(super) struct SqliteStorage {
     pub(super) pool: SqlitePool,
+    pub(super) reservations: Option<std::sync::Arc<super::read_reservations::ReadReservations>>,
     pub(super) artifacts: crate::artifacts::ArtifactStore,
     pub(super) database_path: Option<std::path::PathBuf>,
     pub(super) _observe_lifeline: Option<std::sync::Arc<()>>,
@@ -1592,19 +1593,24 @@ impl SqliteStorage {
             // mode until an explicit VACUUM rebuilds it.
             .pragma("auto_vacuum", "INCREMENTAL")
             .busy_timeout(Duration::from_secs(15));
-        // A plain in-memory SQLite database belongs to one connection. File
-        // databases keep enough read headroom in WAL mode so writers waiting
-        // on the single WAL lock do not starve readers or liveness checks.
-        let max_connections = if url.contains(":memory:") { 1 } else { 12 };
-        let database_path = (max_connections > 1).then(|| options.get_filename().to_owned());
-        let observer = sqlite_observe::Observer::new(
-            options
-                .get_filename()
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-        );
+        // A file Store partitions the existing twelve slots: ten main,
+        // one control and one foreground content. Pending writers can
+        // exhaust the main pool but cannot consume either reserve.
+        let (name, parameters) = url.split_once('?').unwrap_or((url, ""));
+        let in_memory = matches!(name, "sqlite::memory:" | "sqlite://:memory:")
+            || options.get_filename() == std::path::Path::new(":memory:")
+            || url::form_urlencoded::parse(parameters.as_bytes())
+                .any(|(key, value)| key == "mode" && value == "memory");
+        let max_connections = if in_memory { 1 } else { 10 };
+        let database_path = (!in_memory).then(|| options.get_filename().to_owned());
+        let namespace = options
+            .get_filename()
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let observer =
+            sqlite_observe::Observer::new_main(namespace.clone(), database_path.is_some());
         let installer = observer.clone();
         let pool = SqlitePoolOptions::new()
             .after_connect(move |conn, _| {
@@ -1619,9 +1625,16 @@ impl SqliteStorage {
             .connect_with(options)
             .await
             .with_context(|| format!("connecting to SQLite {url}"))?;
+        let reservations = match &database_path {
+            Some(path) => {
+                Some(super::read_reservations::ReadReservations::open(path, &namespace).await?)
+            }
+            None => None,
+        };
         let lifeline = observer.start_sampler(pool.clone(), database_path.clone());
         Ok(Self {
             _observe_lifeline: Some(lifeline),
+            reservations,
             pool,
             artifacts: crate::artifacts::ArtifactStore::new(artifact_dir)?,
             database_path,
@@ -1676,7 +1689,7 @@ impl SqliteStorage {
                 .context("marking consolidated SQLite baseline")?;
             }
         }
-        sqlite_observe::ErrorScope::new()
+        sqlite_observe::ErrorScope::for_store(std::panic::Location::caller())
             .run_chain(migrator.run(&self.pool))
             .await
             .context("running SQLite migrations")
@@ -5048,9 +5061,7 @@ impl SqliteStorage {
         let mut detail = incident.detail.clone();
         strip_nul(&mut detail);
         let id = strip_nul_str(&incident.id);
-        let mut connection = self
-            .pool
-            .acquire()
+        let mut connection = sql::acquire(&self.pool)
             .await
             .context("acquire SQLite incident connection")?;
         let mut transaction = sql::immediate_conn(&mut connection, "runtime_incidents::upsert")
@@ -5532,9 +5543,7 @@ impl SqliteStorage {
         {
             anyhow::bail!("invalid provider usage batch");
         }
-        let mut connection = self
-            .pool
-            .acquire()
+        let mut connection = sql::acquire(&self.pool)
             .await
             .context("acquire SQLite provider usage connection")?;
         let mut transaction =

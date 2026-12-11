@@ -2,6 +2,7 @@ use crate::{
     Observer, Snapshot,
     holder::{Holder, Slot},
     now,
+    origin::SourceSite,
     stats::{Cell, Fingerprint, SLOTS},
 };
 use crossbeam_queue::ArrayQueue;
@@ -29,7 +30,27 @@ struct Statement {
     unknown_ns: u64,
     timed_out: bool,
     active: bool,
+    site: SourceSite,
 }
+
+/// One completed PROFILE -> next top-level STMT boundary while the same
+/// physical connection still holds the write lock. No cross-thread span
+/// references or callback allocations are needed.
+#[derive(Clone, Copy, Default)]
+struct Endpoint {
+    at: u64,
+    fingerprint: u64,
+    site: SourceSite,
+}
+
+#[derive(Clone, Copy, Default)]
+struct IdleGap {
+    ns: u64,
+    from: Endpoint,
+    to: Endpoint,
+    next_dispatch_ns: Option<u64>,
+}
+
 #[derive(Clone, Copy)]
 struct Hold {
     key: Fingerprint,
@@ -37,6 +58,25 @@ struct Hold {
     start: u64,
     count: u64,
     exec: u64,
+    last_profile: Endpoint,
+    longest_gap: IdleGap,
+}
+impl Hold {
+    fn next_statement(&mut self, next: Endpoint, first_poll: u64) {
+        let prev = self.last_profile;
+        let ns = next.at.saturating_sub(prev.at);
+        if prev.at != 0 && ns > self.longest_gap.ns {
+            self.longest_gap = IdleGap {
+                ns,
+                from: prev,
+                to: next,
+                // If both statements come from one SQLx execution the first
+                // poll predates PROFILE. Do not misattribute that gap.
+                next_dispatch_ns: (prev.at <= first_poll && first_poll <= next.at)
+                    .then(|| next.at - first_poll),
+            };
+        }
+    }
 }
 #[derive(Default)]
 struct Local {
@@ -52,6 +92,7 @@ pub(crate) struct ConnState {
     disabled: AtomicBool,
     pub(crate) timeout: AtomicU32,
     pub(crate) action_ns: AtomicU64,
+    pub(crate) action_setup_ns: AtomicU64,
     cells: Box<[Cell]>,
     local: UnsafeCell<Local>,
     ring: ArrayQueue<RawOutlier>,
@@ -73,6 +114,8 @@ struct RawOutlier {
     count: u64,
     sql: u64,
     action: u64,
+    action_setup: u64,
+    gap: IdleGap,
     last: u64,
     timed_out: bool,
 }
@@ -96,6 +139,20 @@ pub struct Outlier {
     pub sql_exec_ms: f64,
     pub idle_ms: f64,
     pub action_ms: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_setup_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub longest_idle_gap_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gap_from_fingerprint: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gap_to_fingerprint: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gap_from_site: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gap_to_site: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gap_next_dispatch_ms: Option<f64>,
     pub last_fingerprint: u64,
     pub busy_timeout: bool,
     pub error_code: Option<i32>,
@@ -114,9 +171,8 @@ impl ConnState {
     pub(crate) fn holds_write_lock(&self) -> bool {
         self.observed() && self.holder.read().connection == self.id
     }
-    fn fingerprint(&self, sql: &[u8]) -> (usize, Fingerprint) {
+    fn fingerprint(&self, sql: &[u8], origin: [u8; 80]) -> (usize, Fingerprint) {
         let hash = Fingerprint::hash(sql);
-        let origin = crate::origin::current();
         for offset in 0..SLOTS - 1 {
             let i = (hash as usize).wrapping_add(offset) % (SLOTS - 1);
             let key = self.cells[i]
@@ -154,6 +210,8 @@ impl ConnState {
             .add(duration, duration > 100_000_000);
         self.holder.clear(self.id);
         if duration > 500_000_000 {
+            let idle = duration.saturating_sub(h.exec);
+            let action = self.action_ns.load(Relaxed).min(idle);
             self.outlier(RawOutlier {
                 kind: "hold",
                 key: h.key,
@@ -169,10 +227,12 @@ impl ConnState {
                 exec: 0,
                 count: h.count,
                 sql: h.exec,
-                action: self
-                    .action_ns
+                action,
+                action_setup: self
+                    .action_setup_ns
                     .load(Relaxed)
-                    .min(duration.saturating_sub(h.exec)),
+                    .min(idle.saturating_sub(action)),
+                gap: h.longest_gap,
                 last,
                 timed_out: false,
             });
@@ -204,12 +264,15 @@ impl ConnState {
         if local.hold.is_none() && writing {
             let start = at.saturating_sub(exec);
             self.action_ns.store(0, Relaxed);
+            self.action_setup_ns.store(0, Relaxed);
             local.hold = Some(Hold {
                 key: s.key,
                 index: s.index,
                 start,
                 count: 0,
                 exec: 0,
+                last_profile: Endpoint::default(),
+                longest_gap: IdleGap::default(),
             });
             self.holder.publish(Holder {
                 connection: self.id,
@@ -222,6 +285,11 @@ impl ConnState {
         if let Some(h) = &mut local.hold {
             h.count += 1;
             h.exec += exec;
+            h.last_profile = Endpoint {
+                at,
+                fingerprint: s.key.hash,
+                site: s.site,
+            };
             if !writing {
                 self.finish_hold(local.hold.take().unwrap(), at, s.key.hash);
             }
@@ -246,6 +314,8 @@ impl ConnState {
                 count: 1,
                 sql: exec,
                 action: 0,
+                action_setup: 0,
+                gap: IdleGap::default(),
                 last: s.key.hash,
                 timed_out: s.timed_out,
             });
@@ -293,6 +363,13 @@ impl ConnState {
                 sql_exec_ms: ms(o.sql),
                 idle_ms: ms(o.hold.saturating_sub(o.sql)),
                 action_ms: ms(o.action),
+                action_setup_ms: (o.action_setup > 0).then(|| ms(o.action_setup)),
+                longest_idle_gap_ms: (o.gap.ns > 0).then(|| ms(o.gap.ns)),
+                gap_from_fingerprint: (o.gap.ns > 0).then_some(o.gap.from.fingerprint),
+                gap_to_fingerprint: (o.gap.ns > 0).then_some(o.gap.to.fingerprint),
+                gap_from_site: o.gap.from.site.display(),
+                gap_to_site: o.gap.to.site.display(),
+                gap_next_dispatch_ms: o.gap.next_dispatch_ns.map(ms),
                 last_fingerprint: o.last,
                 busy_timeout: o.timed_out,
                 error_code: o.timed_out.then_some(ffi::SQLITE_BUSY),
@@ -462,12 +539,26 @@ unsafe fn trace_inner(mask: u32, ctx: *mut c_void, p: *mut c_void) -> i32 {
                 }
                 let sql = unsafe { ffi::sqlite3_sql(stmt) };
                 if !sql.is_null() {
-                    let (index, key) = state.fingerprint(unsafe { CStr::from_ptr(sql) }.to_bytes());
+                    let (origin, site, first_poll) = crate::origin::current_statement();
+                    let (index, key) =
+                        state.fingerprint(unsafe { CStr::from_ptr(sql) }.to_bytes(), origin);
+                    let at = now();
+                    if let Some(hold) = &mut local.hold {
+                        hold.next_statement(
+                            Endpoint {
+                                at,
+                                fingerprint: key.hash,
+                                site,
+                            },
+                            first_poll,
+                        );
+                    }
                     local.statement = Statement {
                         key,
                         index,
-                        start: now(),
+                        start: at,
                         active: true,
+                        site,
                         ..Default::default()
                     };
                 }
@@ -528,6 +619,7 @@ pub(crate) async fn install(
         disabled: AtomicBool::new(false),
         timeout: AtomicU32::new(15000),
         action_ns: AtomicU64::new(0),
+        action_setup_ns: AtomicU64::new(0),
         cells: (0..SLOTS).map(|_| Cell::default()).collect(),
         local: UnsafeCell::new(Local::default()),
         ring: ArrayQueue::new(64),
@@ -619,6 +711,8 @@ mod tests {
             count: 1,
             sql: 0,
             action: 0,
+            action_setup: 0,
+            gap: IdleGap::default(),
             last: 0,
             timed_out: false,
         });
@@ -645,6 +739,8 @@ mod tests {
                 count: 0,
                 sql: 0,
                 action: 0,
+                action_setup: 0,
+                gap: IdleGap::default(),
                 last: 0,
                 timed_out: false,
             });

@@ -41,6 +41,8 @@ import {
   pinnedReviewTab,
   restoreStageLocation,
   rootedStageLocation,
+  showWorkTab,
+  uniqueVisibleSurfaces,
   stageLocation,
   toggleAgentTabPin,
 } from "../desktop/tiling/stageModel";
@@ -169,6 +171,19 @@ test("Controller doc card is a notice, not a widget-authored status, and identit
   );
 });
 
+test("an in-session review opens as a tab of the focused pane without splitting the view", () => {
+  const doc = pinnedReviewTab(PIN_ID, PIN_SESSION);
+  const initial = initializeStage(createTilingState(), PIN_SESSION);
+  const opened = uniqueVisibleSurfaces(showWorkTab(initial, initial.focusedPaneId, doc));
+  assert.equal(opened.preset, initial.preset);
+  assert.equal(opened.focusedPaneId, initial.focusedPaneId);
+  assert.deepEqual(activeTab(opened, initial.focusedPaneId), doc);
+  // The session's own tab is kept, so the conversation is one tab away.
+  assert.ok(opened.slots[0]?.tabs.some((tab) => tab.surface.kind === "session"));
+  const again = uniqueVisibleSurfaces(showWorkTab(opened, opened.focusedPaneId, doc));
+  assert.equal(again.slots[0]?.tabs.length, opened.slots[0]?.tabs.length);
+});
+
 test("persistent right-side pin preserves session and other tabs, decodes, and reopens by doc identity", () => {
   const doc = pinnedReviewTab(PIN_ID, PIN_SESSION, "bilingual");
   const initial = openPaneTab(initializeStage(createTilingState(), PIN_SESSION), 2, {
@@ -203,18 +218,34 @@ test("persistent right-side pin preserves session and other tabs, decodes, and r
   );
 });
 
-test("transcript pinned refs select the standalone workspace route, while file refs still open session review tabs", () => {
+test("transcript pinned refs open in their session's current view, while file refs still open session review tabs", () => {
   const calls: unknown[][] = [];
+  let fleet = new Map([[origin.id, origin]]);
   const stage = {
     root: origin,
-    fleet: { get: () => new Map([[origin.id, origin]]) },
+    fleet: { get: () => fleet },
     nav: {
       openPinnedDocHere: (...args: unknown[]) => calls.push(["workspace", ...args]),
       openReviewHere: (...args: unknown[]) => calls.push(["review", ...args]),
+      openReviewInSession: (...args: unknown[]) => {
+        calls.push(["in-place", ...args]);
+        return Promise.resolve(true);
+      },
     },
   } as unknown as DesktopStageController;
   openStageRef(stage, origin.id, { kind: "pinned_doc", doc_id: PIN_ID }, "bilingual");
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]?.slice(0, 2), ["in-place", origin.id]);
+  const review = calls[0]?.[2] as ReturnType<typeof pinnedReviewTab>;
+  assert.equal(review.id, pinnedReviewTab(PIN_ID, origin.id).id);
+  assert.equal(review.surface.kind === "pinned_doc" && review.surface.readingMode, "bilingual");
+  assert.equal(review.surface.kind === "pinned_doc" && typeof review.surface.readingRequest, "number");
+  calls.length = 0;
+  // An unavailable owner keeps the standalone reader as the fallback.
+  fleet = new Map();
+  openStageRef(stage, origin.id, { kind: "pinned_doc", doc_id: PIN_ID }, "bilingual");
   assert.deepEqual(calls, [["workspace", origin.id, origin.id, PIN_ID, "bilingual"]]);
+  fleet = new Map([[origin.id, origin]]);
   calls.length = 0;
   openStageRef(stage, origin.id, { kind: "file", path: "README.md" });
   assert.deepEqual(calls, [

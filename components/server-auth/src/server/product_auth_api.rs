@@ -15,6 +15,12 @@ mod devices;
 pub use devices::*;
 mod credentials;
 pub use credentials::*;
+mod read_credentials;
+pub use read_credentials::*;
+use read_credentials::{
+    bearer_with_reads, me_with_reads, resolve_request_with_reserved_reads,
+    session_and_user_with_reads,
+};
 
 pub fn product_auth_router(state: ProductAuthState) -> Router {
     Router::new()
@@ -333,37 +339,6 @@ pub fn product_me_for_user_with_policy(
     me
 }
 
-pub async fn product_me_for_user(
-    store: Option<&Store>,
-    hub: &Hub,
-    authentication: &crate::auth_plugins::ProductAuthentication,
-    user: &crate::store::ProductUser,
-    session: Option<&crate::store::ProductUserSession>,
-) -> anyhow::Result<ProductMe> {
-    let Some(store) = store else {
-        let mut me = product_me(hub, &user.username);
-        me.user_id = Some(user.id.clone());
-        return Ok(me);
-    };
-    let policy = store
-        .user_passkey_policy(&user.id)
-        .await
-        .context("load product session Passkey policy")?
-        .unwrap_or(crate::passkey::PasskeyPolicy {
-            enabled: false,
-            reauth_after_ms: crate::passkey::DEFAULT_PASSKEY_REAUTH_AFTER_MS,
-            last_step_up_at_ms: None,
-            passkey_count: 0,
-        });
-    Ok(product_me_for_user_with_policy(
-        hub,
-        authentication,
-        user,
-        session,
-        &policy,
-    ))
-}
-
 pub fn product_session_policy_unavailable(error: anyhow::Error) -> Response {
     tracing::error!(%error, "product_session_policy_unavailable");
     (
@@ -397,25 +372,6 @@ pub async fn resolve_product_principal(
     resolve_product_request_principal(product_auth_enabled, store, hub, headers)
         .await
         .map(|(principal, _)| principal)
-}
-
-pub async fn resolve_product_request_principal(
-    product_auth_enabled: bool,
-    store: Option<&Store>,
-    hub: &Hub,
-    headers: &HeaderMap,
-) -> Option<(ProductPrincipal, Option<crate::store::ProductUserSession>)> {
-    if !product_auth_enabled {
-        return Some((crate::product_auth::local_product_principal(), None));
-    }
-    let store = store?;
-    if let Some(token) = crate::product_auth::bearer_token(headers) {
-        return product_from_bearer(store, hub, &token)
-            .await
-            .map(|principal| (principal, None));
-    }
-    let (session, user) = product_session_and_user_from_store_cookie(store, headers).await?;
-    Some((product_principal(hub, &user), Some(session)))
 }
 
 #[allow(clippy::result_unit_err)]
@@ -464,7 +420,8 @@ pub async fn resolve_product_api_request_principal(
         let Some(store) = state.store else {
             return Ok(None);
         };
-        let user = store
+        let reads = store.control_reads();
+        let user = reads
             .user_by_id(&identity.user_id)
             .await
             .map_err(|error| {
@@ -476,7 +433,7 @@ pub async fn resolve_product_api_request_principal(
             return Ok(None);
         };
         if !identity.is_automation() {
-            let active = store
+            let active = reads
                 .list_user_devices_for_user(&identity.user_id)
                 .await
                 .map_err(|_| ())?
@@ -509,7 +466,7 @@ pub async fn resolve_product_api_request_principal(
         .observe_permissions(state.hub)
         .map(Some);
     }
-    resolve_product_request_principal(state.product_auth_enabled, state.store, state.hub, headers)
+    resolve_request_with_reserved_reads(state.product_auth_enabled, state.store, state.hub, headers)
         .await
         .map(|(principal, cookie_session)| {
             let caller = match cookie_session.as_ref() {
@@ -537,57 +494,6 @@ pub async fn product_user_from_store_cookie(
     product_session_and_user_from_store_cookie(store, headers)
         .await
         .map(|(_, user)| user)
-}
-
-pub async fn product_session_and_user_from_store_cookie(
-    store: &Store,
-    headers: &HeaderMap,
-) -> Option<(crate::store::ProductUserSession, crate::store::ProductUser)> {
-    let token = crate::product_auth::user_cookie_token(headers)?;
-    let session = store
-        .user_session_by_token_hash(&crate::admin::hex_sha256(token.as_bytes()))
-        .await
-        .ok()
-        .flatten()?;
-    if session.expires_at_ms <= auth_now_ms() {
-        return None;
-    }
-    let user = store.user_by_id(&session.user_id).await.ok().flatten()?;
-    user.disabled_at_ms.is_none().then_some((session, user))
-}
-
-pub async fn product_from_bearer(
-    store: &Store,
-    hub: &Hub,
-    token: &str,
-) -> Option<ProductPrincipal> {
-    let record = store
-        .user_api_token_by_hash(&crate::admin::hex_sha256(token.as_bytes()))
-        .await
-        .ok()
-        .flatten()?;
-    if record.revoked_at_ms.is_some() {
-        return None;
-    }
-    if record
-        .expires_at_ms
-        .is_some_and(|expires| expires <= auth_now_ms())
-    {
-        return None;
-    }
-    let user = store.user_by_id(&record.user_id).await.ok().flatten()?;
-    if user.disabled_at_ms.is_some() {
-        return None;
-    }
-    let store = store.clone();
-    let token_id = record.id.clone();
-    let now_ms = auth_now_ms();
-    tokio::spawn(async move {
-        let _ = store
-            .touch_user_api_token_last_used(&token_id, now_ms)
-            .await;
-    });
-    Some(product_principal(hub, &user))
 }
 
 pub fn product_principal(hub: &Hub, user: &crate::store::ProductUser) -> ProductPrincipal {
@@ -694,7 +600,7 @@ pub async fn enforce_product_api_with_state(
     if enforce_product_session_freshness_before_dispatch(&path)
         && let (Some(store), Some(session)) = (state.store, cookie_session.as_ref())
         && let Err(response) =
-            ensure_product_session_fresh(store, session, state.product_authentication).await
+            ensure_request_product_session_fresh(store, session, state.product_authentication).await
     {
         return response;
     }
@@ -1390,20 +1296,21 @@ pub async fn product_auth_session_message_for(
     cookie_token: &str,
 ) -> Option<ProductAuthSessionSnapshot> {
     let store = store?;
-    let session = store
+    let reads = store.control_reads();
+    let session = reads
         .user_session_by_token_hash(&crate::admin::hex_sha256(cookie_token.as_bytes()))
         .await
         .ok()??;
     if session.expires_at_ms <= auth_now_ms() {
         return None;
     }
-    let user = store.user_by_id(&session.user_id).await.ok()??;
+    let user = reads.user_by_id(&session.user_id).await.ok()??;
     if user.disabled_at_ms.is_some() {
         return None;
     }
     let user_id = user.id.clone();
-    let me = product_me_for_user(
-        Some(store),
+    let me = me_with_reads(
+        Some(&reads),
         hub,
         product_authentication,
         &user,
@@ -1443,6 +1350,7 @@ pub async fn principal_still_valid_for(
     let Some(store) = state.store else {
         return false;
     };
+    let reads = store.control_reads();
     let current = if let Some(identity) = device_identity {
         let Some(token) = bearer else {
             return false;
@@ -1454,7 +1362,7 @@ pub async fn principal_still_valid_for(
             return false;
         }
         if !identity.is_automation()
-            && !store
+            && !reads
                 .list_user_devices_for_user(&identity.user_id)
                 .await
                 .is_ok_and(|devices| {
@@ -1466,7 +1374,7 @@ pub async fn principal_still_valid_for(
             state.device_access.revoke_device(&identity.device_id);
             return false;
         }
-        match store.user_by_id(&identity.user_id).await {
+        match reads.user_by_id(&identity.user_id).await {
             Ok(Some(user)) if user.disabled_at_ms.is_none() => {
                 Some(product_principal(state.hub, &user))
             }
@@ -1483,18 +1391,22 @@ pub async fn principal_still_valid_for(
                 .parse()
                 .unwrap_or_else(|_| header::HeaderValue::from_static("")),
         );
-        match product_session_and_user_from_store_cookie(store, &headers).await {
+        match session_and_user_with_reads(&reads, &headers).await {
             Some((session, user))
-                if ensure_product_session_fresh(store, &session, state.product_authentication)
-                    .await
-                    .is_ok() =>
+                if ensure_request_product_session_fresh(
+                    store,
+                    &session,
+                    state.product_authentication,
+                )
+                .await
+                .is_ok() =>
             {
                 Some(product_principal(state.hub, &user))
             }
             _ => None,
         }
     } else if let Some(token) = bearer {
-        product_from_bearer(store, state.hub, token).await
+        bearer_with_reads(store, &reads, state.hub, token).await
     } else {
         None
     };

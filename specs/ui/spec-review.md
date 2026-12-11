@@ -145,16 +145,21 @@ the reader region; they must yield to IME and must not be invocable through
 the palette when disabled. Navigation, notes and approval are distinct actions.
 
 Desktop transcript Review links, presented cards (including explicit reading
-mode), pinned-document widget references and message-pin completion use the
-standalone pinned-doc route by default. Explicit Open session beside retains
-the session-context reader with its current reading mode. Both views use the
-same doc ID, canonical snapshot and annotations; opening a link is not sidebar
+mode), pinned-document widget references, message-pin completion and the
+top-bar Doc/Spec pill open the review in the owning session's current view: a
+tab of the focused work pane (or the pane already showing it), keeping the
+layout, the pane's Main conversation tab and the session's Prompt. An
+archived or unavailable owner falls back to the standalone pinned-doc route,
+which a sidebar Doc row also selects. Explicit Open session beside retains the
+side-by-side reader with its current reading mode. All views use the same doc
+ID, canonical snapshot and annotations; opening a link is not sidebar
 promotion. Workspace file refs and Mobile's review sheet retain their existing
 routes.
 
 - Verified-by: `test:web/src/desktop/docReview/docReviewCommands.test.ts::the actual doc commands register without conflicts against workspace paths and review regions`
 - Verified-by: `test:web/src/desktop/docReview/docReviewCommands.test.ts::every registered command yields to IME, and disabled actions cannot be invoked by the palette`
-- Verified-by: `test:web/src/pinnedDocs/pinnedDocs.test.ts::transcript pinned refs select the standalone workspace route, while file refs still open session review tabs`
+- Verified-by: `test:web/src/pinnedDocs/pinnedDocs.test.ts::transcript pinned refs open in their session's current view, while file refs still open session review tabs`
+- Verified-by: `test:web/src/pinnedDocs/pinnedDocs.test.ts::an in-session review opens as a tab of the focused pane without splitting the view`
 - Verified-by: `manual:Run the pinned-docs suite of web/src/desktop/docReview/specReviewBrowserConformance.isolated.ts to verify chip/card/widget and message-pin routes, reading-mode requests, annotations, and the Mobile sheet.`
 
 ### req-rr1c03: Single-owner pins with delegated read-only projection

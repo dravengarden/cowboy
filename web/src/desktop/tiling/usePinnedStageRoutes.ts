@@ -8,7 +8,7 @@ import { setReviewContextChoice } from "../review/desktopReviewContextChoice";
 import type { WorkPaneTab } from "../stage/tilingStore";
 import type { DesktopStageController } from "./useDesktopStageController";
 import { useDesktopStage } from "./stageContext";
-import { sessionAvailable } from "./stageModel";
+import { pinnedReviewTab, sessionAvailable } from "./stageModel";
 import { useDesktopAttention } from "../attention";
 import { pinnedDocKey } from "../../pinnedDocs/model";
 import { isWorkspaceOpenRef, type WorkspaceOpenRef } from "../../widgets/widgetDocument";
@@ -22,6 +22,19 @@ export function showSessionReview(
   stage.nav.openReviewHere(stage.root.id, sessionId, tab);
 }
 
+/** A session's review opened from that session's own surfaces replaces the
+ * focused pane's tab in the current view; the Prompt stays bound to it. */
+export function showSessionReviewInPlace(
+  stage: DesktopStageController,
+  sessionId: string,
+  tab: WorkPaneTab,
+) {
+  if (!stage.root || !sessionAvailable(stage.fleet.get().get(sessionId))) return;
+  void stage.nav
+    .openReviewInSession(sessionId, tab)
+    .catch((error: Error) => documentNotice(error.message));
+}
+
 export function openStageRef(
   stage: DesktopStageController,
   sessionId: string,
@@ -30,10 +43,19 @@ export function openStageRef(
 ) {
   if (desktopCompositionActive() || !isWorkspaceOpenRef(ref)) return;
   if (ref.kind === "pinned_doc") {
-    // The same workspace route as a sidebar/tab pick, including prompt
-    // snapshot and jump history. Explicit work-tab/open-session actions
-    // still use showSessionReview or openWithSession.
-    if (stage.root) stage.nav.openPinnedDocHere(stage.root.id, sessionId, ref.doc_id, mode);
+    // A review opened from a session stays in that session's view, in the
+    // focused pane with the Prompt still bound to the session, never a split.
+    // Only a sidebar Doc row selects the standalone Doc workspace item.
+    // A document owned by another session opens in that session's view; an
+    // archived or unknown owner falls back to the standalone Doc reader.
+    const owner = knownPinnedDoc(ref.doc_id)?.session_id ?? sessionId;
+    if (stage.root && sessionAvailable(stage.fleet.get().get(owner)))
+      showSessionReviewInPlace(
+        stage,
+        owner,
+        pinnedReviewTab(ref.doc_id, owner, mode ?? "en", mode ? Date.now() : undefined),
+      );
+    else if (stage.root) stage.nav.openPinnedDocHere(stage.root.id, sessionId, ref.doc_id, mode);
     return;
   }
   if (/\.md$/i.test(ref.path)) {

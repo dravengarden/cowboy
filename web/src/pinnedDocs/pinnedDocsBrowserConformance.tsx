@@ -273,6 +273,14 @@ const standaloneReview = (id: string) =>
   document.querySelector(
     `[data-cockpit-standalone] [data-pinned-review-id="${id}"] [data-ui-doc-review]`,
   );
+// A review opened from its session: a tab of that session's own stage, never
+// the standalone Doc workspace item.
+const sessionReview = (id: string) => {
+  const review = document.querySelector(
+    `[data-desktop-stage-pane] [data-pinned-review-id="${id}"] [data-ui-doc-review]`,
+  );
+  return review && !review.closest("[data-cockpit-standalone]") ? review : null;
+};
 const transcript = () =>
   document.querySelector("[data-desktop-stage-pane='1'] [data-ui-conversation-reader]");
 const chipRow = () => document.querySelector("[data-transcript-review-chips]");
@@ -549,39 +557,25 @@ async function checkTranscriptReviewChip(capture?: () => Promise<void>) {
     await capture();
   }
   check(
-    standaloneReview(CHIP_PIN.id) &&
-      !document.querySelector("[data-cockpit-grid]") &&
+    sessionReview(CHIP_PIN.id) &&
+      !standaloneReview(CHIP_PIN.id) &&
+      document.querySelector("[data-cockpit-layout='1']") &&
       !transcript(),
-    "Transcript review chip opened a split instead of the current view",
+    "Transcript review chip did not open in the session's current view",
   );
-  const docTab = () =>
-    document.querySelector<HTMLElement>(`[data-desktop-tab="${pinnedDocKey(CHIP_PIN.id)}"]`);
-  await until(
-    () =>
-      docTab()?.getAttribute("aria-selected") === "true" &&
-      docTab()?.textContent?.includes(CHIP_PIN.title),
-    "Unfiled review did not acquire its named workspace tab",
-  );
+  check(document.title === PIN_SESSION, "Transcript review left its session for a standalone view");
   check(
     !document.querySelector(`[data-desktop-item="${pinnedDocKey(CHIP_PIN.id)}"]`),
     "Opening a Review promoted it to the sidebar",
   );
-  // Keep this tab using the real tab-strip gesture; an unfiled doc must not
-  // get pruned simply because the sidebar inventory does not contain it.
-  docTab()!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
-  await until(() => docTab()?.dataset.desktopTabState === "kept", "Could not keep review tab");
   await backToTranscript();
   check(
     document.querySelector("[data-cockpit-layout='1']"),
     "Default review changed the saved session layout",
   );
-  await until(
-    () => docTab()?.textContent?.includes(CHIP_PIN.title),
-    "Leaving review pruned its kept tab",
-  );
   await sleep(50);
   jump(1);
-  await until(() => standaloneReview(CHIP_PIN.id), "Jump forward skipped unfiled review");
+  await until(() => sessionReview(CHIP_PIN.id), "Jump forward skipped the session review");
 
   // The explicit side-by-side action must reuse the same annotation identity.
   writeAnnotations(annotationKey(PIN_SESSION, "reply:message-one", CHIP_PIN.id), [
@@ -598,7 +592,7 @@ async function checkTranscriptReviewChip(capture?: () => Promise<void>) {
     },
   ]);
   await until(
-    () => standaloneReview(CHIP_PIN.id)?.textContent?.includes("Keep this note across views"),
+    () => sessionReview(CHIP_PIN.id)?.textContent?.includes("Keep this note across views"),
     "Review note missing",
   );
   clickText("Open session beside", focusReview());
@@ -620,15 +614,15 @@ async function checkTranscriptReviewChip(capture?: () => Promise<void>) {
   await sleep(50);
   press("o");
   await until(
-    () => standaloneReview(CHIP_PIN.id),
-    "Message-cursor o did not open the same standalone review",
+    () => sessionReview(CHIP_PIN.id) && transcript(),
+    "Message-cursor o did not reuse the session's visible review",
   );
   await backToTranscript();
   check(
     document.querySelector("[data-cockpit-layout='1x2']"),
     "Opening from a split changed the saved layout",
   );
-  return "Transcript chip click and cursor o open standalone, quoted digest and doc-keyed annotations survive, kept tab and jump history work; explicit split remains";
+  return "Transcript chip click and cursor o open in the session's current view, quoted digest and doc-keyed annotations survive, jump history works; explicit split remains";
 }
 
 async function checkPluginResource(mock: ReturnType<typeof fixtureTransport>) {
@@ -638,8 +632,8 @@ async function checkPluginResource(mock: ReturnType<typeof fixtureTransport>) {
   );
   clickText("Review PR", chipRow()!);
   await until(
-    () => standaloneReview(RESOURCE_PIN.id),
-    "Plugin resource chip did not open standalone",
+    () => sessionReview(RESOURCE_PIN.id),
+    "Plugin resource chip did not open in the session",
   );
   const created = () =>
     mock.creates.filter(
@@ -649,12 +643,12 @@ async function checkPluginResource(mock: ReturnType<typeof fixtureTransport>) {
   await backToTranscript();
   clickText("Review PR", chipRow()!);
   await until(
-    () => standaloneReview(RESOURCE_PIN.id),
-    "Existing resource pin did not reopen standalone",
+    () => sessionReview(RESOURCE_PIN.id),
+    "Existing resource pin did not reopen in the session",
   );
   check(created() === 1, "Plugin resource opened a duplicate pin");
   await backToTranscript();
-  return "Plugin resource Review chip resolves or reuses a pin and opens the same standalone stage";
+  return "Plugin resource Review chip resolves or reuses a pin and opens the same session review";
 }
 
 async function checkDesktop(mock: ReturnType<typeof fixtureTransport>) {
@@ -679,24 +673,31 @@ async function checkDesktop(mock: ReturnType<typeof fixtureTransport>) {
     () => document.querySelector(`[data-pinned-review-id="${SPEC_ID}"] [data-ui-doc-review]`),
     "Passive spec did not open",
   );
-  check(transcript(), "Origin transcript missing for explicit top-bar review");
+  check(sessionReview(SPEC_ID), "Top-bar review did not open in the session's view");
+  await backToTranscript();
   const card = document.querySelector(`[data-pinned-doc-card="${PIN_ID}"]`)!;
   check(
     card.textContent?.includes("Agent summary") && card.textContent.includes("Controller:"),
     "Card attribution missing",
   );
+  const layout = () => document.querySelector("[data-cockpit-layout]")?.getAttribute("data-cockpit-layout");
+  const before = layout();
   clickText("Bilingual", card);
   await until(
-    () => standaloneReview(PIN_ID)?.getAttribute("data-doc-reading-mode") === "bilingual",
-    "Bilingual card did not open standalone in the requested reading mode",
+    () => sessionReview(PIN_ID)?.getAttribute("data-doc-reading-mode") === "bilingual",
+    "Bilingual card did not open in the session in the requested reading mode",
   );
-  check(!document.querySelector("[data-cockpit-grid]"), "Bilingual card opened a split");
-  await backToTranscript();
-  await sleep(50);
-  jump(1);
+  check(layout() === before, "Bilingual card changed the session's layout");
+  // The pane's Main tab returns to the conversation, and the review stays one
+  // tab away with its reading request.
+  document
+    .querySelector<HTMLElement>("[data-desktop-stage-pane='1'] [aria-label^='Main conversation']")
+    ?.click();
+  await until(transcript, "Main tab did not return to the conversation");
+  clickText("Bilingual", document.querySelector(`[data-pinned-doc-card="${PIN_ID}"]`)!);
   await until(
-    () => standaloneReview(PIN_ID)?.getAttribute("data-doc-reading-mode") === "bilingual",
-    "Jump forward lost the explicit Bilingual reading request",
+    () => sessionReview(PIN_ID)?.getAttribute("data-doc-reading-mode") === "bilingual",
+    "Reopening lost the explicit Bilingual reading request",
   );
   const reloads = mock.reloads;
   clickText("Reload", focusReview());
@@ -740,14 +741,14 @@ async function checkDesktop(mock: ReturnType<typeof fixtureTransport>) {
   );
   clickText("Pinned spec link", widget);
   await until(
-    () => standaloneReview(SPEC_ID),
-    "Widget LinkNode did not open pinned review standalone",
+    () => sessionReview(SPEC_ID),
+    "Widget LinkNode did not open pinned review in the session",
   );
   await backToTranscript();
   clickText("Open pinned document", document.querySelector('[data-widget-row="ref"]')!);
-  await until(() => standaloneReview(PIN_ID), "Widget pinned-doc button did not open standalone");
+  await until(() => sessionReview(PIN_ID), "Widget pinned-doc button did not open in the session");
   check(
-    standaloneReview(PIN_ID)?.getAttribute("data-doc-reading-mode") === "en",
+    sessionReview(PIN_ID)?.getAttribute("data-doc-reading-mode") === "en",
     "A fresh default activation inherited Bilingual mode",
   );
   await backToTranscript();
@@ -837,13 +838,13 @@ async function checkDesktop(mock: ReturnType<typeof fixtureTransport>) {
     "Message pin did not submit durable message ID",
   );
   await until(
-    () => standaloneReview("doc-new12345"),
-    "Manually pinned message did not open standalone",
+    () => sessionReview("doc-new12345"),
+    "Manually pinned message did not open in the session",
   );
   return [
     "passive active spec pill",
-    "card Bilingual reading request and reload in standalone review; explicit open-with-session",
-    "␣F active spec ranking, widget LinkNode/pinned-doc standalone and unchanged file routing",
+    "card Bilingual reading request and reload in the session review; explicit open-with-session",
+    "␣F active spec ranking, widget LinkNode/pinned-doc session review and unchanged file routing",
     "standalone sidebar open and ␣SM explicit Top level, open-with-session",
     "assistant message pin by durable message_id",
   ];
@@ -871,13 +872,15 @@ async function checkFoldedOrigin() {
   );
   await until(chipRow, "Folded child Review chip missing");
   clickText("Review " + CHILD_PIN.id, chipRow()!);
-  await until(() => standaloneReview(CHILD_PIN.id), "Folded child chip did not open standalone");
-  await backToTranscript();
+  await until(() => sessionReview(CHILD_PIN.id), "Folded child chip did not open in its root view");
+  // The review is already visible beside the child: the chip reuses that
+  // pane instead of replacing the conversation it was clicked in.
   check(
-    transcript()?.textContent?.includes("Review from the folded conversation."),
-    "Jump back returned to Main instead of folded child",
+    document.querySelector(`[data-desktop-stage-pane='2'] [data-pinned-review-id="${CHILD_PIN.id}"]`) &&
+      transcript()?.textContent?.includes("Review from the folded conversation."),
+    "Folded child chip replaced its conversation instead of reusing the visible review",
   );
-  return "Folded child's sidebar and chip open standalone; explicit split and jump back restore the actual child reader in the root workspace";
+  return "Folded child's sidebar row opens standalone and its chip opens in the root view; explicit split keeps the actual child reader in the root workspace";
 }
 
 function MobileFixture() {
