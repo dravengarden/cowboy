@@ -108,11 +108,17 @@ export function rewriteSharedImports(
   for (const [specifier, , file] of modules) {
     rewritten = rewritten.replaceAll(`"${specifier}"`, `"./${file}"`);
   }
-  if (/["']\.\.\//.test(rewritten)) {
+  if (PARENT_IMPORT.test(rewritten)) {
     throw new Error("owned node module imports outside its archive");
   }
   return rewritten;
 }
+
+/**
+ * A static, side-effect, dynamic or CommonJS import of a parent path. A
+ * string such as `rel.startsWith("../")` in a path check is not an import.
+ */
+const PARENT_IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["']\.\.\//;
 
 /**
  * Copy a `node_npm` launcher into `app/cowboy-launch.mjs`, and for a
