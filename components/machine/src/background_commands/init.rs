@@ -5,6 +5,8 @@
 //! PID 2, forwards `SIGTERM`/`SIGINT`/`SIGHUP`, reaps zombies, and reports
 //! exact exit status over a status pipe.
 
+use crate::failure_signals::observe_standalone;
+use signal_codes::SignalCode;
 use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
@@ -15,6 +17,15 @@ use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::storage::{RunnerSpecV1, SCHEMA_VERSION};
+
+#[cfg(target_os = "linux")]
+fn observe_init_report(result: std::io::Result<()>, phase: &'static str) {
+    observe_standalone(
+        result.map_err(Into::into),
+        SignalCode::CowboyBackgroundCommandPersistenceFailed,
+        phase,
+    );
+}
 
 /// Internal hidden subcommand executed by `--bg-runner`.
 pub const BG_INIT_SUBCOMMAND: &str = "__bg-init";
@@ -188,7 +199,7 @@ fn run_inner(args: &[std::ffi::OsString]) -> Result<i32> {
             // Report PID 1's host PID to `--bg-runner`, then close inherited
             // child pipe ends so EOF reflects PID 1's lifetime.
             let mut pid_file = own_fd(pid_fd);
-            let _ = pid_file.write_all(&pid1.to_le_bytes());
+            observe_init_report(pid_file.write_all(&pid1.to_le_bytes()), "init_pid");
             drop(pid_file);
             drop(own_fd(ready_fd));
             drop(own_fd(go_fd));
@@ -401,7 +412,7 @@ fn run_pid1(
                         let report = decode_wait_status(raw_status);
                         let mut line = serde_json::to_vec(&report)?;
                         line.push(b'\n');
-                        let _ = status_file.write_all(&line);
+                        observe_init_report(status_file.write_all(&line), "init_status");
                         drop(status_file);
                         return Ok(());
                     }

@@ -5,6 +5,8 @@
 //! runtime workers, and `Runtime` protocol. Runs each command inside its own
 //! `cowboy-background.slice/cowboy-bg-<id>.service` transient unit.
 
+use crate::failure_signals::{observe, observed};
+use signal_codes::SignalCode;
 pub mod init;
 mod progress;
 pub(crate) mod raw;
@@ -417,7 +419,11 @@ impl Manager {
             if let Ok(Some(result)) = self.store.read_runner_result(&id) {
                 let report = result.into_report();
                 manifest.terminal = Some(report.clone());
-                let _ = self.store.write_manifest(&manifest);
+                observe(
+                    self.store.write_manifest(&manifest),
+                    SignalCode::CowboyBackgroundCommandPersistenceFailed,
+                    "manifest",
+                );
                 let _ = events.send(MachineEvent::BackgroundCommandTerminal {
                     report: Box::new(report),
                 });
@@ -462,7 +468,11 @@ impl Manager {
                         finished_at_ms: unix_ms(),
                     };
                     manifest.terminal = Some(report.clone());
-                    let _ = self.store.write_manifest(&manifest);
+                    observe(
+                        self.store.write_manifest(&manifest),
+                        SignalCode::CowboyBackgroundCommandPersistenceFailed,
+                        "manifest",
+                    );
                     let _ = events.send(MachineEvent::BackgroundCommandTerminal {
                         report: Box::new(report),
                     });
@@ -499,7 +509,11 @@ impl Manager {
                 let _ = systemd::stop_unit(&unit).await;
             }
         }
-        let _ = self.store.gc(unix_ms());
+        observe(
+            self.store.gc(unix_ms()),
+            SignalCode::CowboyBackgroundCommandPersistenceFailed,
+            "gc",
+        );
         Ok(())
     }
 
@@ -649,7 +663,11 @@ impl Manager {
         // Reserve a Machine-wide capacity slot atomically under one mutex before
         // launching so concurrent Starts with distinct IDs cannot exceed the cap.
         if !self.try_reserve_slot(&command_id) {
-            let _ = self.store.purge(&command_id, now);
+            observe(
+                self.store.purge(&command_id, now),
+                SignalCode::CowboyBackgroundCommandPersistenceFailed,
+                "purge",
+            );
             return refused(
                 "machine_capacity",
                 "Machine concurrent background-command cap reached",
@@ -767,7 +785,11 @@ impl Manager {
             };
             let mut failed_manifest = manifest;
             failed_manifest.terminal = Some(failed_report);
-            let _ = self.store.write_manifest(&failed_manifest);
+            observe(
+                self.store.write_manifest(&failed_manifest),
+                SignalCode::CowboyBackgroundCommandPersistenceFailed,
+                "manifest",
+            );
             return refused("spawn_failed", &format!("{err:#}"));
         }
 
@@ -792,7 +814,11 @@ impl Manager {
             };
             let mut failed_manifest = manifest;
             failed_manifest.terminal = Some(failed_report);
-            let _ = self.store.write_manifest(&failed_manifest);
+            observe(
+                self.store.write_manifest(&failed_manifest),
+                SignalCode::CowboyBackgroundCommandPersistenceFailed,
+                "manifest",
+            );
             return refused(code, &message);
         }
 
@@ -928,7 +954,12 @@ impl Manager {
                         notify.notify_waiters();
                         return;
                     }
-                    Err(_) => {
+                    Err(error) => {
+                        observe::<()>(
+                            Err(error),
+                            SignalCode::CowboyBackgroundCommandPersistenceFailed,
+                            "poll_terminal",
+                        );
                         tokio::time::sleep(Duration::from_millis(500)).await;
                     }
                 }
@@ -947,7 +978,11 @@ impl Manager {
             if let Some(term) = manifest.terminal.as_mut() {
                 term.cleanup_confirmed = true;
             }
-            let _ = self.store.write_manifest(manifest);
+            observe(
+                self.store.write_manifest(manifest),
+                SignalCode::CowboyBackgroundCommandPersistenceFailed,
+                "manifest",
+            );
             return true;
         }
         false
@@ -963,7 +998,11 @@ impl Manager {
         let _guard = lock.lock().await;
         self.live.lock().jobs.remove(command_id);
         let mut final_report = report;
-        if let Ok(Some(mut manifest)) = self.store.read_manifest(command_id) {
+        if let Ok(Some(mut manifest)) = observed(
+            self.store.read_manifest(command_id),
+            SignalCode::CowboyBackgroundCommandPersistenceFailed,
+            "read_manifest",
+        ) {
             if manifest.terminal.is_some() {
                 return;
             }
@@ -974,7 +1013,11 @@ impl Manager {
                     final_report = updated;
                 }
             }
-            let _ = self.store.write_manifest(&manifest);
+            observe(
+                self.store.write_manifest(&manifest),
+                SignalCode::CowboyBackgroundCommandPersistenceFailed,
+                "manifest",
+            );
         }
         self.emit_event_or(
             events,
@@ -982,7 +1025,11 @@ impl Manager {
                 report: Box::new(final_report),
             },
         );
-        let _ = self.store.gc(unix_ms());
+        observe(
+            self.store.gc(unix_ms()),
+            SignalCode::CowboyBackgroundCommandPersistenceFailed,
+            "gc",
+        );
     }
 
     async fn handle_read(
@@ -1065,7 +1112,11 @@ impl Manager {
                     if let Some(term) = manifest.terminal.as_mut() {
                         term.cleanup_confirmed = true;
                     }
-                    let _ = self.store.write_manifest(&manifest);
+                    observe(
+                        self.store.write_manifest(&manifest),
+                        SignalCode::CowboyBackgroundCommandPersistenceFailed,
+                        "manifest",
+                    );
                     confirmed = true;
                 }
             }
@@ -1109,7 +1160,11 @@ impl Manager {
         };
         report.cleanup_confirmed = true;
         manifest.terminal = Some(report.clone());
-        let _ = self.store.write_manifest(&manifest);
+        observe(
+            self.store.write_manifest(&manifest),
+            SignalCode::CowboyBackgroundCommandPersistenceFailed,
+            "manifest",
+        );
         self.emit_event_or(
             events,
             MachineEvent::BackgroundCommandTerminal {
@@ -1219,7 +1274,11 @@ impl Manager {
                         }
                     }
                 },
-                Err(_) => {}
+                Err(error) => observe::<()>(
+                    Err(error),
+                    SignalCode::CowboyBackgroundCommandPersistenceFailed,
+                    "reconcile_claim",
+                ),
             }
         }
         let mut all_manifests = Vec::new();
@@ -1237,7 +1296,11 @@ impl Manager {
     }
 
     async fn reconcile_entry_for(&self, id: &str) -> Option<ReconcileEntry> {
-        if let Ok(Some(mut manifest)) = self.store.read_manifest(id) {
+        if let Ok(Some(mut manifest)) = observed(
+            self.store.read_manifest(id),
+            SignalCode::CowboyBackgroundCommandPersistenceFailed,
+            "reconcile_read_manifest",
+        ) {
             if manifest.terminal.is_some() {
                 let _ = self.recheck_terminal_cleanup(&mut manifest).await;
                 let term = manifest.terminal.expect("checked is_some above");
@@ -1247,7 +1310,11 @@ impl Manager {
                 let report = res.into_report();
                 manifest.terminal = Some(report);
                 let _ = self.recheck_terminal_cleanup(&mut manifest).await;
-                let _ = self.store.write_manifest(&manifest);
+                observe(
+                    self.store.write_manifest(&manifest),
+                    SignalCode::CowboyBackgroundCommandPersistenceFailed,
+                    "manifest",
+                );
                 let term = manifest.terminal.expect("set above");
                 return Some(ReconcileEntry::Terminal(Box::new(term)));
             }

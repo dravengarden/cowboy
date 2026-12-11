@@ -2813,3 +2813,57 @@ disposition = "info"
 description = "A client action completed"
 fingerprint = ["action", "phase"]
 fields = { action = "string", phase = "string" }
+
+[codes."cowboy.background_command.persistence_failed"]
+level = "error"
+channel = "tracing"
+owner = "components/machine/src/background_commands"
+disposition = "fix"
+description = "Background command record or cleanup operation failed"
+fingerprint = ["phase", "error_kind"]
+fields = { phase = "string", error_kind = "string", reason = "string" }
+
+[codes."cowboy.native_profile.record_failed"]
+level = "error"
+channel = "tracing"
+owner = "components/machine/src/machine_plugins/native_profile"
+disposition = "fix"
+description = "Native profile outcome could not be recorded"
+fingerprint = ["phase", "error_kind"]
+fields = { phase = "string", error_kind = "string", reason = "string" }
+
+[codes."cowboy.crashed_drain.reconcile_failed"]
+level = "error"
+channel = "tracing"
+owner = "components/machine/src/machine_broker/crashed_drain"
+disposition = "fix"
+description = "Crashed worker reconciliation did not establish evidence"
+fingerprint = ["phase", "error_kind"]
+fields = { phase = "string", error_kind = "string", reason = "string" }
+
+[codes."cowboy.provider_vault.failed"]
+level = "error"
+channel = "tracing"
+owner = "components/store/src/provider_service.rs"
+disposition = "fix"
+description = "Provider vault operation failed"
+fingerprint = ["phase", "error_kind"]
+fields = { phase = "string", error_kind = "string", reason = "string" }
+
+[codes."cowboy.machine_handshake.failed"]
+level = "warning"
+channel = "tracing"
+owner = "components/server-runtime/src/server/machine_handshake.rs"
+disposition = "fix"
+description = "Machine connection handshake did not complete"
+fingerprint = ["phase", "error_kind"]
+fields = { phase = "string", error_kind = "string", reason = "string" }
+
+[codes."cowboy.portable_renewal.journal_failed"]
+level = "error"
+channel = "tracing"
+owner = "components/server-accounts/src/server/provider_accounts/usage/portable/renewal.rs"
+disposition = "fix"
+description = "Portable renewal journal could not be read or written"
+fingerprint = ["phase", "error_kind"]
+fields = { phase = "string", error_kind = "string", reason = "string" }

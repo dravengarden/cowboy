@@ -2,6 +2,8 @@
 //! stamp also covers the interval between profile reservation and containment.
 use super::*;
 use crate::cgroup::{ContainmentIdentity, ProcessOwner};
+use crate::failure_signals::observe;
+use signal_codes::SignalCode;
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
@@ -144,7 +146,11 @@ impl MachinePluginStore {
             profile.leader_exited = true;
             profile.process_tree_exited = true;
             profile.login_succeeded = false;
-            let _ = logout::persist(&directory, &profile);
+            observe(
+                logout::persist(&directory, &profile),
+                SignalCode::CowboyNativeProfileRecordFailed,
+                "logout_persist",
+            );
             return Err(error);
         }
         profile
@@ -159,7 +165,11 @@ impl MachinePluginStore {
             profile.leader_exited = true;
             profile.process_tree_exited = true;
             profile.login_succeeded = false;
-            let _ = logout::persist(&directory, &profile);
+            observe(
+                logout::persist(&directory, &profile),
+                SignalCode::CowboyNativeProfileRecordFailed,
+                "logout_persist",
+            );
             return Err(error);
         }
         match spawn() {
@@ -168,7 +178,11 @@ impl MachinePluginStore {
                 profile.leader_exited = true;
                 profile.process_tree_exited = true;
                 profile.login_succeeded = false;
-                let _ = logout::persist(&directory, &profile);
+                observe(
+                    logout::persist(&directory, &profile),
+                    SignalCode::CowboyNativeProfileRecordFailed,
+                    "logout_persist",
+                );
                 Err(error.into())
             }
         }
@@ -280,7 +294,11 @@ impl MachinePluginStore {
                 }
                 record.process_tree_exited = true;
             }
-            let _ = logout::persist(&directory, &profile);
+            observe(
+                logout::persist(&directory, &profile),
+                SignalCode::CowboyNativeProfileRecordFailed,
+                "logout_persist",
+            );
             return Err(error);
         }
         match spawn() {
@@ -289,7 +307,11 @@ impl MachinePluginStore {
                 if let Some(record) = profile.logout.as_mut() {
                     record.process_tree_exited = true;
                 }
-                let _ = logout::persist(&directory, &profile);
+                observe(
+                    logout::persist(&directory, &profile),
+                    SignalCode::CowboyNativeProfileRecordFailed,
+                    "logout_persist",
+                );
                 Err(error.into())
             }
         }
