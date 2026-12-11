@@ -94,7 +94,7 @@ pub(super) fn report_api_failure(phase: &'static str, error: &anyhow::Error) {
     } else if let Some(error) = error.downcast_ref::<serde_json::Error>() {
         format!("json_{:?}", error.classify())
     } else {
-        "diagnostic_operation_failed".into()
+        cowboy::logs::failure_reason(error).into()
     };
     record_failure(SignalCode::CowboySignalDigestFailed, phase, &cause);
 }

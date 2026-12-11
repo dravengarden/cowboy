@@ -340,14 +340,13 @@ pub(super) async fn collect(state: &AppState, day: i64) -> Day {
             });
         append(&mut out, result, "ui");
         let health = state.ui_logs.health();
-        if health.write_failures() > 0
+        if (health.write_failures() > 0
             || health.dropped_batches() > 0
-            || health.maintenance_failures() > 0
+            || health.maintenance_failures() > 0)
+            && let Some(coverage) = out.coverage.last_mut()
         {
-            if let Some(coverage) = out.coverage.last_mut() {
-                coverage.complete = false;
-                coverage.issues.push("ui_writer_reported_loss".into());
-            }
+            coverage.complete = false;
+            coverage.issues.push("ui_writer_reported_loss".into());
         }
     } else {
         out.coverage.push(Coverage::unavailable("ui", "disabled"));
