@@ -3473,3 +3473,44 @@ identify a native WKWebView caret that failed to repaint despite a valid
 Selection. Transition labels describe the observed handoff (clear is the
 send-settlement path; a new same-session editor lifetime is a host swap).
 No Mobile caret changes; #69 remains open.
+
+### Desktop mid-composition stray `i` (2026-12-11)
+
+A real Composer/CM6/Vim browser replay with an inline image and
+`inoremap jj <Esc>` reproduced a stranded romanization letter in the middle
+of an existing document. After an ordinary `ji` candidate committed
+correctly, the final marked fragment `i` arrived on an editable
+`KeyI`/229 (Process) stroke. The candidate-window blur left BODY focused;
+`compositionend` arrived before the final native `beforeinput(insertText)`
+commit. `settleFocusExit` treated BODY as an outside exit as soon as both
+composition flags cleared. The implicit Vim Escape moved the logical
+caret onto the marked `i`. Returning native focus was redirected to the
+Normal sink, which canceled the final commit. The next already-targeted
+editable KeyI was interpreted as Normal `i`; the next Chinese candidate
+landed before the abandoned mark. The failing Chromium replay's document
+ended with `前缀机机i后缀` instead of `前缀机试机后缀`. The letter was
+native preedit, not text inserted by the programmatic Vim `i` command or
+the explicit `jj` slice-restoration path.
+
+**Fix:** `desktop/vim/vimFocusExit.ts` makes the exit decision per editor.
+Capture a native-owned blur at the event boundary; hold known focus exits
+through the existing 50 ms IME commit fence. BODY with no new focus
+destination is not an exit even after that fence expires: wait for actual
+focusin or destruction, not a timeout that guesses Normal. A returning
+editable keeps its native selection (no caret repair or refocus in the
+handoff). A real destination still gets the previous policy: preserve mode
+for a workspace-region hop, normalize for a true exit, never steal focus.
+Explicit IME `jj` abort clears the fence and retains its slice-restoration
+and sink handoff. Ordinary Latin `i` is not filtered; no composition
+text is rewritten to hide symptoms.
+
+The deterministic regression replays both blur/end orders, actual DOM
+mutations via CM6's input observer, a late candidate commit, resumed
+Pinyin, a real outside destination and explicit `jj`/literal `i` input.
+The unit focus tests additionally guard the native selection, imperative
+Insert, workspace preservation and delayed concrete destination. Browser
+event replays demonstrate this application fault; they are not a capture
+of the owner's physical macOS input method. Do not claim physical OS IME
+acceptance from Chromium or Firefox. The fix is contained in the
+Desktop-only Vim runtime; no Mobile/touch extensions, contenteditable
+attributes, Obsidian-derived editing, or #69 caret paths changed.
