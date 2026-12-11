@@ -1,3 +1,4 @@
+import { runComposerImeBrowserConformance } from "./desktop/vim/composerImeBrowserConformance";
 import { reachableControl, runPromptBrowserConformance } from "./desktop/prompt/promptBrowserConformance";
 import { checkInputVim } from "./desktop/inputVimBrowserConformance";
 import { checkImeShortcutChrome } from "./desktop/imeShortcutBrowserConformance";
@@ -50,7 +51,7 @@ import type { SessionMeta } from "./protocol";
 import type { QueuedMessage } from "./store/types";
 import { rt, setInteractiveState } from "./store/state";
 
-export { runDraftQueueLifecycleBrowserConformance };
+export { runComposerImeBrowserConformance, runDraftQueueLifecycleBrowserConformance };
 
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 35));
 async function waitForMenuClose(): Promise<void> {
@@ -972,6 +973,7 @@ export async function runDesktopComposerBrowserConformance(
     results.push(await checkDeliveryPicker());
     results.push(await checkDraftKeyboard());
     results.push(await checkInputVim());
+    results.push(...(await runComposerImeBrowserConformance()));
     results.push(await checkPromptSuggestion());
     results.push(...(await runPromptBrowserConformance()));
     results.push(...(await runDraftQueueLifecycleBrowserConformance()));

@@ -39,6 +39,7 @@ const BODY_KEYS = {
   "/keeper-task-ack": ["generation,id,nativeTaskId,owner"],
   "/task-bind": ["id,nativeTaskId,ownerSessionId,toolUseId"],
   "/task-mirror-state": ["id,nativeTaskId"],
+  "/task-mirror-stop": ["id,nativeTaskId"],
   "/task-mirror-stop-ack": ["id,nativeTaskId"],
   "/task-deadline": ["id"],
   "/agent": ["agentId,outputFile,owner,toolUseId"],
@@ -109,7 +110,15 @@ async function transcriptCopy(path, root) {
 
 export async function startModBridge(
   tools,
-  { waitMs = 1000, permissions, transcriptRoot, onReady, diagnostics, readTurnNonce } = {},
+  {
+    waitMs = 1000,
+    permissions,
+    transcriptRoot,
+    onReady,
+    diagnostics,
+    readTurnNonce,
+    stopTaskMirror,
+  } = {},
 ) {
   const directory = await mkdtemp("/tmp/cowboy-claude-mod-");
   await chmod(directory, 0o700);
@@ -621,6 +630,10 @@ export async function startModBridge(
         answer(200, { state: tools.taskMirrorState(call.id, call.nativeTaskId) });
         return;
       }
+      if (request.url === "/task-mirror-stop") {
+        answer(200, { acknowledged: (await stopTaskMirror?.(call)) === true });
+        return;
+      }
       if (request.url === "/task-mirror-stop-ack") {
         await tools.acknowledgeTaskMirrorStop(call.id, call.nativeTaskId);
         answer(200, { acknowledged: true });
@@ -630,8 +643,8 @@ export async function startModBridge(
         // Native stopped the task standing for this command at its
         // background deadline: the command stops too.
         // Stopped only when the target confirmed it; pending ids are not.
-        const pending = await tools.cancelTasks([call.id]).catch(() => null);
-        answer(200, { stopped: Array.isArray(pending) && !pending.length });
+        const stopped = await tools.stopAtNativeDeadline(call.id).catch(() => false);
+        answer(200, { stopped });
         return;
       }
       if (request.url === "/task-wait") {

@@ -76,14 +76,10 @@ export function keeperMirrorHooks(nonceFile) {
       if (typeof nativeTaskId !== "string" || !nativeTaskId) {
         throw new Error("Target termination is unconfirmed");
       }
+      // The launcher's shared stop_task flight replies successfully only
+      // after persisting the mirror acknowledgement. That is the receipt,
+      // even if the automatic or model stop owned the native request.
       await stopNative(nativeTaskId);
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const committed = await post(file, "/keeper-task-ack", { ...target, nativeTaskId }).catch(
-          () => null,
-        );
-        if (committed?.acknowledged === true) return;
-      }
-      throw new Error("Native stop receipt is unconfirmed");
     },
   };
 }
