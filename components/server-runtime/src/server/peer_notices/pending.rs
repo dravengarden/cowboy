@@ -480,7 +480,7 @@ impl GoalReplay {
         } else {
             let store =
                 store.ok_or_else(|| anyhow::anyhow!("goal evidence is outside the hot window"))?;
-            flush_prompt_evidence(hub).await?;
+            flush_prompt_evidence(hub, target).await?;
             next.read_durable(store, target, through, &mut checkpoint)
                 .await?;
         }

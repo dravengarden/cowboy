@@ -661,6 +661,82 @@ async fn store_writer_insert_retry_and_terminal_conflict_do_not_stall_peers() {
 }
 
 #[tokio::test]
+async fn scoped_prompt_evidence_does_not_bypass_a_global_predecessor() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect("sqlite::memory:", dir.path().to_owned())
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    store
+        .insert_session(&test_session_meta("sess-target"))
+        .await
+        .unwrap();
+    store
+        .execute_sql_for_test(
+            "CREATE TRIGGER test_global_setting_fault BEFORE INSERT ON settings
+         BEGIN SELECT RAISE(ABORT, 'simulated unavailable global write'); END;",
+        )
+        .await
+        .unwrap();
+    let health = Arc::new(PersistenceHealth::default());
+    let (tx, rx) = crate::core::StoreSink::channel(64, health.clone());
+    let hub = crate::core::Hub::with_store(Some(tx.clone()));
+    let (stop, shutdown) = tokio::sync::watch::channel(false);
+    let writer = tokio::spawn(background_jobs::run_store_writer_with_acks(
+        store.clone(),
+        rx,
+        health,
+        shutdown,
+        Some(hub.store_ack_sink()),
+    ));
+    // Fork topology remains a global ordering dependency even when the
+    // setting key names the target Session.
+    assert!(tx.send(StoreWrite::PutSetting {
+        key: "session_fork:sess-target".into(),
+        value: serde_json::json!({"ok": true})
+    }));
+    assert!(tx.send(StoreWrite::AppendEvent(Envelope {
+        session_id: "sess-target".into(),
+        seq: 1,
+        cmid: None,
+        event: Event::TurnEnd {
+            stop_reason: "end_turn".into(),
+            usage: None
+        },
+    })));
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            hub.session_store_barrier("sess-target").unwrap()
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .is_err()
+    );
+    store
+        .execute_sql_for_test("DROP TRIGGER test_global_setting_fault")
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            hub.session_store_barrier("sess-target").unwrap()
+        )
+        .await
+        .unwrap()
+        .unwrap(),
+        Ok(true)
+    );
+    assert_eq!(
+        store.get_setting("session_fork:sess-target").await.unwrap(),
+        Some(serde_json::json!({"ok": true}))
+    );
+    stop.send(true).unwrap();
+    writer.await.unwrap();
+}
+
+#[tokio::test]
 async fn store_writer_clear_commits_while_unrelated_lane_is_unavailable() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("store-clear-fifo.sqlite3");
@@ -827,6 +903,7 @@ async fn store_writer_quarantines_conflicting_session_so_existing_row_is_never_m
     }));
     assert!(tx.send(StoreWrite::InsertSession(Box::new(peer))));
     assert!(tx.send(StoreWrite::Barrier {
+        session_id: None,
         ack_id: Some(barrier_id),
     }));
 
@@ -1043,7 +1120,10 @@ async fn store_writer_never_drops_writes_on_unclassified_global_db_fault() {
     // Drive > MAX_FK_HEAD_FAILURES barrier drains while the global fault is active.
     for _ in 0..5 {
         let (bid, brx) = acks.allocate();
-        assert!(tx.send(StoreWrite::Barrier { ack_id: Some(bid) }));
+        assert!(tx.send(StoreWrite::Barrier {
+            session_id: None,
+            ack_id: Some(bid)
+        }));
         let res = tokio::time::timeout(std::time::Duration::from_secs(5), brx)
             .await
             .expect("barrier returned")
@@ -1058,6 +1138,7 @@ async fn store_writer_never_drops_writes_on_unclassified_global_db_fault() {
         .expect("drop fault trigger");
     let (ok_bid, ok_brx) = acks.allocate();
     assert!(tx.send(StoreWrite::Barrier {
+        session_id: None,
         ack_id: Some(ok_bid),
     }));
     let ok_res = tokio::time::timeout(std::time::Duration::from_secs(10), ok_brx)
@@ -1127,7 +1208,10 @@ async fn freeze_lineage_prefix_fails_ack_when_target_session_events_were_dropped
     // before FreezeLineagePrefix even arrives.
     for _ in 0..3 {
         let (bid, brx) = acks.allocate();
-        assert!(tx.send(StoreWrite::Barrier { ack_id: Some(bid) }));
+        assert!(tx.send(StoreWrite::Barrier {
+            session_id: None,
+            ack_id: Some(bid)
+        }));
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), brx)
             .await
             .expect("barrier returned");
@@ -1145,6 +1229,19 @@ async fn freeze_lineage_prefix_fails_ack_when_target_session_events_were_dropped
     assert!(
         freeze_res.is_err(),
         "FreezeLineagePrefix must fail when target session's prefix events were dropped as poisoned"
+    );
+    let (evidence_id, evidence_rx) = acks.allocate();
+    assert!(tx.send(StoreWrite::Barrier {
+        session_id: Some("sess-ghost".to_owned()),
+        ack_id: Some(evidence_id),
+    }));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), evidence_rx)
+            .await
+            .expect("evidence fence returned")
+            .expect("evidence channel open")
+            .is_err(),
+        "a scoped evidence read must not acknowledge an already-lost target write"
     );
 
     // Also verify a coalesced multi-session Events unit where EVERY session is
@@ -1948,6 +2045,7 @@ async fn scoped_writer_handler_contract(url: Option<&str>) {
     );
     let (barrier_id, barrier_rx) = acks.allocate();
     assert!(sink.send(StoreWrite::Barrier {
+        session_id: None,
         ack_id: Some(barrier_id)
     }));
     assert!(
@@ -1971,7 +2069,10 @@ async fn scoped_writer_handler_contract(url: Option<&str>) {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let (id, result) = acks.allocate();
-            assert!(sink.send(StoreWrite::Barrier { ack_id: Some(id) }));
+            assert!(sink.send(StoreWrite::Barrier {
+                session_id: None,
+                ack_id: Some(id)
+            }));
             if result.await.unwrap().is_ok() {
                 break;
             }

@@ -331,7 +331,10 @@ async fn saturated_lane_preserves_accepted_intents_and_independent_capacity() {
         matches!(receiver.recv_ready().await, Some(StoreWrite::UpdateTitle { session_id, .. }) if session_id == "b")
     );
     assert_eq!(health.pending(), 2);
-    assert!(sink.send(StoreWrite::Barrier { ack_id: None }));
+    assert!(sink.send(StoreWrite::Barrier {
+        session_id: None,
+        ack_id: None
+    }));
     assert!(sink.send(title("b", "after barrier")));
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(5), receiver.recv_ready())

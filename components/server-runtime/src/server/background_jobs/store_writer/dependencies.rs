@@ -224,7 +224,8 @@ impl PendingQueue {
         reducer: &mut EventReducer,
         acks: Option<&crate::core::StoreAckSink>,
     ) -> DrainResult {
-        self.drain_prioritizing(store, reducer, acks, None).await
+        self.drain_prioritizing(store, reducer, acks, None, false)
+            .await
     }
 
     pub(super) async fn drain_barrier(
@@ -235,8 +236,29 @@ impl PendingQueue {
         session: Option<&str>,
     ) -> DrainResult {
         let priority = session.map_or(Dependencies::Global, Dependencies::one);
-        self.drain_prioritizing(store, reducer, acks, Some(&priority))
+        self.drain_prioritizing(store, reducer, acks, Some(&priority), false)
             .await
+    }
+
+    /// A cold prompt-evidence read must not wait for independent lanes.
+    /// Retain global ordering whenever a topology/service write is pending;
+    /// those writes (and their predecessors) can affect the target.
+    pub(super) async fn flush_session_evidence(
+        &mut self,
+        store: &Store,
+        reducer: &mut EventReducer,
+        acks: Option<&crate::core::StoreAckSink>,
+        session_id: &str,
+    ) -> bool {
+        let priority = Dependencies::one(session_id);
+        let drain = self
+            .drain_prioritizing(store, reducer, acks, Some(&priority), true)
+            .await;
+        drain.priority_ok
+            && !self.is_quarantined(session_id)
+            && !self.has_uncommitted_for(session_id)
+            && !self.lost_writes_before(session_id, 0)
+            && !drain.dropped_sessions.contains(session_id)
     }
 
     async fn drain_prioritizing(
@@ -245,14 +267,33 @@ impl PendingQueue {
         reducer: &mut EventReducer,
         acks: Option<&crate::core::StoreAckSink>,
         priority: Option<&Dependencies>,
+        evidence_only: bool,
     ) -> DrainResult {
         let mut all_ok = true;
+        let mut priority_ok = true;
+        // Without a global predecessor, split independent batches and leave
+        // unrelated writes for the ordinary drain after the read fence.
+        let isolate = evidence_only
+            && !self
+                .units
+                .iter()
+                .any(|unit| unit.dependencies() == Dependencies::Global);
         let mut blocked = Dependencies::empty();
         let mut dropped_sessions = HashSet::new();
         let mut index = 0;
         while index < self.units.len() {
             let scope = self.units[index].dependencies();
             let explicit_flush = priority.is_some_and(|priority| priority.intersects(&scope));
+            if isolate {
+                if !explicit_flush {
+                    index += 1;
+                    continue;
+                }
+                if self.units[index].splittable() {
+                    self.partition_at(index);
+                    continue;
+                }
+            }
             if blocked.intersects(&scope) || (!explicit_flush && !self.retry_state.ready(&scope)) {
                 if self.units[index].splittable() {
                     self.partition_at(index);
@@ -261,6 +302,7 @@ impl PendingQueue {
                 blocked.include(&scope);
                 index += 1;
                 all_ok = false;
+                priority_ok &= !explicit_flush;
                 continue;
             }
             let mut unit = self.units.remove(index).expect("pending index");
@@ -279,6 +321,7 @@ impl PendingQueue {
                 continue;
             }
             all_ok &= attempt.healthy;
+            priority_ok &= !explicit_flush || attempt.healthy;
             for (id, min_seq) in attempt.dropped {
                 dropped_sessions.insert(id.clone());
                 self.record_dropped_session(id, min_seq);
@@ -301,6 +344,7 @@ impl PendingQueue {
         self.retry_state.retain_pending(&self.units);
         DrainResult {
             all_ok: all_ok && self.units.is_empty(),
+            priority_ok,
             dropped_sessions,
         }
     }

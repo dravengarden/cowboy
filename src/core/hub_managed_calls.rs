@@ -716,20 +716,6 @@ impl Hub {
             .contains(&(session_id.to_owned(), completion_id.to_owned()))
     }
 
-    /// Clone handle to the FIFO store-write acknowledgement registry.
-    /// Does not retain `store_tx`, so holding it inside `run_store_writer` never
-    /// creates a shutdown reference cycle.
-    #[must_use]
-    pub fn store_ack_sink(&self) -> StoreAckSink {
-        self.inner.store_acks.clone()
-    }
-
-    /// Whether a durable store writer is wired to this `Hub`.
-    #[must_use]
-    pub fn has_store_writer(&self) -> bool {
-        self.inner.store_tx.is_some()
-    }
-
     /// Whether the queue dispatcher is wired to this `Hub`.
     #[must_use]
     pub fn has_dispatch_tx(&self) -> bool {
@@ -788,9 +774,20 @@ impl Hub {
     /// Acknowledged once every store write admitted before it was applied.
     /// `None` without a store writer (nothing is durable to wait for).
     pub fn store_barrier(&self) -> Option<StoreAckRx> {
+        self.evidence_barrier(None)
+    }
+
+    /// Read-only fence for a cold Session evidence lookup. Independent
+    /// failed Session lanes do not invalidate the target's committed writes.
+    pub fn session_store_barrier(&self, session_id: &str) -> Option<StoreAckRx> {
+        self.evidence_barrier(Some(session_id.to_owned()))
+    }
+
+    fn evidence_barrier(&self, session_id: Option<String>) -> Option<StoreAckRx> {
         let tx = self.inner.store_tx.as_ref()?;
         let (ack_id, rx) = self.inner.store_acks.allocate();
         if !tx.send(StoreWrite::Barrier {
+            session_id,
             ack_id: Some(ack_id),
         }) {
             self.inner.store_acks.cancel(ack_id);

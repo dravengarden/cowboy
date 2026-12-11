@@ -133,8 +133,8 @@ impl StoreWrite {
             | StoreWrite::DeleteWakeup { session_id } => Some(session_id),
             StoreWrite::RecordTurnCompletion(row) => Some(&row.session_id),
             StoreWrite::PutSetting { key, .. } => super::settings_keys::session_setting_id(key),
-            StoreWrite::Barrier { .. }
-            | StoreWrite::UpdateWorkspaceOrder { .. }
+            StoreWrite::Barrier { session_id, .. } => session_id.as_deref(),
+            StoreWrite::UpdateWorkspaceOrder { .. }
             | StoreWrite::UpdateSessionOrder { .. }
             | StoreWrite::ReplaceSessionFolders { .. }
             | StoreWrite::UpdateSessionPlacement { .. }
@@ -178,6 +178,22 @@ impl StoreWrite {
             }
             _ => self.persistence_session_id(),
         }
+    }
+}
+
+impl super::Hub {
+    /// Clone handle to the FIFO store-write acknowledgement registry.
+    /// Does not retain `store_tx`, so holding it inside `run_store_writer` never
+    /// creates a shutdown reference cycle.
+    #[must_use]
+    pub fn store_ack_sink(&self) -> super::StoreAckSink {
+        self.inner.store_acks.clone()
+    }
+
+    /// Whether a durable store writer is wired to this `Hub`.
+    #[must_use]
+    pub fn has_store_writer(&self) -> bool {
+        self.inner.store_tx.is_some()
     }
 }
 

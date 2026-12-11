@@ -594,11 +594,6 @@ async fn apply_non_event_write(
     }
     let outcome = retry_store_write_classified(store, write).await;
     let succeeded = outcome == NonEventWriteOutcome::Committed;
-    if let StoreWrite::Barrier { ack_id: Some(id) } = write
-        && let Some(acks) = acks
-    {
-        acks.complete(*id, Ok(true));
-    }
     if let StoreWrite::UpdatePending {
         ack_id: Some(id), ..
     } = write

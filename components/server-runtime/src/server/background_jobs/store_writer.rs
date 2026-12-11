@@ -724,6 +724,7 @@ enum PendingUnit {
 
 struct DrainResult {
     all_ok: bool,
+    priority_ok: bool,
     dropped_sessions: HashSet<String>,
 }
 
@@ -1250,18 +1251,29 @@ async fn apply_store_batch_with_acks(
                     }
                 }
             }
-            StoreWrite::Barrier { ack_id } => {
-                let all_durable = queue.drain_barrier(store, reducer, acks, None).await.all_ok
-                    && queue.is_empty();
-                ok &= all_durable;
+            StoreWrite::Barrier { session_id, ack_id } => {
+                let (settled, failure) = if let Some(session_id) = session_id {
+                    (
+                        queue
+                            .flush_session_evidence(store, reducer, acks, &session_id)
+                            .await,
+                        "Pending Session evidence could not be confirmed",
+                    )
+                } else {
+                    (
+                        queue.drain_barrier(store, reducer, acks, None).await.all_ok
+                            && queue.is_empty(),
+                        "Pending store writes could not be persisted before barrier",
+                    )
+                };
+                ok &= settled;
                 if let (Some(id), Some(acks)) = (ack_id, acks) {
                     acks.complete(
                         id,
-                        if all_durable {
+                        if settled {
                             Ok(true)
                         } else {
-                            Err("Pending store writes could not be persisted before barrier"
-                                .to_owned())
+                            Err(failure.to_owned())
                         },
                     );
                 }

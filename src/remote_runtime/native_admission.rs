@@ -2748,7 +2748,10 @@ mod tests {
                     crate::core::StoreWrite::PutSetting { key, value } => {
                         store_for_writer.put_setting(&key, &value).await.unwrap();
                     }
-                    crate::core::StoreWrite::Barrier { ack_id: Some(id) } => {
+                    crate::core::StoreWrite::Barrier {
+                        session_id: None,
+                        ack_id: Some(id),
+                    } => {
                         acks.complete(id, Ok(true));
                     }
                     _ => {}

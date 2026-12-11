@@ -1312,9 +1312,11 @@ pub struct HubMemoryStats {
 /// [`crate::store::Store`] call.
 #[derive(Debug, Clone, Serialize)]
 pub enum StoreWrite {
-    /// Writes nothing. Acknowledged once every write admitted before it was
-    /// applied: a reply that must not precede durability waits for it.
+    /// Writes nothing. Fence all preceding writes for None, or the target
+    /// Session and its ordering dependencies for a cold evidence read.
     Barrier {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
         #[serde(skip)]
         ack_id: Option<u64>,
     },

@@ -408,14 +408,14 @@ impl From<PromptProgress> for ResolvedProgress {
 }
 
 /// A cold read must cross the write-behind fence, including events already
-/// taken from the queue but not yet committed by the writer. The Hub has no
-/// per-session commit watermark, so conservatively fence any durable fallback.
-async fn flush_prompt_evidence(hub: &Hub) -> anyhow::Result<()> {
+/// taken from the queue but not yet committed by the writer. Fence the
+/// target Session and its dependencies, not unrelated Session writes.
+async fn flush_prompt_evidence(hub: &Hub, target: &str) -> anyhow::Result<()> {
     if !hub.has_store_writer() {
         return Ok(());
     }
     let barrier = hub
-        .store_barrier()
+        .session_store_barrier(target)
         .ok_or_else(|| anyhow::anyhow!("prompt evidence barrier unavailable"))?;
     match tokio::time::timeout(Duration::from_secs(5), barrier).await {
         Ok(Ok(Ok(true))) => Ok(()),
@@ -497,7 +497,7 @@ async fn read_prompt_progress(
         return Ok(PromptProgress::Unknown.into());
     };
     let through = hub.last_event_seq(target);
-    flush_prompt_evidence(hub).await?;
+    flush_prompt_evidence(hub, target).await?;
     let evidence = store.prompt_turn_evidence(target, prompt).await?;
     let open = if let Some(evidence) = evidence {
         match evidence.boundary {
@@ -1717,8 +1717,32 @@ pub(super) mod tests {
         store.migrate().await.unwrap();
         let meta = crate::store::fixtures::session("peer");
         store.insert_session(&meta).await.unwrap();
+        store
+            .insert_session(&crate::store::fixtures::session("blocked"))
+            .await
+            .unwrap();
+        // Keep an unrelated write lane durably unavailable until *after* the
+        // watch resolves. A global barrier would refuse to acknowledge this
+        // otherwise complete target turn.
+        store
+            .execute_sql_for_test(
+                "CREATE TRIGGER peer_unrelated_write_fault BEFORE INSERT ON events
+             WHEN NEW.session_id = 'blocked'
+             BEGIN SELECT RAISE(ABORT, 'unrelated session unavailable'); END;",
+            )
+            .await
+            .unwrap();
         let health = Arc::new(crate::core::PersistenceHealth::default());
         let (sink, writes) = crate::core::StoreSink::channel(LONG_TOOL_COUNT * 2, health.clone());
+        assert!(sink.send(crate::core::StoreWrite::AppendEvent(Envelope {
+            session_id: "blocked".into(),
+            seq: 1,
+            cmid: None,
+            event: Event::TurnEnd {
+                stop_reason: "end_turn".into(),
+                usage: None
+            },
+        })));
         let hub = Hub::with_store(Some(sink));
         assert!(hub.project_persisted_session(meta));
         hub.hydrate_prompt_dispatches(vec![persisted_dispatch(&store, "peer").await]);
@@ -1780,8 +1804,29 @@ pub(super) mod tests {
                 usage: None,
             })
         );
+        // The failed peer was not discarded or acknowledged by this read.
+        assert!(
+            hub.session_store_barrier("blocked")
+                .unwrap()
+                .await
+                .unwrap()
+                .is_err()
+        );
+        store
+            .execute_sql_for_test("DROP TRIGGER peer_unrelated_write_fault")
+            .await
+            .unwrap();
+        assert_eq!(
+            hub.session_store_barrier("blocked").unwrap().await.unwrap(),
+            Ok(true)
+        );
         stop.send(true).unwrap();
         writer.await.unwrap();
+        assert!(
+            store.load_all().await.unwrap().into_iter().any(
+                |row| row.meta.id == "blocked" && row.events.iter().any(|event| event.seq == 1)
+            )
+        );
     }
 
     #[tokio::test]
@@ -1849,7 +1894,11 @@ pub(super) mod tests {
                 while let Some(write) = writes.recv().await {
                     match write {
                         StoreWrite::AppendEvent(event) => pending.push(event),
-                        StoreWrite::Barrier { ack_id: Some(id) } => {
+                        StoreWrite::Barrier {
+                            session_id: Some(session_id),
+                            ack_id: Some(id),
+                        } => {
+                            assert_eq!(session_id, "peer");
                             if !pending.is_empty() {
                                 store
                                     .upsert_event_batch(&pending, &std::collections::HashMap::new())

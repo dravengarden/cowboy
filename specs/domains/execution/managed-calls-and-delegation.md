@@ -127,10 +127,12 @@ Source: `components/server-runtime/src/server/swarms/reconcile.rs`,
 ### req-rdx9ea: Watch recovery uses the original prompt and durable turn facts
 
 Resolve watched prompt progress from current Hub evidence first; when that
-is insufficient, wait for the bounded write-behind barrier and consult
-Store echo/dispatch/turn evidence, including full final text and tool-call
-count beyond the retained tail. A transient Store failure delays observation,
-not fabricates Unknown or Finished. Restart re-arms known queued/running
+is insufficient, wait for the bounded write-behind barrier for the target
+Session and its ordering dependencies, then consult Store echo/dispatch/turn
+evidence, including full final text and tool-call count beyond the retained
+tail. An independent failed Session lane does not invalidate a confirmed
+target turn. Failed, lost or unacknowledged target evidence delays
+observation; never fabricate Unknown or Finished. Restart re-arms known queued/running
 work using the original deadline and Session identity; preserve exact notice
 and dispatch IDs and already-settled results. A recycled Session ID, an
 expired watch or unmatched turn cannot authorize replay.
@@ -148,6 +150,9 @@ Source: `components/server-runtime/src/server/peer_notices.rs`,
 
 - Verified-by: `test:components/server-runtime/src/server/peer_notices.rs::peer_watch_live_long_turn_waits_for_durable_reply_and_tools`
 - Verified-by: `test:components/server-runtime/src/server/peer_notices.rs::peer_notice_prompt_progress_reads_a_finished_reply_after_restore`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices.rs::peer_notice_prompt_progress_retries_a_turn_end_racing_the_durable_read`
+- Verified-by: `test:components/server-runtime/src/server/store_writer_tests.rs::freeze_lineage_prefix_fails_ack_when_target_session_events_were_dropped_as_poisoned`
+- Verified-by: `test:components/server-runtime/src/server/store_writer_tests.rs::scoped_prompt_evidence_does_not_bypass_a_global_predecessor`
 - Verified-by: `test:components/server-runtime/src/server/peer_notices/recovery.rs::peer_watch_rearms_a_restored_running_or_queued_prompt`
 - Verified-by: `test:components/server-runtime/src/server/peer_notices/recovery.rs::peer_watch_recovery_and_live_poll_defer_failed_reads_then_finish_from_store`
 - Verified-by: `test:components/server-runtime/src/server/peer_notices/recovery.rs::peer_watch_recovery_refuses_a_recycled_session_id`

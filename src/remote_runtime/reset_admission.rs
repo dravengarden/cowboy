@@ -2990,7 +2990,10 @@ mod tests {
                     | crate::core::StoreWrite::MarkReloadStopAttempted {
                         ack_id: Some(id), ..
                     }
-                    | crate::core::StoreWrite::Barrier { ack_id: Some(id) }
+                    | crate::core::StoreWrite::Barrier {
+                        session_id: None,
+                        ack_id: Some(id),
+                    }
                     | crate::core::StoreWrite::RollbackProvider {
                         ack_id: Some(id), ..
                     } => {

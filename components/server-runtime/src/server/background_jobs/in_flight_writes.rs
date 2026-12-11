@@ -11,7 +11,7 @@ pub(super) fn store_write_session_id(write: &StoreWrite) -> Option<&str> {
 
 pub(super) fn store_write_ack_id(write: &StoreWrite) -> Option<u64> {
     match write {
-        StoreWrite::Barrier { ack_id }
+        StoreWrite::Barrier { ack_id, .. }
         | StoreWrite::ClearEvents { ack_id, .. }
         | StoreWrite::FreezeLineagePrefix { ack_id, .. }
         | StoreWrite::UpdatePending { ack_id, .. }
