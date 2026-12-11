@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use std::time::Duration;
 
-use super::codex_transport::{
+use super::prompt::{
     TRANSLATION_SYSTEM_PROMPT, estimate_tokens, format_batch_prompt, parse_translations_json,
 };
 use super::route::RouteIdentity;
@@ -33,6 +33,17 @@ pub async fn translate_via_openai_compat(
         return Err(TranslateError::MissingApiKey(route.provider_kind.clone()));
     };
     let endpoint = format!("{}/chat/completions", route.base_url.trim_end_matches('/'));
+    translate_at(route, &endpoint, &api_key, target_lang, blocks).await
+}
+
+/// One chat-completions request to `endpoint` with `api_key`.
+pub async fn translate_at(
+    route: &RouteIdentity,
+    endpoint: &str,
+    api_key: &str,
+    target_lang: &str,
+    blocks: &[BlockInput],
+) -> Result<UpstreamBatchResult, TranslateError> {
     let mut body = json!({
         "model": route.model,
         "temperature": 0,
@@ -54,15 +65,17 @@ pub async fn translate_via_openai_compat(
         .map_err(|e| TranslateError::Upstream(format!("http client init failed: {e}")))?;
 
     let response = client
-        .post(&endpoint)
+        .post(endpoint)
         .bearer_auth(api_key)
         .json(&body)
         .send()
         .await
         .map_err(|e| TranslateError::Upstream(format!("translation request failed: {e}")))?;
 
+    // An API key is never refreshed: a 401 means the configured key was
+    // rejected, which only a new key fixes.
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(TranslateError::AuthRefreshRequired);
+        return Err(TranslateError::InvalidApiKey(route.provider_kind.clone()));
     }
     if !response.status().is_success() {
         let status = response.status();
@@ -86,5 +99,6 @@ pub async fn translate_via_openai_compat(
     Ok(UpstreamBatchResult {
         translations,
         tokens_used,
+        machine_id: None,
     })
 }
