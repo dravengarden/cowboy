@@ -354,14 +354,6 @@ impl Interval {
             end,
             true,
         );
-        // The used gauge doubles as a periodic observation marker. Do not
-        // claim a full export interval when a pool started mid-window or
-        // the sampler/exporter missed scheduled observations.
-        let observed = self.drains == 5
-            && self.unobserved == 0
-            && (295..=305).contains(&self.sample.sampled_seconds)
-            && self.sample.observed_seconds == self.sample.sampled_seconds
-            && (295_000_000_000..=305_000_000_000).contains(&end.saturating_sub(start));
         for (state, value) in [("used", self.sample.used), ("idle", self.sample.idle)] {
             let mut a = attrs(namespace);
             a.extend([
@@ -369,25 +361,13 @@ impl Interval {
                 text("db.client.connection.pool.name", namespace),
             ]);
             if state == "used" {
-                a.push(text(
-                    "sqlite.observation.complete",
-                    if observed { "true" } else { "false" },
+                a.extend(observation_attributes(
+                    self.drains,
+                    self.unobserved,
+                    &self.sample,
+                    end.saturating_sub(start),
+                    self.peak_hold.as_ref(),
                 ));
-                for (key, seconds) in [
-                    (
-                        "sqlite.observation.sampled_seconds",
-                        self.sample.sampled_seconds,
-                    ),
-                    (
-                        "sqlite.observation.observed_seconds",
-                        self.sample.observed_seconds,
-                    ),
-                ] {
-                    a.extend(super::data::scalar(key, &serde_json::json!(seconds)));
-                }
-                if let Some(peak) = &self.peak_hold {
-                    a.extend(peak_hold_attributes(peak));
-                }
             }
             number(
                 "db.client.connection.count",
@@ -427,6 +407,39 @@ impl Interval {
             }
         }
     }
+}
+
+/// The used gauge doubles as a periodic observation marker. Do not claim
+/// a complete interval when a pool started mid-window or missed samples.
+fn observation_attributes(
+    drains: u64,
+    unobserved: u64,
+    sample: &sqlite_observe::PoolSample,
+    span_ns: u64,
+    peak: Option<&sqlite_observe::Outlier>,
+) -> Vec<KeyValue> {
+    let observed = drains == 5
+        && unobserved == 0
+        && (295..=305).contains(&sample.sampled_seconds)
+        && sample.observed_seconds == sample.sampled_seconds
+        && (295_000_000_000..=305_000_000_000).contains(&span_ns);
+    let mut attributes = vec![text(
+        "sqlite.observation.complete",
+        if observed { "true" } else { "false" },
+    )];
+    for (key, seconds) in [
+        ("sqlite.observation.sampled_seconds", sample.sampled_seconds),
+        (
+            "sqlite.observation.observed_seconds",
+            sample.observed_seconds,
+        ),
+    ] {
+        attributes.extend(super::data::scalar(key, &serde_json::json!(seconds)));
+    }
+    if let Some(peak) = peak {
+        attributes.extend(peak_hold_attributes(peak));
+    }
+    attributes
 }
 
 /// Only the completed holder's own identity and numeric timing breakdown.
