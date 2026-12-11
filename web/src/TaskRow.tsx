@@ -26,7 +26,7 @@ import { openBackgroundTask } from "./backgroundTaskInspectorState";
 import { desktopRowFocusSx } from "./desktop/DesktopEmbeddedControl";
 import { Kbd } from "./Kbd";
 import { SubagentStopConfirm, taskChipColor } from "./SubagentCard";
-import { glyphSize } from "./surface/desktopSize";
+import { TRANSCRIPT_FIRST_LINE_GLYPH_SX, TRANSCRIPT_GLYPH_BOX_SX, TRANSCRIPT_LEADING } from "./transcript/transcriptRowChrome";
 import { SUBAGENT_STOP_KEY, type DisplayGroup, type SubagentTone } from "./subagents";
 import { compactTaskChipLabel, taskHeadline } from "./tasks/taskTree";
 import { toolCardIconColor, toolCardStatusSx } from "./toolBreath";
@@ -204,10 +204,13 @@ const TASK_ROW_OPEN_SX = {
   flex: 1,
   minWidth: 0,
   alignSelf: "stretch",
-  justifyContent: "flex-start",
+  display: "grid",
+  gridTemplateColumns: `${TRANSCRIPT_LEADING.size} minmax(0, 1fr)`,
+  alignItems: "start",
+  alignContent: "center",
   textAlign: "left",
-  gap: 0.875,
-  pl: 1.25,
+  gap: TRANSCRIPT_LEADING.gap,
+  pl: TRANSCRIPT_LEADING.cardInset,
   py: 0.625,
   borderRadius: "inherit",
   "&:focus-visible": desktopRowFocusSx(),
@@ -297,15 +300,14 @@ export const TaskRow = memo(function TaskRow({
           openBackgroundTask(sessionId, task.key, "row", event.currentTarget)}
         sx={TASK_ROW_OPEN_SX}
       >
-        <Icon
-          sx={(theme) => ({
-            fontSize: glyphSize(17),
-            color: taskLeadingIconColor(tone, theme),
-            flexShrink: 0,
-            transition: `color ${UI_MOTION.instant}`,
-            "@media (prefers-reduced-motion: reduce)": { transition: "none" },
-          })}
-        />
+        <Box component="span" data-transcript-leading-glyph sx={(theme) => ({
+          ...TRANSCRIPT_FIRST_LINE_GLYPH_SX, typography: "body2", fontSize: "inherit",
+          color: taskLeadingIconColor(tone, theme),
+          transition: `color ${UI_MOTION.instant}`,
+          "@media (prefers-reduced-motion: reduce)": { transition: "none" },
+        })}>
+          <Icon />
+        </Box>
         <Box sx={{ flex: 1, minWidth: 0 }}>
           <Typography
             variant="body2"
@@ -384,23 +386,20 @@ export function PendingCallRow({ desktop }: { desktop: boolean }): React.JSX.Ele
         minHeight: desktop ? 40 : 44,
         display: "flex",
         alignItems: "center",
-        gap: 0.875,
-        px: 1.25,
+        gap: TRANSCRIPT_LEADING.gap,
+        px: TRANSCRIPT_LEADING.cardInset,
         overflow: "hidden",
         color: "text.secondary",
         ...toolCardStatusSx("in_progress", theme),
         borderRadius: desktop ? `${UI_RADIUS.control}px` : 1,
       })}
     >
-      <CallSplitOutlined
-        sx={(theme) => ({
-          position: "relative",
-          zIndex: 1,
-          fontSize: glyphSize(17),
-          color: toolCardIconColor("in_progress", theme),
-          flexShrink: 0,
-        })}
-      />
+      <Box component="span" data-transcript-leading-glyph sx={(theme) => ({
+        ...TRANSCRIPT_GLYPH_BOX_SX, position: "relative", zIndex: 1,
+        color: toolCardIconColor("in_progress", theme),
+      })}>
+        <CallSplitOutlined />
+      </Box>
       <Typography variant="body2" sx={{ position: "relative", zIndex: 1, flex: 1, fontWeight: 500 }}>
         Call
       </Typography>

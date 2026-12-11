@@ -81,13 +81,24 @@ Running tool cards animate paint properties rather than compositor transforms, o
 
 Collapsed tool rows preserve bounded ordinary argument text without a short width-independent cut. Adjacent calls of the same identity may share a heading, but every child keeps its own canonical row key, status, actions and inspector access; prose or another tool ends the group.
 
-Source: `web/src/toolBreath.ts`, `web/src/tools/rowSummary.ts`, `web/src/transcript/transcriptToolRun.ts`.
+On both Desktop and Mobile, transcript records with a leading glyph (tool
+kind and grouped status dots, thought steps, compact task/activity and
+lifecycle/status rows, and the live waiting indicator) reserve one scaled
+square at the same inset from the reader's content edge. Centre the glyph
+on the first text line, not the whole card; compensate for a physical
+card border in its padding. Brand marks and semantic dots may be optically
+smaller within that square. Preserve trailing status/disclosure alignment,
+touch targets, glyph-free prose bubbles, and intentional centred context
+boundaries. The lane and its glyphs follow the global font scale.
+
+Source: `web/src/toolBreath.ts`, `web/src/tools/rowSummary.ts`, `web/src/transcript/transcriptToolRun.ts`, `web/src/transcript/transcriptRowChrome.ts`.
 
 - Verified-by: `test:web/src/toolBreath.test.ts::a running tool card animates only non-compositor paint properties`
 - Verified-by: `test:web/src/toolBreath.test.ts::only a running card animates, completed cards stay neutral, and statuses stay visually distinct`
 - Verified-by: `test:web/src/toolBreath.test.ts::ToolStatusSlot and ToolStatusChip render a loading spinner for both in_progress and pending tools`
 - Verified-by: `test:web/src/tools/rowSummary.test.ts::collapsed arguments preserve all ordinary text; only pathological fields hit the safety cap`
 - Verified-by: `test:web/src/tools/rowSummary.test.ts::grouping preserves keys, interruptions by prose, and individual statuses`
+- Verified-by: `manual:Run the transcript-glyphs and background-line browser conformance suites with pinned Firefox and Chromium in light and dark; measure the actual first-line glyph lane across row kinds and font scales.`
 
 ### req-wb8c08: Drawer motion retains touch and scroll ownership
 

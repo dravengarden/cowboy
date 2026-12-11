@@ -68,6 +68,7 @@ const ENTRIES: Readonly<Record<string, [string, number, string?]>> = {
   "session-context": ["runSessionContextBrowserConformance", 146],
   delegation: ["runDelegationBrowserConformance", 17],
   "tool-rows": ["runToolRowBrowserConformance", 3, "tool-inspector"],
+  "transcript-glyphs": ["runTranscriptGlyphBrowserConformance", 6],
   "tool-inspector": ["runToolInspectorBrowserConformance", 14],
   "composer-surfaces": ["runComposerSurfacesBrowserConformance", 15],
   elicitation: ["runElicitationBrowserConformance", 6],

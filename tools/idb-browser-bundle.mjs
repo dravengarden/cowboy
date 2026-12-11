@@ -40,6 +40,7 @@ if (
   suite !== "keyboard-acceptance" &&
   suite !== "editor-plugin-sandbox" &&
   suite !== "tool-inspector" &&
+  suite !== "transcript-glyphs" &&
   suite !== "managed-calls" &&
   suite !== "session-maintenance" &&
   suite !== "dormant-session" &&
@@ -70,7 +71,9 @@ if (!outDir?.startsWith("/")) {
 }
 const fixtureEntryUrl = (path, base) =>
   new URL(
-    suite === "session-action-wait"
+    suite === "transcript-glyphs"
+      ? "../web/src/transcript/transcriptGlyphBrowserConformance.tsx"
+      : suite === "session-action-wait"
       ? "../web/src/sessionActionWaitBrowserConformance.tsx"
       : suite === "widget-gallery"
         ? "../web/src/widgetGalleryBrowserFixture.tsx"
@@ -128,6 +131,7 @@ await build({
         suite === "draft-documents" ||
         suite === "keyboard-acceptance" ||
         suite === "tool-inspector" ||
+        suite === "transcript-glyphs" ||
         suite === "managed-calls" ||
         suite === "session-maintenance" ||
         suite === "dormant-session" ||
@@ -203,6 +207,7 @@ await build({
     suite === "draft-documents" ||
     suite === "keyboard-acceptance" ||
     suite === "tool-inspector" ||
+    suite === "transcript-glyphs" ||
     suite === "managed-calls" ||
     suite === "dormant-session" ||
     suite === "outgoing-delivery" ||

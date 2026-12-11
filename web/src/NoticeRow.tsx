@@ -8,7 +8,8 @@ import { Box } from "@mui/material";
 import { ErrorOutline, InfoOutlined, WarningAmberRounded } from "@mui/icons-material";
 import type { RenderItem } from "./derive";
 import { UI_RADIUS, uiSize } from "./ui/tokens/designTokens";
-import { LIFECYCLE_ICON_SX, LIFECYCLE_ROW_SX } from "./TranscriptItems";
+import { LIFECYCLE_ROW_SX } from "./TranscriptItems";
+import { TRANSCRIPT_FIRST_LINE_GLYPH_SX } from "./transcript/transcriptRowChrome";
 import { parseWidgetValue } from "./widgets/widgetDocument";
 
 const PinnedDocCard = lazy(() =>
@@ -27,13 +28,9 @@ function PlainNotice({ item }: { item: Notice }): React.JSX.Element {
         : "text.secondary";
   return (
     <Box data-transcript-focus-surface="true" role="status" sx={{ ...LIFECYCLE_ROW_SX, color }}>
-      {item.severity === "error" ? (
-        <ErrorOutline sx={LIFECYCLE_ICON_SX} />
-      ) : item.severity === "warning" ? (
-        <WarningAmberRounded sx={LIFECYCLE_ICON_SX} />
-      ) : (
-        <InfoOutlined sx={LIFECYCLE_ICON_SX} />
-      )}
+      <Box component="span" data-transcript-leading-glyph sx={TRANSCRIPT_FIRST_LINE_GLYPH_SX}>
+        {item.severity === "error" ? <ErrorOutline /> : item.severity === "warning" ? <WarningAmberRounded /> : <InfoOutlined />}
+      </Box>
       <Box sx={{ minWidth: 0, overflowWrap: "anywhere" }}>
         <Box component="span" sx={{ fontWeight: 600 }}>
           {item.title}

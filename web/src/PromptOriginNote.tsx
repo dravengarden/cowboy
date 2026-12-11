@@ -1,5 +1,5 @@
 import { UI_RADIUS } from "./ui/tokens/designTokens";
-import { desktopSize, glyphSize } from "./surface/desktopSize";
+import { TRANSCRIPT_BRAND_ICON_SX, TRANSCRIPT_FIRST_LINE_GLYPH_SX, TRANSCRIPT_LEADING } from "./transcript/transcriptRowChrome";
 import { useState } from "react";
 import { Box, Button, Stack, Typography, useTheme } from "@mui/material";
 import { ExpandLess, ExpandMore } from "@mui/icons-material";
@@ -106,7 +106,7 @@ function AgentOriginNote({
       provider={providerId}
       providerVersion={exactVersion}
       providerDigest={exactDigest}
-      sx={{ fontSize: desktopSize(18) }}
+      sx={{ fontSize: TRANSCRIPT_LEADING.brandSize }}
     />
   );
 
@@ -124,7 +124,7 @@ function AgentOriginNote({
       <Box
         data-transcript-focus-surface="true"
         sx={(theme) => ({
-          px: 1.25,
+          px: TRANSCRIPT_LEADING.inset,
           py: 0.875,
           borderRadius: `${UI_RADIUS.control}px`,
           bgcolor: theme.palette.background.paper,
@@ -134,21 +134,18 @@ function AgentOriginNote({
           color: "text.primary",
         })}
       >
-        <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0 }}>
+        <Stack direction="row" alignItems="flex-start" sx={{ minWidth: 0, gap: TRANSCRIPT_LEADING.gap, typography: "caption" }}>
           <Box
             aria-hidden
+            data-transcript-leading-glyph
             sx={{
-              width: 18,
-              height: 18,
-              flexShrink: 0,
+              ...TRANSCRIPT_FIRST_LINE_GLYPH_SX,
               color: visual.primary,
-              display: "grid",
-              placeItems: "center",
-              "& .MuiSvgIcon-root": { fontSize: glyphSize(18) },
+              "& > .MuiSvgIcon-root": TRANSCRIPT_BRAND_ICON_SX,
             }}
           >
             {mark ?? (
-              <Typography component="span" sx={{ fontSize: desktopSize(11), fontWeight: 700, lineHeight: 1 }}>
+              <Typography component="span" sx={{ fontSize: TRANSCRIPT_LEADING.brandSize, fontWeight: 700, lineHeight: 1 }}>
                 {name.slice(0, 1)}
               </Typography>
             )}

@@ -19,7 +19,7 @@ import {
 } from "@mui/material";
 import { useEffect, useState } from "react";
 import { AssetActivityMark } from "../providerActivityMarks";
-import { desktopSize } from "../surface/desktopSize";
+import { TRANSCRIPT_FIRST_LINE_GLYPH_SX, TRANSCRIPT_LEADING } from "../transcript/transcriptRowChrome";
 import { UI_FONT_FAMILY, UI_TYPE, UI_WEIGHT } from "../ui/tokens/designTokens";
 import {
   isMonochromeVectorAsset,
@@ -46,24 +46,18 @@ const terminalCaretMotion = keyframes`
   0%, 45% { opacity: 1; }
   55%, 100% { opacity: 0.24; }
 `;
-const ACTIVITY_MARK_SIZE = 14;
-const ACTIVITY_TERMINAL_SIZE = 17;
-
-function scaledActivityMark(size: number): string {
-  return desktopSize(size);
-}
-
 export function LegacyProviderActivity(): React.JSX.Element {
   return (
     <Stack
       role="status"
       aria-label="Provider is thinking"
       direction="row"
-      spacing={0.5}
-      alignItems="center"
-      sx={{ py: 0, alignSelf: "flex-start", color: "text.secondary" }}
+      alignItems="flex-start"
+      sx={{ py: 0, gap: TRANSCRIPT_LEADING.gap, typography: "caption", alignSelf: "flex-start", color: "text.secondary" }}
     >
-      <CircularProgress size={desktopSize(13)} thickness={5} color="inherit" aria-hidden />
+      <Box component="span" data-transcript-leading-glyph sx={TRANSCRIPT_FIRST_LINE_GLYPH_SX}>
+        <CircularProgress data-session-activity="true" size={TRANSCRIPT_LEADING.size} thickness={5} color="inherit" aria-hidden />
+      </Box>
       <Typography variant="caption" aria-hidden>
         Thinking…
       </Typography>
@@ -94,7 +88,7 @@ function ProviderActivityIndicator({
     case "progress_ring":
       return (
         <CircularProgress
-          size={desktopSize(ACTIVITY_MARK_SIZE)}
+          size={TRANSCRIPT_LEADING.size}
           thickness={5}
           color="inherit"
           aria-hidden
@@ -169,7 +163,7 @@ function ProviderActivityIndicator({
     case "asset_levitate": {
       const asset = assets.get(indicator.asset);
       if (!asset) {
-        return <CircularProgress size={desktopSize(ACTIVITY_MARK_SIZE)} aria-hidden />;
+        return <CircularProgress size={TRANSCRIPT_LEADING.size} aria-hidden />;
       }
       return (
         <AssetActivityMark
@@ -181,8 +175,8 @@ function ProviderActivityIndicator({
           graphic={() => (
             <ProviderAssetGraphic
               asset={asset}
-              size={ACTIVITY_MARK_SIZE}
-              scaleWithFont={false}
+              size={TRANSCRIPT_LEADING.brandPx}
+              scaleWithFont="ui"
               {...(isMonochromeVectorAsset(asset) ? { sx: { color: primary } } : {})}
             />
           )}
@@ -234,9 +228,7 @@ export function ProviderActivity({
     return () => globalThis.clearInterval(timer);
   }, [phraseInterval, phrases.length, reducedMotion]);
 
-  const markSize =
-    node.indicator.kind === "terminal_prompt" ? ACTIVITY_TERMINAL_SIZE : ACTIVITY_MARK_SIZE;
-  const markBox = scaledActivityMark(markSize);
+  const markBox = node.indicator.kind === "terminal_prompt" ? TRANSCRIPT_LEADING.size : TRANSCRIPT_LEADING.brandSize;
   const label =
     node.label.kind === "text"
       ? resolveText(node.label.value, state, host)
@@ -249,30 +241,24 @@ export function ProviderActivity({
       role="status"
       aria-label={node.accessible_label}
       direction="row"
-      spacing={0.5}
-      alignItems="center"
+      alignItems="flex-start"
       data-provider-activity-indicator={node.indicator.kind}
       data-provider-activity-effect={node.label.effect}
       sx={{
         py: 0,
         alignSelf: "flex-start",
         color: "text.secondary",
-        minHeight: markBox,
+        gap: TRANSCRIPT_LEADING.gap,
+        typography: "caption",
+        lineHeight: 1.2,
       }}
     >
       <Box
         aria-hidden
+        data-transcript-leading-glyph
         sx={{
-          width: markBox,
-          height: markBox,
-          minWidth: markBox,
-          minHeight: markBox,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
+          ...TRANSCRIPT_FIRST_LINE_GLYPH_SX,
           overflow: "visible",
-          flexShrink: 0,
-          lineHeight: 0,
           ...(needsPlate ? { bgcolor: "var(--cb-status-neutral-bg)", borderRadius: 0.75 } : {}),
         }}
       >
@@ -293,7 +279,7 @@ export function ProviderActivity({
         sx={{
           fontWeight: 500,
           letterSpacing: "0.01em",
-          lineHeight: 1.2,
+          lineHeight: "inherit",
           ...(effect === "shimmer"
             ? {
                 backgroundImage: `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${labelAccent} 47%, ${labelAccent} 53%, ${muted} 60%, ${muted} 100%)`,

@@ -1726,6 +1726,14 @@ the leading glyph centres on the **first** text line (`FirstLineGlyph`), never
 on the whole block. Trailing actions and keycaps stay vertically centred.
 Avatar-sized tiles that span both lines (provider logos) may centre.
 
+Transcript row glyphs are not avatar tiles. On both products they share
+`TRANSCRIPT_LEADING` (inset, square and gap); dots and Provider marks centre
+inside the same square as tool icons. First-line alignment holds for wrapped
+thoughts and errors, and card borders count toward the inset. The live
+activity's waiting caption uses the accompanying text lane. Keep this
+geometry font-relative and independent of card tint/focus; ordinary prose
+bubbles and centred context boundaries retain their own presentation.
+
 ### Tight headers fold, never shed keycaps
 
 Pane headers use the room they have (space first, fold only when short). When a
