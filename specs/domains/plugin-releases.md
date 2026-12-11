@@ -19,8 +19,10 @@ Catalog, installation, upgrade, rollback and uninstall.
 | Telemetry backend | Data-only ingestion contract; installation alone grants no egress |
 | Memory backend / call profile | Data-only session extensions; placement and grants remain core |
 | MCP server / Machine browser | Distinct typed runtime contracts |
+| Review extension | Signed data-only Core review contract (req-rr1c06) |
 
-The manifest pins component dependencies by exact version. Shared code lives
+The manifest declares exact ID, SemVer, kind, entry point and component
+dependencies. Component dependencies are pinned by exact version. Shared code lives
 in components rather than another Plugin's source. Component release schema 3
 checks the actual transitive dependency closure; unchanged Plugins may retain
 their prior release label only while exact inputs still match. Retiring a
@@ -75,17 +77,21 @@ Current decoder contracts, not legacy document snapshots:
 
 | Layer | Supported contract |
 | --- | --- |
-| Plugin SDK | 1.25.0 |
+| Plugin SDK | 1.26.0 |
 | Manifest / package | 1 / 1 |
-| Release | 1–7 (2: host, 3: workspace, 4: execution Agent, 5: session extension, 6: MCP server, 7: Machine browser) |
+| Release | 1–8 (2: host, 3: workspace, 4: execution Agent, 5: session extension, 6: MCP server, 7: Machine browser, 8: ReviewExtension and WorkspaceExtension review support) |
 | Generic host bundle / host spec | 1 / 1 |
 | Authentication / Code payload | 1–2 / 1–2 |
 | Telemetry payload | 1–2; protocol floors 8 / 9 respectively |
-| Agent Provider | [Provider contracts](provider-contracts.md) |
+| Agent Provider | Provider contracts (req-6m3v9e) |
 
 Unsupported future releases may be skipped without decoding their payload;
 supported malformed releases are rejected. SDK version checks are prefilters,
 not substitutes for structural, interface, platform and digest validation.
+The Controller repeats applicable predicates immediately before transfer;
+unsupported inventory returns a typed update-Machine explanation, not a raw
+foreign decoder error. Retained historical exact-release readers keep their
+compatible closed schemas. See req-4p2k7c and req-rr1c06.
 
 Source: `components/plugin-sdk/src/lib.rs`, `src/plugin_catalog.rs`,
 `components/wire/src/machine_protocol.rs`.
@@ -171,3 +177,49 @@ Source: `src/cowboy_skills_catalog.rs`,
 
 - Verified-by: `check:plugin-check`
 - Verified-by: `test:src/cowboy_skills_catalog.rs::static_digests_and_resource_identity_are_exact`
+
+### req-51wfre: One convergence planner owns Plugin drift verdicts
+
+CLI convergence, MCP `diagnostics.upgrade_overview` and Web must agree on
+Machine membership and exact-release drift. A single planner selects the
+newest ready platform-compatible release, never downgrades, handles
+declared-only vs keep/uninstall membership and preserves leases. Overview
+adds live admission/SDK/fence evidence and exhaustively projects the
+planner's install/upgrade/remove/skip decisions into typed status;
+a same-version different digest is an integrity warning, never an upgrade
+or a new effect identity.
+
+Source: `src/machine_convergence/plugin_plan.rs`,
+`src/local_operator/converge.rs`, `src/upgrade_overview.rs`.
+
+- Verified-by: `test:src/upgrade_overview.rs::parity_current`
+- Verified-by: `test:src/upgrade_overview.rs::parity_missing_desired`
+- Verified-by: `test:src/upgrade_overview.rs::parity_extra_undesired`
+- Verified-by: `test:src/upgrade_overview.rs::parity_ahead_of_catalog`
+- Verified-by: `test:src/upgrade_overview.rs::parity_draining_leases`
+- Verified-by: `test:src/upgrade_overview.rs::parity_sdk_incompatible`
+- Verified-by: `test:src/upgrade_overview.rs::parity_digest_mismatch_is_not_an_upgrade`
+
+### req-9qmpw8: Upgrades overview is bounded read-only evidence
+
+Trailing sessions come from the Hub's authoritative Provider update offers
+(not client version comparison), exclude managed children, and filter by
+caller visibility before rows or counts. Operation attention includes
+unresolved journals and reconciliation fences even when recent history is
+omitted. AuthenticationPending is informational, not a failed install.
+Bound history and projections; initiator is only caller-relative
+(self/other product/admin/host operator), never a raw actor identity.
+
+The GUI reads these verdicts and exposes scoped copyable upgrade/recovery
+handoffs, not mutation controls or fresh operation identities for uncertain
+work. Host-only component reconcile/update and bootstrap remain on the
+explicitly delegated local Operator surface; sign-in remains independent.
+
+Source: `src/upgrade_overview.rs`, `web/src/upgrades/`,
+`src/local_operator.rs`.
+
+- Verified-by: `test:src/upgrade_overview.rs::provider_update_offer_privacy_uses_hub_authority_not_versions`
+- Verified-by: `test:src/upgrade_overview.rs::private_evidence_actor_is_only_caller_relative_in_both_projections`
+- Verified-by: `test:src/upgrade_overview.rs::full_filters_and_fence_absent_from_inventory`
+- Verified-by: `test:web/src/upgrades/upgradesViews.test.ts::all four read-only views expose no mutation controls and include contextual handoffs`
+- Verified-by: `test:web/src/upgrades/upgradesModel.test.ts::fresh unresolved evidence wins over cached history and auth pending is terminal informational`

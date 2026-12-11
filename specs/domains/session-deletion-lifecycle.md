@@ -114,10 +114,17 @@ or malformed value uses the default. A deadline is
   runs every 60 s.
 - An owner whose preference read fails is skipped, never swept with the
   default.
-- Soft-deleted rows are hard-purged after 3 days (`PURGE_RETENTION_DAYS`).
+- Soft-deleted rows are hard-purged after 3 days (`PURGE_RETENTION_DAYS`),
+  unless an explicit recorded absolute purge deadline governs the row
+  (e.g. Plugin uninstall); never earlier than that deadline.
   Soft deletion itself never queues native purge work.
+- Hard purge cascades event rows; content-addressed event artifacts are
+  reclaimed only after a reference scan of retained events and the
+  race-avoidance age interval. Shared references survive.
 
 - Verified-by: `test:components/store/src/store/native_conversation_purges/tests.rs::h1_soft_delete_retains_conversation_until_hard_purge_and_uninstall_completes`
+- Verified-by: `test:components/store/src/store/plugin_operations/tests.rs::sqlite_plugin_uninstall_transaction_contract`
+- Verified-by: `test:components/store/src/store/storage_contract_tests.rs::sqlite_purge_prunes_only_unreferenced_aged_artifacts`
 
 ### req-6d2x7g: Caller scope for Trash and purge
 

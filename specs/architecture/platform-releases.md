@@ -70,3 +70,52 @@ scenarios: `tools/execution_session_conformance.py` (`runtime_reboot`,
 
 - Verified-by: `test:components/cli/src/machine_install.rs::service_managers_restart_the_machine_after_every_boot_and_host_restart`
 - Verified-by: `test:components/machine/src/worker_execution_tests.rs::reconnect_preserves_effect_identity_and_fences_replies`
+
+### req-yc7gms: Minimum Provider-platform acceptance is outcome-based
+
+Release acceptance requires automated, isolated evidence at the exact clean
+revision, with both Store backends where applicable:
+
+| Obligation | Owning evidence/contract |
+| --- | --- |
+| Each Plugin builds independently from clean source, pins complete SDK and component closure; malformed, over-capable, unsigned, wrong-platform and incompatible packages never activate | `plugin-isolation-check`, `provider-build-check`, `plugin-check`, req-5r8c2a, req-5r8c2b, req-5r8c2c, req-6m3v9d, req-6m3v9e |
+| Independent install, upgrade, rollback, uninstall with exact retained session generations; slot races, corrupt retained bytes, definite failure and unknown outcome behave as specified | req-5r8c2e, req-e10001, req-e3kjct, req-d3j41r, req-f6xp3d, req-pxxf22 |
+| Permitted portable authentication converges to every eligible enrolled Machine (including reconnect/new enrollment); concurrent refresh uses one authoritative generation, logout blocks new work and distributes wipe or pending revocation | req-a8k2pf, req-a8k2pm, req-a8k3sn, req-tz2gen |
+| Uninstall removes only the admitted impact and hard purge honors deadlines, event cascades and shared attachment references | req-phr0gt, req-6d2x7f |
+
+Use exact artifact/reader-floor conformance before enabling changed lifecycle
+formats. Source tests, synthetic credentials, current inventory or a successful
+build alone are not a production or real-account acceptance receipt. A native
+credential path must be accepted against its own supported runtime (not
+forced through the portable test).
+
+- Verified-by: `manual:Run just plugin-isolation-check for each affected Provider from clean source (parameterized recipe).`
+- Verified-by: `check:provider-build-check`
+- Verified-by: `check:plugin-check`
+- Verified-by: `check:test-postgres`
+- Verified-by: `test:components/store/src/provider_service.rs::runtime_refresh_is_a_single_service_generation_cas`
+- Verified-by: `test:components/store/src/store/storage_contract_tests.rs::sqlite_purge_prunes_only_unreferenced_aged_artifacts`
+
+### req-cf7f0c: Rollout order and verification preserve independent lifetimes
+
+Build, sign, publish and check Catalog coverage of affected Plugin releases
+before activating a Controller that requires them. In a combined Controller/Web
+rollout, verify Controller first, then the compatible Web bundle. Machine
+host, retained worker pin and accepted component maintenance remain separate
+authorizations. On full-stack rollout, re-evaluate previously SDK/admission-
+blocked Machines after their host upgrades, then consider trailing sessions
+through idle-safe reload; never force active workers to drain for Web or
+Controller activation.
+
+Build/deploy only the exact clean source that passed its complete gate; after
+merging a new default branch, repeat the gate. Verify release receipt,
+`/healthz`, source version, Web shell/lazy assets/cache and Machine presence
+as applicable. A service-worker cached old bundle or reconnect is not proof
+the new UI is loaded. Publication and activation are separate evidence.
+
+Source: `src/cowboy_skills_catalog/upgrade/SKILL.md`,
+`docs/upgrades/core-and-machine-rollouts.md`, `flake.nix`.
+
+- Verified-by: `check:provider-release-coverage`
+- Verified-by: `check:check-compact`
+- Verified-by: `manual:Verify exact immutable release and component-specific activation receipts; no production action is part of this draft.`

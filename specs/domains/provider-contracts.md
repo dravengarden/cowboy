@@ -72,9 +72,15 @@ There is no executable behavior escape hatch.
 | Empty | Machine installation |
 | Settings | Machine upgrade/uninstall |
 
-The host may block lifecycle capabilities independently of the UI IR.
-Documentation links are lifecycle-neutral. New schema members require a
-versioned host implementation.
+The host blocks Machine lifecycle capabilities in the ordinary GUI
+(including manual/legacy Machines), retaining the approved typed layout
+and explanatory, copyable `/matrix:upgrade` handoff, not a mutation
+control. Unpublished/Service-declared membership remains independently
+fenced. Service authentication is not a Plugin lifecycle effect. An empty
+manual Machine without a Provider session may bootstrap the first Provider
+only through explicitly authorized Controller-host Operator CLI, with the
+same exact-release admission and account boundaries. Documentation links are
+lifecycle-neutral. New schema members require a versioned host implementation.
 
 Source: `components/provider-sdk/src/lib.rs`,
 `components/provider-ui/src/index.ts`.
@@ -83,6 +89,7 @@ Source: `components/provider-sdk/src/lib.rs`,
 - Verified-by: `test:web/src/providerSdk.test.ts::Provider SDK rejects assignment type drift before rendering`
 - Verified-by: `test:components/provider-sdk/src/lib.rs::lifecycle_effects_cannot_escape_their_typed_ui_surface`
 - Verified-by: `test:web/src/providerSdk.test.ts::Provider UI rejects v2 nodes in v1 and unknown future interfaces`
+- Verified-by: `test:web/src/upgrades/providerRetirement.test.ts::missing-Catalog cards on manual, managed and legacy Machines have no lifecycle mutation controls`
 
 ### req-6m3v9e: Agent decoder contract (CR-6)
 
