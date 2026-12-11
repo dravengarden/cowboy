@@ -444,8 +444,8 @@ pub async fn api_otlp(
 
 /// Best-effort ingestion for high-detail client UI diagnostics (Transcript
 /// scroll and RichText composer) stored in a dedicated Clio `LogFs` directory.
-/// Always responds `204 No Content` on accepted or backpressure-dropped batches
-/// so browsers never retry or contend with interactive traffic.
+/// A success acknowledges durable evidence (or its exact earlier receipt);
+/// bounded admission and write failures are retryable on the idle lane.
 pub async fn api_ui_logs(
     State(state): State<Arc<AppState>>,
     Extension(authenticated): Extension<AuthenticatedProductRequest>,
@@ -480,6 +480,7 @@ pub async fn api_ui_logs(
     match state
         .ui_logs
         .submit(&authenticated.principal.user_id, batch)
+        .await
     {
         Ok(
             crate::ui_logs::UiLogAdmission::Accepted(_) | crate::ui_logs::UiLogAdmission::Duplicate,

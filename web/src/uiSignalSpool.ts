@@ -82,6 +82,24 @@ export function spoolItem(event: UiTelemetryRecord, identity: SignalIdentity): S
 function low(event: UiTelemetryRecord): boolean {
   return event.level === "debug" || event.level === "info";
 }
+/** A retry is one indivisible eviction candidate. Its highest-severity
+ * observation determines priority, including batches made by older pages. */
+function lowRetry(state: SpoolState, maxBodyBytes: number): boolean {
+  const batch = state.batch;
+  if (!batch) return false;
+  try {
+    if (batch.body.length > maxBodyBytes) throw new Error("oversized retry");
+    const payload = JSON.parse(batch.body) as UiTelemetryBatchPayload;
+    if (!Array.isArray(payload.events) || payload.events.length !== batch.count)
+      throw new Error("invalid retry");
+    return payload.events.every(low);
+  } catch (error) {
+    // Corrupt persistent state is not a high-priority observation.
+    spoolDrop(state, "invalid_spool", batch.count);
+    state.batch = null;
+    return false;
+  }
+}
 function safeState(state: SpoolState | null): SpoolState {
   if (!state) return emptySpool();
   if (
@@ -113,19 +131,34 @@ export function trimSpool(state: SpoolState, limits: SpoolLimits, now: number): 
     .sort((a, b) => a.event.ts_ms - b.event.ts_ms)
     .filter((item) => item.event.ts_ms >= cutoff);
   spoolDrop(state, "expired", previous - state.items.length);
+  let retryLow: boolean | undefined;
   let bytes = state.items.reduce((n, item) => n + item.bytes, state.batch?.bytes ?? 0);
   while (state.items.length + (state.batch?.count ?? 0) > limits.count || bytes > limits.bytes) {
-    // An admitted retry has an immutable body and id; never edit it to make
-    // room. Evict pending debug/info first, oldest within that priority.
-    const index = state.items.findIndex((item) => low(item.event));
-    const [item] = state.items.splice(index < 0 ? 0 : index, 1);
-    if (!item) {
-      if (state.batch) {
-        spoolDrop(state, "overflow", state.batch.count);
-        state.batch = null;
+    // Never edit a retry's body or id. Compare the *whole batch* with pending
+    // records: low severity first, then oldest within that priority.
+    const lowIndex = state.items.findIndex((item) => low(item.event));
+    const index = lowIndex < 0 ? 0 : lowIndex;
+    const item = state.items[index];
+    const batch = state.batch;
+    if (batch) {
+      retryLow ??= lowRetry(state, limits.maxBodyBytes);
+      if (!state.batch) {
+        bytes -= batch.bytes;
+        continue;
       }
-      break;
+      if (
+        !item ||
+        (retryLow && lowIndex < 0) ||
+        (retryLow === lowIndex >= 0 && batch.born <= item.event.ts_ms)
+      ) {
+        bytes -= batch.bytes;
+        spoolDrop(state, "overflow", batch.count);
+        state.batch = null;
+        continue;
+      }
     }
+    if (!item) break;
+    state.items.splice(index, 1);
     bytes -= item.bytes;
     spoolDrop(state, "overflow", 1);
   }

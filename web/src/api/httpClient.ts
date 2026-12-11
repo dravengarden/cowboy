@@ -31,6 +31,8 @@ type HttpEvidence = {
   started: number;
   exempt: boolean;
   signal?: AbortSignal | null;
+  settled: boolean;
+  online: () => boolean;
   report: (fields: UiTelemetryFields, expected: boolean, completed: boolean) => void;
   clock: () => number;
 };
@@ -102,6 +104,8 @@ function emit(
   kind: FailureKind | "completed",
   expected = false,
 ): void {
+  if (meta.settled) return;
+  meta.settled = true;
   if (meta.exempt) return;
   meta.report(
     {
@@ -142,6 +146,8 @@ export function createHttpClient({
       attempt: Number.isSafeInteger(attempt) && attempt! > 0 ? attempt! : 1,
       started: clock(),
       exempt: telemetryEndpoint(path),
+      settled: false,
+      online,
       report,
       clock,
       ...(signal === undefined ? {} : { signal }),
@@ -157,7 +163,10 @@ export function createHttpClient({
     evidence.set(response, meta);
     if (!response.ok)
       emit(meta, response.status, "http", expectedStatuses?.includes(response.status) === true);
-    else emit(meta, response.status, "completed");
+    // Body-bearing success is only a header receipt. The body reader below
+    // establishes successful traffic; cancellation or malformed JSON cannot
+    // first count as a completed request.
+    else if (response.body === null) emit(meta, response.status, "completed");
     return response;
   };
 }
@@ -165,25 +174,54 @@ export function createHttpClient({
 /** Single product HTTP boundary; injected test transports remain possible. */
 export const apiFetch = createHttpClient();
 
-/** Parsing is part of the request outcome. Expected non-success bodies can be
- * plain text on older servers; only failed parsing of success is a defect. */
-export async function apiFetchJson<T = unknown>(response: Response): Promise<T> {
+function bodyFailed(response: Response, error: unknown, malformed: "parse" | "http"): void {
+  const meta = evidence.get(response);
+  if (!meta || !response.ok) return;
+  const kind = failureKind(error, meta.signal, meta.online());
+  const actual = kind === "abort" || kind === "timeout" || kind === "offline" ? kind : malformed;
+  emit(meta, response.status, actual, actual === "abort" && meta.signal?.aborted === true);
+}
+
+/** Own a bounded/specialized body reader as well as regular JSON reads. Its
+ * reader may include decoding and protocol validation. Never emit two
+ * terminal outcomes, or count headers as successful parse evidence. */
+export async function apiReadBody<T>(
+  response: Response,
+  read: () => Promise<T>,
+  complete = true,
+  malformed: "parse" | "http" = "parse",
+): Promise<T> {
   try {
-    return (await response.json()) as T;
-  } catch (error) {
+    const value = await read();
     const meta = evidence.get(response);
-    if (meta && response.ok) emit(meta, response.status, "parse");
+    if (complete && meta && response.ok) emit(meta, response.status, "completed");
+    return value;
+  } catch (error) {
+    bodyFailed(response, error, malformed);
     throw error;
   }
+}
+
+/** Expected non-success bodies may be plain text on older servers. */
+export function apiFetchJson<T = unknown>(response: Response): Promise<T> {
+  return apiReadBody(response, () => response.json() as Promise<T>);
+}
+
+/** Intermediate text read for protocols interpreting both text errors and
+ * JSON success. Decode with apiParseJson before counting success. */
+export function apiFetchText(response: Response, beforeJson = false): Promise<string> {
+  return apiReadBody(response, () => response.text(), !beforeJson, "http");
 }
 
 /** For protocols which need the body as text before interpreting the status. */
 export function apiParseJson<T = unknown>(response: Response, text: string): T {
   try {
-    return JSON.parse(text) as T;
-  } catch (error) {
+    const value = JSON.parse(text) as T;
     const meta = evidence.get(response);
-    if (meta && response.ok) emit(meta, response.status, "parse");
+    if (meta && response.ok) emit(meta, response.status, "completed");
+    return value;
+  } catch (error) {
+    bodyFailed(response, error, "parse");
     throw error;
   }
 }

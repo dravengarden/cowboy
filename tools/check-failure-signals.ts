@@ -7,6 +7,9 @@ import {
   compareBaseline,
   lowerBaseline,
   signalInventory,
+  producerInventory,
+  producerAliases,
+  WAIT_CACHE_ALIASES_PATH,
   sortedBaseline,
   sources,
   totalsByArea,
@@ -26,10 +29,13 @@ async function check(): Promise<void> {
   }
   const actual: Baseline = {};
   const emitted = new Set<string>();
-  for (const [path, source] of await sources()) {
+  const inputs = await sources();
+  const aliases = producerAliases(inputs.get(WAIT_CACHE_ALIASES_PATH) ?? "", registry);
+  for (const [path, source] of inputs) {
     const result = signalInventory(path, source, registry);
     if (Object.keys(result.discards).length) actual[path] = result.discards;
-    for (const code of Object.keys(result.emits)) emitted.add(code);
+    for (const code of Object.keys(producerInventory(path, source, registry, aliases)))
+      if (Object.hasOwn(registry.codes, code)) emitted.add(code);
     problems.push(...result.problems.map((problem) => `${path}: ${problem}`));
   }
   for (const [code, def] of Object.entries(registry.codes)) {

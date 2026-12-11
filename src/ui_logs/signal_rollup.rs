@@ -49,7 +49,13 @@ impl Accumulator {
     ) {
         let fields = &row["fields"];
         let observed = fields["observed_ms"].as_i64();
-        self.legacy_clock |= observed.is_none();
+        // A legacy row has no arrival clock. Its bounded timestamp skew
+        // matters only to windows it could actually belong to.
+        self.legacy_clock |= observed.is_none()
+            && row["ts_ms"].as_i64().is_none_or(|at| {
+                at.saturating_add(MAX_PAST_SKEW_MS) >= from
+                    && at.saturating_sub(MAX_FUTURE_SKEW_MS) < to
+            });
         if let Some(at) = observed {
             self.newest_arrival = Some(self.newest_arrival.map_or(at, |newest| newest.max(at)));
         }
@@ -61,7 +67,11 @@ impl Accumulator {
             let oldest = &mut report.oldest_record_ms;
             *oldest = Some(oldest.map_or(at, |old| old.min(at)));
         }
-        if at < from || at >= to || !self.seen.insert(query::content_hash(line)) {
+        if at < from
+            || at >= to
+            || anomaly::context_only(row)
+            || !self.seen.insert(query::content_hash(line))
+        {
             return;
         }
         let Some(owner) = fields["owner"]
@@ -71,7 +81,8 @@ impl Accumulator {
             report.issue("signal_owner_missing");
             return;
         };
-        let raw = row["code"].as_str().unwrap_or("invalid_syntax");
+        let (raw, projected_failure) =
+            anomaly::projected_signal_code(row).unwrap_or(("invalid_syntax", false));
         let registered = SignalCode::parse(raw).filter(|code| code.definition().ui());
         let code = registered.unwrap_or(SignalCode::SignalsUnknownCode);
         let submitted_code = (code == SignalCode::SignalsUnknownCode).then(|| {
@@ -106,12 +117,7 @@ impl Accumulator {
         }
         let count = self.counts.entry(key).or_default();
         count.count = count.count.saturating_add(1);
-        if registered.is_none()
-            || matches!(
-                row["level"].as_str(),
-                Some("warning" | "error" | "critical")
-            )
-        {
+        if registered.is_none() || anomaly::projected_level(row, raw, projected_failure).is_some() {
             count.failures = count.failures.saturating_add(1);
         }
         if code == SignalCode::SignalsClientDropped {
@@ -297,14 +303,69 @@ mod tests {
             "fields":{"owner":signal_owner_key("owner-one"), "observed_ms":from+10,
                 "build":"main-new.js","route_class":"session"}
         });
-        fs::write(
-            dir.path()
-                .join(format!("seg-{event:019}-{event:019}-0000.jsonl")),
-            format!("{record}\n"),
-        )
-        .unwrap();
+        let segment = dir
+            .path()
+            .join(format!("seg-{event:019}-{event:019}-0000.jsonl"));
+        fs::write(&segment, format!("{record}\n")).unwrap();
+        assert!(
+            Command::new("zstd")
+                .arg("-q")
+                .arg("--rm")
+                .arg(&segment)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(!segment.exists());
         let rollup = read_daily_signals(dir.path(), from, from + 86_400_000).unwrap();
         assert_eq!(rollup.counts.len(), 1);
         assert_eq!(rollup.counts[0].1.count, 1);
+    }
+
+    #[test]
+    fn daily_signal_rollup_projects_viewport_fallback_and_excludes_context_copies() {
+        let from = chrono::Utc::now().timestamp_millis() - 60_000;
+        let mut acc = Accumulator::default();
+        let mut report = UiAnomalyReport::default();
+        let row = serde_json::json!({
+            "service": SERVICE_NAME, "id":"fixture-one", "ts_ms":from+10,
+            "level":"info", "code":"transcript.scroll.viewport_restore",
+            "fields":{"owner":signal_owner_key("one"),"observed_ms":from+10,
+                "build":"fixture","offset_fallback":true}
+        });
+        acc.accept(
+            &row,
+            &serde_json::to_vec(&row).unwrap(),
+            from,
+            from + 1000,
+            &mut report,
+        );
+        let mut copy = row.clone();
+        copy["id"] = "fixture-two".into();
+        copy["fields"]["breadcrumb"] = true.into();
+        acc.accept(
+            &copy,
+            &serde_json::to_vec(&copy).unwrap(),
+            from,
+            from + 1000,
+            &mut report,
+        );
+        let failure = serde_json::json!({
+            "service":SERVICE_NAME,"id":"fixture-three","ts_ms":from+20,
+            "level":"warning","code":"network.http_failed",
+            "fields":{"owner":signal_owner_key("one"),"observed_ms":from+20,
+                "route_class":"session","build":"fixture","context_only":true}
+        });
+        acc.accept(
+            &failure,
+            &serde_json::to_vec(&failure).unwrap(),
+            from,
+            from + 1000,
+            &mut report,
+        );
+        assert_eq!(acc.counts.len(), 1);
+        let (key, count) = acc.counts.first_key_value().unwrap();
+        assert_eq!(key.code, "transcript.viewport_restore.offset_fallback");
+        assert_eq!((count.count, count.failures), (1, 1));
     }
 }

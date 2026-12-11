@@ -1,5 +1,4 @@
-import { announceVerifiedProductPrincipal } from "../productAuthEvents";
-import { apiFetch, apiParseJson } from "../api/httpClient";
+import { apiFetch, apiFetchText, apiParseJson } from "../api/httpClient";
 import {
   disableSystemNotifications,
   getSystemNotificationPreferences,
@@ -43,11 +42,11 @@ async function readJson<T>(path: string, init?: RequestInit): Promise<T> {
     credentials: "same-origin",
     headers: { accept: "application/json", ...init?.headers },
   });
-  const text = await response.text();
+  const text = await apiFetchText(response, true);
   if (!response.ok) {
     throw authApiError(response.status, response.statusText, text);
   }
-  return (text ? apiParseJson<T>(response, text) : {}) as T;
+  return apiParseJson<T>(response, text || "{}");
 }
 
 async function readPublicJson<T>(path: string, init?: RequestInit): Promise<T> {
@@ -58,11 +57,11 @@ async function readPublicJson<T>(path: string, init?: RequestInit): Promise<T> {
     referrerPolicy: "no-referrer",
     headers: { accept: "application/json", ...init?.headers },
   });
-  const text = await response.text();
+  const text = await apiFetchText(response, true);
   if (!response.ok) {
     throw authApiError(response.status, response.statusText, text);
   }
-  return (text ? apiParseJson<T>(response, text) : {}) as T;
+  return apiParseJson<T>(response, text || "{}");
 }
 
 export interface AuthProtocolRequest {
@@ -184,8 +183,8 @@ async function probeAuthStatus(
     return { kind: "unsupported", httpStatus: response.status };
   }
   try {
-    const text = await response.text();
-    const decoded: unknown = text ? apiParseJson(response, text) : {};
+    const text = await apiFetchText(response, true);
+    const decoded: unknown = apiParseJson(response, text || "{}");
     // Validate the surrounding response before it can replace core observations.
     if (!authStatusFromJson(decoded) || decoded === null || typeof decoded !== "object") {
       return { kind: "unsupported", httpStatus: response.status };
@@ -291,11 +290,7 @@ function releaseNotificationsBeforeLogout(): Promise<void> {
 
 export const authApi = {
   request: authProtocolRequest,
-  status: async () => {
-    const probe = await fetchAuthStatus();
-    if (probe.kind === "ok" && probe.body.me?.user_id) announceVerifiedProductPrincipal(probe.body.me.user_id);
-    return probe;
-  },
+  status: fetchAuthStatus,
   me: () => readJson<ProductMe>("/api/auth/me"),
   login: (account: string, password: string) =>
     readJson<ProductMe>("/api/auth/login", {

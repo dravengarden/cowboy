@@ -1,8 +1,12 @@
 //! Native command runner and scoped post-logout home cleanup.
 use super::*;
-use crate::failure_signals::observe as observe_failure;
+use crate::failure_signals::{observe as observe_failure, report as report_failure};
 use signal_codes::SignalCode;
 use std::process::Stdio;
+
+fn report_record(error: &anyhow::Error, phase: &'static str) {
+    report_failure(error, SignalCode::CowboyNativeProfileRecordFailed, phase);
+}
 
 /// Historical native command success, never whole-account revocation.
 pub(super) struct Outcome {
@@ -19,6 +23,7 @@ pub(super) async fn observe(
         store
             .reconcile_direct_usage_unit_locked(&logout.account_id, &observation)
             .await
+            .inspect_err(|error| report_record(error, "logout_reconcile_usage"))
             .ok()?;
     }
     let outcome = run(
@@ -42,6 +47,7 @@ pub(super) async fn observe(
                     &logout.login_request_id,
                     &logout.operation_id,
                 )
+                .inspect_err(|error| report_record(error, "logout_tree_observation"))
                 .unwrap_or(false),
         request: logout,
         succeeded,
@@ -61,9 +67,11 @@ pub(super) async fn run(
     providers
         .recover_native_auth_processes(provider, generation, login, operation)
         .await
+        .inspect_err(|error| report_record(error, "logout_recover"))
         .map_err(|_| "native auth process recovery unconfirmed".to_owned())?;
     let prepared = providers
         .prepare_native_logout(provider, generation, login, operation)
+        .inspect_err(|error| report_record(error, "logout_prepare"))
         .map_err(|_| "native logout preparation failed".to_owned())?;
     let crate::machine_plugins::LogoutPreparation::Execute(prepared) = prepared else {
         let crate::machine_plugins::LogoutPreparation::Observed(outcome) = prepared else {
@@ -141,12 +149,20 @@ pub(super) async fn run(
     {
         Ok(status) => status,
         Err(failure) => {
-            let unit_stopped = unit_guard.finish(providers, true).await.is_ok();
+            let unit_stopped = unit_guard
+                .finish(providers, true)
+                .await
+                .inspect_err(|error| report_record(error, "logout_unit_exit"))
+                .is_ok();
             // Preserve confirmed tree + unit exit on timeout/cancel while
             // keeping `succeeded = None` (R3-M2).
             if !matches!(failure, login_process::Failure::Cleanup) && unit_stopped {
-                let _ = providers
-                    .record_native_logout_tree_exited_unknown(provider, generation, operation);
+                observe_failure(
+                    providers
+                        .record_native_logout_tree_exited_unknown(provider, generation, operation),
+                    SignalCode::CowboyNativeProfileRecordFailed,
+                    "logout_tree_exit_unknown",
+                );
             }
             return Err("native logout outcome unconfirmed".to_owned());
         }
@@ -154,9 +170,11 @@ pub(super) async fn run(
     unit_guard
         .finish(providers, false)
         .await
+        .inspect_err(|error| report_record(error, "logout_unit_exit"))
         .map_err(|_| "native logout unit exit unconfirmed".to_owned())?;
     providers
         .record_native_logout_tree_exit(provider, generation, operation, status.success())
+        .inspect_err(|error| report_record(error, "logout_tree_exit"))
         .map_err(|_| "native logout outcome persistence failed".to_owned())?;
     if status.success() {
         cleanup(providers, provider, generation, login, operation)?;
@@ -181,14 +199,16 @@ fn spawn_admitted_logout(
     let mut invoked = false;
     let mut spawn = || {
         invoked = true;
-        providers.bind_and_spawn_native_logout_process(
-            provider,
-            generation,
-            operation,
-            identity,
-            unit_guard.unit_binding(),
-            || command.spawn(),
-        )
+        providers
+            .bind_and_spawn_native_logout_process(
+                provider,
+                generation,
+                operation,
+                identity,
+                unit_guard.unit_binding(),
+                || command.spawn(),
+            )
+            .inspect_err(|error| report_record(error, "logout_bind_spawn"))
     };
     let result = if let Some(lease) = crate::account_admission::current() {
         lease.spawn_bound(
@@ -226,11 +246,13 @@ fn cleanup(
 ) -> Result<(), String> {
     providers
         .cleanup_logged_out_native_profile(provider, generation, login, operation)
+        .inspect_err(|error| report_record(error, "logout_cleanup"))
         .map_err(|_| "native profile cleanup unconfirmed".to_owned())
 }
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    mod signal_evidence;
     use super::*;
 
     #[tokio::test]

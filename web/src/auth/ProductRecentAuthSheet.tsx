@@ -39,7 +39,7 @@ import {
   passkeyPromptWasUntouched,
   verifyPasskey,
 } from "./passkeyFlow";
-import { announceProductAuthCookieChanged } from "../productAuthEvents";
+import { announceProductAuthCookieChanged, announceVerifiedProductPrincipal } from "../productAuthEvents";
 import {
   type ProductAccountVerificationMethod,
   productAccountVerificationMethods,
@@ -71,6 +71,11 @@ function initialMethod(
 }
 
 export type ProductVerificationPurpose = "recent" | "passkey" | "primary";
+
+function announceSuccessfulRecentAuth(next: ProductMe, current: ProductMe): void {
+  announceProductAuthCookieChanged();
+  if (next.user_id && next.user_id === current.user_id) announceVerifiedProductPrincipal(next.user_id);
+}
 
 export function ProductRecentAuthSheet({
   open,
@@ -233,7 +238,7 @@ export function ProductRecentAuthSheet({
         // Password/provider login and an enabled Passkey refresh can replace
         // the cookie. Detach the old authenticated socket before it can push
         // stale deadlines back over the newly verified session.
-        announceProductAuthCookieChanged();
+        announceSuccessfulRecentAuth(next, me);
         if (requireResumeGesture) setVerifiedMe(next);
         else onVerified(next);
       })

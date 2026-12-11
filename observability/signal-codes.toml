@@ -1495,7 +1495,7 @@ channel = "tracing"
 owner = "src/observability.rs"
 disposition = "fix"
 description = "cowboy logs write failed"
-locked_by = ["src/observability.rs::frontend_performance_write_failure_records_cause_and_last_error_code"]
+locked_by = ["src/observability.rs::frontend_performance_write_failure_records_cause_and_last_error_code", "src/ui_logs.rs::ui_writer_does_not_acknowledge_failed_append", "src/ui_logs/dedup.rs::ui_writer_loss_is_date_scoped_and_survives_restart", "src/ui_logs/writer.rs::ui_settlement_barrier_follows_queued_batches_and_refusal_is_not_loss", "src/ui_logs/dedup.rs::ui_batch_receipts_outlive_old_cache_and_cover_retry_horizon"]
 fingerprint = ["error_kind"]
 fields = { "error_kind" = "string", "frontend_performance" = "boolean", "phase" = "string", "reason" = "string" }
 
@@ -2586,6 +2586,7 @@ channel = "shared"
 owner = "src/ui_logs.rs"
 disposition = "fix"
 description = "signals unknown code"
+locked_by = ["src/otlp.rs::browser_otlp_keeps_canonical_unknown_identity_and_default_severity", "src/ui_logs.rs::ui_ingestion_uses_registry_defaults_and_normalizes_explicit_unknowns", "components/server-runtime/src/server/signal_digest/collect.rs::unknown_identity_aggregate_preserves_distinct_legacy_and_canonical_rows"]
 fingerprint = []
 fields = { "submitted_code" = "string" }
 
@@ -2748,6 +2749,7 @@ channel = "ui"
 owner = "src/ui_logs.rs"
 disposition = "fix"
 description = "transcript viewport restore offset fallback"
+locked_by = ["src/ui_logs/signal_rollup.rs::daily_signal_rollup_projects_viewport_fallback_and_excludes_context_copies"]
 fingerprint = []
 fields = { "breadcrumb" = "scalar", "incident" = "scalar", "queue_dropped" = "scalar", "rate_dropped" = "scalar" }
 
@@ -2766,6 +2768,7 @@ channel = "ui"
 owner = "web/src/uiSignalSpool.ts"
 disposition = "fix"
 description = "Client diagnostic evidence was lost"
+locked_by = ["web/src/uiTelemetry.test.ts::low_priority_retry_is_evicted_whole_before_new_failures", "web/src/uiTelemetry.test.ts::pagehide_retracts_provisional_memory_loss_after_successful_persistence"]
 fingerprint = ["cause", "channel"]
 fields = { count = "integer", cause = "string", channel = "string" }
 
@@ -2784,7 +2787,7 @@ channel = "ui"
 owner = "web/src/api/httpClient.ts"
 disposition = "fix"
 description = "Product HTTP request or decoding failed"
-locked_by = ["web/src/api/httpClient.test.ts::records_typed_http_failures_by_kind"]
+locked_by = ["web/src/api/httpClient.test.ts::records_typed_http_failures_by_kind", "web/src/api/httpClient.test.ts::json_body_cancellation_does_not_report_completion_or_parse_warning", "web/src/uiSignalLifecycle.test.ts::routine_authenticated_snapshots_cannot_release_paused_signal_uploads"]
 fingerprint = ["route_class", "kind", "status"]
 fields = { route_class = "string", status = "integer", kind = "string", duration_ms = "number", attempt = "integer" }
 
@@ -2821,6 +2824,7 @@ channel = "tracing"
 owner = "components/machine/src/background_commands"
 disposition = "fix"
 description = "Background command record or cleanup operation failed"
+locked_by = ["components/machine/tests/background_commands_containment.rs::standalone_runner_result_failure_reaches_machine_log_store", "components/machine/src/background_commands/evidence.rs::init_failure_pipe_reaches_machine_evidence_without_runtime"]
 fingerprint = ["phase", "error_kind"]
 fields = { phase = "string", error_kind = "string", reason = "string" }
 
@@ -2830,6 +2834,7 @@ channel = "tracing"
 owner = "components/machine/src/machine_plugins/native_profile"
 disposition = "fix"
 description = "Native profile outcome could not be recorded"
+locked_by = ["components/machine/src/machine_cli/native_logout/tests/signal_evidence.rs::native_logout_records_original_persistence_failure_before_absence"]
 fingerprint = ["phase", "error_kind"]
 fields = { phase = "string", error_kind = "string", reason = "string" }
 
@@ -2848,6 +2853,7 @@ channel = "tracing"
 owner = "components/store/src/provider_service.rs"
 disposition = "fix"
 description = "Provider vault operation failed"
+locked_by = ["components/store/src/provider_service/tests/signal_decode.rs::malformed_vault_encoding_records_bounded_cause_before_quarantine"]
 fingerprint = ["phase", "error_kind"]
 fields = { phase = "string", error_kind = "string", reason = "string" }
 
@@ -2875,5 +2881,6 @@ channel = "tracing"
 owner = "components/server-runtime/src/server/signal_digest"
 disposition = "fix"
 description = "Signal digest collection, checkpoint or notice failed"
+locked_by = ["components/server-runtime/src/server/signal_digest/tests.rs::acknowledged_signal_only_reopens_on_comparable_complete_window"]
 fingerprint = ["phase", "error_kind"]
 fields = { phase = "string", error_kind = "string", reason = "string" }

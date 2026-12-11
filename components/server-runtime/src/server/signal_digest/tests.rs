@@ -254,6 +254,38 @@ fn incomplete_source_inventory_cannot_prove_a_full_seven_day_baseline() {
 }
 
 #[test]
+fn acknowledged_signal_only_reopens_on_comparable_complete_window() {
+    let mut ledger = Ledger::default();
+    let failure = |count| row(SignalCode::NetworkHttpFailed, "owner", "same", count, count);
+    let key = failure(2).key();
+    triage::apply_day(&mut ledger, day(1, vec![failure(2)], true));
+    triage::update(&mut ledger, &key, Some("owner"), "acknowledge", None, None).unwrap();
+    triage::apply_day(&mut ledger, day(2, vec![failure(1)], false));
+    assert!(matches!(
+        ledger.triage[&key].status,
+        Status::Acknowledged { count: 2 }
+    ));
+    let mut different = day(3, vec![failure(3)], true);
+    different.expected_sources.push("new-source".into());
+    different.coverage.push(Coverage {
+        source: "new-source".into(),
+        complete: true,
+        traffic: 1,
+        issues: vec![],
+    });
+    triage::apply_day(&mut ledger, different.clone());
+    assert!(matches!(
+        ledger.triage[&key].status,
+        Status::Acknowledged { count: 2 }
+    ));
+    different.day = 4;
+    different.settled_at_ms = Some(5 * DAY_MS + SETTLE_MS);
+    different.rows = vec![failure(4)];
+    triage::apply_day(&mut ledger, different);
+    assert!(matches!(ledger.triage[&key].status, Status::Open));
+}
+
+#[test]
 fn observations_wait_for_settled_windows_and_legacy_checkpoint_is_not_proof() {
     let mut ledger = Ledger::default();
     triage::apply_day(&mut ledger, day(8, Vec::new(), true));

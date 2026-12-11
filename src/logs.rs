@@ -18,6 +18,8 @@ mod tests;
 pub mod wait_cache;
 
 #[cfg(feature = "machine-host")]
+pub use capture::append_standalone_failure;
+#[cfg(feature = "machine-host")]
 pub use capture::provider_usage;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub use capture::runtime_spans;

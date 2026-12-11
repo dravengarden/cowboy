@@ -372,14 +372,15 @@ function severity(arg: string | undefined, fallback: string): string {
   const direct = literal(arg);
   if (direct && severityNames[direct]) return severityNames[direct]!;
   if (!arg) return fallback;
-  // A dynamic level is not proof of the old failure severity. Explicit
-  // choices are conservatively ranked at their lowest admitted level.
+  // A dynamic expression can emit each of its explicit levels. Compare
+  // its highest failure severity so removing only the warning branch is
+  // still a reduction even when an expected informational branch remains.
   const ranked = ["debug", "info", "warning", "error"];
   const choices = [...arg.matchAll(/["']([a-z]+)["']/g)]
     .map((match) => severityNames[match[1]!])
     .filter(Boolean) as string[];
   return choices.length
-    ? choices.sort((a, b) => ranked.indexOf(a) - ranked.indexOf(b))[0]!
+    ? choices.sort((a, b) => ranked.indexOf(b) - ranked.indexOf(a))[0]!
     : "debug";
 }
 
@@ -405,6 +406,108 @@ function producerNames(expression: string, registry: Registry, prefix?: string):
   return [...names];
 }
 
+export const WAIT_CACHE_ALIASES_PATH = "src/logs/wait_cache.rs";
+export type ProducerAliases = Map<string, string>;
+/** Resolve imported typed aliases only at wait-cache producer ports, not
+ * wherever a reader refers to a wait-cache constant. */
+export function producerAliases(source: string, registry: Registry): ProducerAliases {
+  const aliases = new Map<string, string>();
+  for (const match of rustCode(source).matchAll(
+    /\bconst\s+([A-Z][A-Z_]+)\s*:\s*&str\s*=\s*((?:signal_codes::)?SignalCode::[A-Za-z0-9]+\.as_str\(\))/g,
+  )) {
+    const [name] = producerNames(match[2]!, registry);
+    if (name) aliases.set(match[1]!, name);
+  }
+  return aliases;
+}
+
+type Binding = { at: number; end: number; expression: string };
+/** Lexically scoped, bounded initializer resolution for the actual argument
+ * of a producer (match/conditional/typed dispatch tables). References in a
+ * different function or subsequent read-side code never become producers. */
+class ProducerBindings {
+  private readonly declarations = new Map<string, Binding[]>();
+  constructor(
+    source: string,
+    code: string,
+    private readonly rust: boolean,
+  ) {
+    const stack: number[] = [];
+    const ends = new Map<number, number>();
+    let cursor = 0;
+    for (const match of code.matchAll(
+      /\b(?:let|const)\s+(?:mut\s+)?([A-Za-z_]\w*|\([^=;\n]+\)|\[[^=;\n]+\])(?:\s*:\s*[^=;\n]+)?\s*=\s*/g,
+    )) {
+      const at = match.index!;
+      for (; cursor < at; cursor++) {
+        if (code[cursor] === "{") stack.push(cursor);
+        else if (code[cursor] === "}") stack.pop();
+      }
+      const scope = stack.at(-1);
+      if (scope !== undefined && !ends.has(scope)) ends.set(scope, groupEnd(code, scope));
+      const end = scope === undefined ? code.length : ends.get(scope)!;
+      const start = at + match[0].length;
+      let finish = start;
+      for (; finish < Math.min(end, start + 16_384); finish++) {
+        if (code[finish] === ";") break;
+        if ("({[".includes(code[finish]!)) finish = groupEnd(code, finish) - 1;
+      }
+      if (finish > end || finish - start > 16_384) continue;
+      const expression = source.slice(start, finish);
+      for (const name of match[1]!.matchAll(/[A-Za-z_]\w*/g)) {
+        const entries = this.declarations.get(name[0]) ?? [];
+        entries.push({ at, end, expression });
+        this.declarations.set(name[0], entries);
+      }
+    }
+  }
+
+  expand(expression: string, at: number, depth = 0, visited = new Set<Binding>()): string {
+    if (depth >= 5 || visited.size >= 24) return expression;
+    const code = this.rust ? rustCode(expression) : tsCode(expression);
+    const parts = [expression];
+    for (const token of code.matchAll(/\b[A-Za-z_]\w*\b/g)) {
+      const index = token.index!;
+      if (index > 0 && ".:".includes(code[index - 1]!)) continue;
+      const binding = this.declarations
+        .get(token[0])
+        ?.findLast((value) => value.at < at && at < value.end);
+      if (!binding || visited.has(binding)) continue;
+      visited.add(binding);
+      parts.push(this.expand(binding.expression, binding.at, depth + 1, visited));
+      if (visited.size >= 24) break;
+    }
+    return parts.join("\n");
+  }
+
+  names(expression: string, at: number, registry: Registry, prefix?: string): string[] {
+    return producerNames(this.expand(expression, at), registry, prefix);
+  }
+}
+
+function emitNames(
+  expression: string,
+  at: number,
+  bindings: ProducerBindings,
+  registry: Registry,
+  path: string,
+  aliases: ProducerAliases,
+): string[] {
+  const expanded = bindings.expand(expression, at);
+  const names = new Set(producerNames(expanded, registry));
+  for (const alias of expanded.matchAll(/\b(?:wait_cache::)?([A-Z][A-Z_]+)\b/g)) {
+    if (
+      alias[0].startsWith("wait_cache::") ||
+      path === WAIT_CACHE_ALIASES_PATH ||
+      path === "src/logs/capture.rs"
+    ) {
+      const name = aliases.get(alias[1]!);
+      if (name) names.add(name);
+    }
+  }
+  return [...names];
+}
+
 function addProducer(
   out: ProducerInventory,
   names: string[],
@@ -416,15 +519,25 @@ function addProducer(
 }
 
 function rustProducers(
+  path: string,
   source: string,
   code: string,
   registry: Registry,
   out: ProducerInventory,
+  aliases: ProducerAliases,
 ): void {
+  const bindings = new ProducerBindings(source, code, true);
   for (const match of code.matchAll(/\b(trace|debug|info|warn|error|event)\s*!\s*\(/g)) {
     const args = callArguments(source, code, match.index! + match[0].length - 1);
-    const nameArg = args.find((arg) => /^event_name\s*=/.test(arg));
-    const names = producerNames(nameArg ?? "", registry);
+    const arg = args.find((arg) => /^event_name\s*=/.test(arg)) ?? "";
+    const names = emitNames(
+      arg.replace(/^event_name\s*=/, ""),
+      match.index!,
+      bindings,
+      registry,
+      path,
+      aliases,
+    );
     const level =
       match[1] === "event"
         ? (severityNames[
@@ -434,13 +547,17 @@ function rustProducers(
     addProducer(out, names, () => level, "@rust_log");
   }
   for (const match of code.matchAll(
-    /\b(record_failure|observe|observed|observe_io|observe_stderr|entry)\s*\(/g,
+    /\b(record_failure|observe|observed|observe_io|observe_stderr|observe_standalone|observed_standalone|report_failure|report_standalone|entry|entry_at|submit_local_event|wait_cache_record|projected_ui_code|wait_cache::record|record)\s*\(/g,
   )) {
     const begin = match.index!;
     if (/\bfn\s+$/.test(code.slice(Math.max(0, begin - 24), begin))) continue;
+    const fn = match[1]!;
+    if (fn === "record" && path !== WAIT_CACHE_ALIASES_PATH) continue;
     const args = callArguments(source, code, begin + match[0].length - 1);
-    const names = producerNames(match[1] === "entry" ? (args[0] ?? "") : args.join(","), registry);
-    if (match[1] === "entry") {
+    const portIndex =
+      fn.startsWith("observe") || fn === "report_failure" || fn === "report_standalone" ? 1 : 0;
+    const names = emitNames(args[portIndex] ?? "", begin, bindings, registry, path, aliases);
+    if (fn === "entry" || fn === "entry_at") {
       if (!names.length) continue;
       const n = Number(args[1]);
       addProducer(out, names, (name) =>
@@ -459,7 +576,9 @@ function rustProducers(
         out,
         names,
         (name) => registry.codes[name]?.level ?? "warning",
-        match[1] === "record_failure" ? "@rust_failure" : undefined,
+        ["record_failure", "wait_cache::record", "wait_cache_record"].includes(fn)
+          ? `@${fn}`
+          : undefined,
       );
     }
   }
@@ -471,12 +590,14 @@ function tsProducers(
   registry: Registry,
   out: ProducerInventory,
 ): void {
+  const bindings = new ProducerBindings(source, code, false);
   const calls =
     /\b(recordUiEvent|recordUiAnomaly|recordUiBreadcrumb|emitAnomaly|reportClientLog|reportRecovery|reportSyncStorageFailure|networkDiagnostic|deliveryDiagnostic|record|anomaly|breadcrumb|log)\s*\(/g;
   for (const match of code.matchAll(calls)) {
     const before = code.slice(Math.max(0, match.index! - 40), match.index!);
     if (/\bfunction\s+$/.test(before)) continue;
-    const args = callArguments(source, code, match.index! + match[0].length - 1);
+    const at = match.index!;
+    const args = callArguments(source, code, at + match[0].length - 1);
     const fn = match[1]!;
     const generic = ["record", "anomaly", "breadcrumb", "log"].includes(fn);
     const codeIndex = ["recordUiEvent", "deliveryDiagnostic", "record"].includes(fn)
@@ -484,13 +605,23 @@ function tsProducers(
       : fn === "reportSyncStorageFailure"
         ? 0
         : 1;
-    const prefix =
+    const prefixes =
       fn === "networkDiagnostic"
-        ? "network"
+        ? ["network"]
         : fn === "deliveryDiagnostic"
-          ? literal(args[0])
-          : undefined;
-    const names = producerNames(args[codeIndex] ?? "", registry, prefix);
+          ? [...bindings.expand(args[0] ?? "", at).matchAll(/["'](draft|queue|delivery)["']/g)].map(
+              (m) => m[1]!,
+            )
+          : [];
+    const names = [
+      ...new Set(
+        prefixes.length
+          ? prefixes.flatMap((prefix) =>
+              bindings.names(args[codeIndex] ?? "", at, registry, prefix),
+            )
+          : bindings.names(args[codeIndex] ?? "", at, registry),
+      ),
+    ];
     if (generic && !names.length) continue; // unrelated object methods
     const levelIndex = ["recordUiEvent", "record"].includes(fn)
       ? 1
@@ -508,7 +639,7 @@ function tsProducers(
       (name) =>
         levelIndex >= 0
           ? severity(
-              args[levelIndex],
+              args[levelIndex] === undefined ? undefined : bindings.expand(args[levelIndex]!, at),
               fn.endsWith("Diagnostic") ? "info" : (registry.codes[name]?.level ?? "debug"),
             )
           : fixed,
@@ -521,10 +652,11 @@ export function producerInventory(
   path: string,
   input: string,
   registry: Registry,
+  aliases: ProducerAliases = new Map(),
 ): ProducerInventory {
   const source = sourceWithoutTests(path, input);
   const out: ProducerInventory = {};
-  if (path.endsWith(".rs")) rustProducers(source, rustCode(source), registry, out);
+  if (path.endsWith(".rs")) rustProducers(path, source, rustCode(source), registry, out, aliases);
   else tsProducers(source, tsCode(source), registry, out);
   return out;
 }
