@@ -1,4 +1,5 @@
 import React, { Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { expect, waitFor } from "storybook/test";
 import preview from "../../../.storybook/preview";
 import { Box, useTheme } from "@mui/material";
 import { getReviewDevice, isReviewMode } from "@columbus/storybook-addon-apple-device/review";
@@ -327,6 +328,30 @@ export const DesktopEmptyWorkspace = meta.story({
         appearance: "dark",
       },
     },
+  },
+});
+
+export const DesktopRecentPalette = meta.story({
+  name: "Desktop · Command Palette (12 recents)",
+  args: { surface: "desktop", scenario: "palette" },
+  parameters: {
+    appleDevice: {
+      defaults: { device: "desktop", appearance: "dark" },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const surface = REVIEW_MODE ? reviewSurface() : null;
+    if (surface && surface !== "desktop") return;
+    const search = await waitFor(() => {
+      const button = canvasElement.querySelector<HTMLButtonElement>('button[aria-label="Search workspace (/)"]');
+      expect(button).toBeEnabled();
+      return button!;
+    }, { timeout: 15_000 });
+    search.click();
+    await waitFor(() => {
+      const recent = canvasElement.ownerDocument.querySelector('[data-desktop-palette] [data-picker-group="recent"]');
+      expect(recent?.textContent?.replace(/\s/g, "")).toBe("Recent12");
+    });
   },
 });
 

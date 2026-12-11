@@ -93,7 +93,9 @@ Use shared focus paint, glyphs, surfaces and dividers. No edge-stripe
 selection or status highlight; cursor and open/selected state remain
 distinct without layout shift. Sidebar view switching uses the title
 dropdown and the Sessions group, not a permanent competing activity/search
-bar. Global modals center both axes and own internal scrolling.
+bar. Global modals center both axes and own internal scrolling. The empty All
+command palette promotes up to twelve recent and active review picks once,
+with remaining results in their category groups.
 
 Source: `web/src/desktop/tiling/DesktopCockpitShell.tsx`,
 `web/src/desktop/DesktopTopBarControls.tsx`, `web/src/desktop/FOCUS.md`.
@@ -102,6 +104,7 @@ Source: `web/src/desktop/tiling/DesktopCockpitShell.tsx`,
 - Verified-by: `test:web/src/desktop/desktopTopBarSessionActions.test.ts::desktop top-bar surfaces have one mutually exclusive owner`
 - Verified-by: `test:web/src/desktop/desktopFocusPrimitives.test.ts::desktopFocusPrimitives applies one paint-only perimeter frame to every Desktop region with zero exclusions`
 - Verified-by: `test:web/src/desktop/commands/cockpitShortcuts.test.ts::one Sessions group and nested layout paths; no action advertises an unmounted surface`
+- Verified-by: `test:web/src/desktop/commands/paletteResults.test.ts::empty All promotes twelve ranked recents while keeping every other result searchable`
 
 ### req-3n64vq: Tiling, target, artifact and Settings scopes stay independent
 

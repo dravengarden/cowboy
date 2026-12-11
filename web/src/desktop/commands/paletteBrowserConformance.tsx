@@ -116,9 +116,6 @@ function seedSessions(now: number, providers: ReturnType<typeof sidebarProviderF
       ],
     ]),
   );
-  for (const [index, session] of [...sessions.entries()].reverse()) {
-    recordDesktopVisit(session.id, now - (index + 1) * 120000);
-  }
   return { sessions, configOptions, timelines };
 }
 
@@ -135,6 +132,19 @@ function fixtureDrafts(now: number): DraftDocument[] {
       body_revision: 1,
       metadata_revision: 1,
       updated_at_ms: now - 900000,
+      deleted: false,
+    },
+    {
+      id: "palette-archive",
+      title: "Archived notes",
+      kind: "document",
+      parent_id: null,
+      body: "# Archived notes",
+      attachments: [],
+      revision: 1,
+      body_revision: 1,
+      metadata_revision: 1,
+      updated_at_ms: now - 3600000,
       deleted: false,
     },
   ];
@@ -163,6 +173,10 @@ export async function mountDesktopPaletteFixture() {
   const providers = sidebarProviderFixtures();
   const { sessions, configOptions, timelines } = seedSessions(now, providers);
   const docs = fixtureDrafts(now);
+  for (const [index, session] of [...sessions.entries()].reverse()) {
+    recordDesktopVisit(session.id, now - (index + 1) * 120000);
+    if (index === 5) recordDesktopVisit(`draft:${docs[0]!.id}`, now - 660000);
+  }
   const originalFetch = globalThis.fetch;
   const opened: string[] = [];
   const commandsRun: string[] = [];
