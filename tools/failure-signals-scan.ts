@@ -16,6 +16,7 @@ const roots = ["src", "components", "web/src", "apps/native-shell/tauri/src", "p
 
 export function production(path: string): boolean {
   return (
+    roots.some((root) => path.startsWith(root + "/")) &&
     /\.(rs|tsx?)$/.test(path) &&
     !/\.d\.ts$|\.generated\.ts$|(^|[\/._-])tests?([\/._-]|$)|[Tt]ests?\.|[Ff]ixture|[Cc]onformance|[Cc]ontracts\.typecheck|\.isolated\.ts$/.test(
       path,
@@ -167,8 +168,13 @@ function callArguments(source: string, code: string, start: number): string[] {
 function literal(arg: string | undefined): string | undefined {
   return arg?.match(/^["']([a-z][a-z0-9_.-]*)["']$/)?.[1];
 }
-function checkTsLiterals(source: string, code: string, registered: Map<string, string>): string[] {
+function checkTsLiterals(
+  source: string,
+  code: string,
+  registered: Map<string, string>,
+): { problems: string[]; emitted: Counts } {
   const problems: string[] = [];
+  const emitted: Counts = {};
   for (const match of code.matchAll(
     /\b(recordUiEvent|recordUiAnomaly|recordUiBreadcrumb|emitAnomaly|reportClientLog|reportRecovery|reportSyncStorageFailure|networkDiagnostic|deliveryDiagnostic)\s*\(/g,
   )) {
@@ -190,9 +196,11 @@ function checkTsLiterals(source: string, code: string, registered: Map<string, s
       if (!domain) continue;
       name = `${domain}.${name}`;
     }
-    if (!registered.has(name)) problems.push(`undeclared signal literal ${name}`);
+    const canonical = registered.get(name);
+    if (canonical === undefined) problems.push(`undeclared signal literal ${name}`);
+    else if (canonical !== name) bump(emitted, canonical);
   }
-  return problems;
+  return { problems, emitted };
 }
 
 export function signalInventory(path: string, input: string, registry: Registry): SourceInventory {
@@ -228,7 +236,11 @@ export function signalInventory(path: string, input: string, registry: Registry)
       else problems.push(`undeclared event_name ${literal}`);
     }
   }
-  if (!path.endsWith(".rs")) problems.push(...checkTsLiterals(source, code, byName));
+  if (!path.endsWith(".rs")) {
+    const checked = checkTsLiterals(source, code, byName);
+    problems.push(...checked.problems);
+    for (const [name, count] of Object.entries(checked.emitted)) bump(emits, name, count);
+  }
   // Stable token references are also consumed by typed helper maps or
   // read-side legacy code projections. Count these to preserve their
   // coverage even where a legacy producer's field is an enum dispatch.
@@ -238,6 +250,7 @@ export function signalInventory(path: string, input: string, registry: Registry)
     const name = byName.get(match[1]!);
     if (
       name &&
+      (name === match[1] || path.endsWith(".rs")) &&
       (!path.endsWith(".rs") ||
         !/event_name\s*=\s*$/.test(source.slice(Math.max(0, offset - 60), offset)))
     )

@@ -93,7 +93,9 @@ function exemptionCounts(path: string, input: string): Record<string, number> {
   return {
     typed_discard: [
       ...code.matchAll(/\b(?:(?:signals|signal_codes)\s*::\s*discard|discardSignal)\s*\(/g),
-    ].length,
+    ].filter(
+      (match) => !/\bfunction\s+$/.test(code.slice(Math.max(0, match.index! - 24), match.index!)),
+    ).length,
     lint_expect: [...code.matchAll(/#\s*\[\s*expect\s*\(/g)].length,
     lint_exemption:
       [...code.matchAll(/#\s*\[\s*allow\s*\(/g)].length +
@@ -145,9 +147,7 @@ async function working(path: string): Promise<string> {
   }
 }
 
-export async function compareAgainst(
-  ref: string,
-): Promise<{
+export async function compareAgainst(ref: string): Promise<{
   base: string;
   reductions: Reduction[];
   approval_required: string[];
@@ -205,8 +205,14 @@ export async function compareAgainst(
       .split("\n")
       .filter(Boolean);
     for (const commit of commits) {
-      const body = await git(["show", "-s", "--format=%B", commit]);
-      if (!/^Signal-Approval:\s+chg-[a-z0-9]+\s*$/m.test(body)) approval_missing.push(commit);
+      const trailers = await git([
+        "show",
+        "-s",
+        "--format=%(trailers:key=Signal-Approval,valueonly)",
+        commit,
+      ]);
+      const approved = trailers.split("\n").some((value) => /^chg-[a-z0-9]+$/.test(value.trim()));
+      if (!approved) approval_missing.push(commit);
     }
     if (
       (await git(["diff", "--name-only", "HEAD", "--", ...approval_required])).trim() ||
