@@ -99,3 +99,37 @@ pub enum DiscardReason {
 pub fn discard<T, E>(result: Result<T, E>, _reason: DiscardReason) {
     drop(result);
 }
+
+/// Emit a classified failure through the same registry-backed tracing path
+/// on every host. Callers supply the cause class, never an error's Display
+/// text (which can contain request bodies or local filenames).
+pub fn record_failure(code: SignalCode, phase: &'static str, cause: &str) {
+    let cause = if !cause.is_empty()
+        && cause.len() <= 96
+        && cause
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+    {
+        cause
+    } else {
+        "unclassified_error"
+    };
+    match code.definition().level {
+        Level::Debug => {
+            tracing::debug!(target: "cowboy::signals", event_name = code.as_str(), phase, reason = cause, error_kind = cause)
+        }
+        Level::Info => {
+            tracing::info!(target: "cowboy::signals", event_name = code.as_str(), phase, reason = cause, error_kind = cause)
+        }
+        Level::Warning => {
+            tracing::warn!(target: "cowboy::signals", event_name = code.as_str(), phase, reason = cause, error_kind = cause)
+        }
+        Level::Error => {
+            tracing::error!(target: "cowboy::signals", event_name = code.as_str(), phase, reason = cause, error_kind = cause)
+        }
+    }
+}
+
+pub fn io_cause(error: &std::io::Error) -> String {
+    format!("io_{:?}", error.kind())
+}
