@@ -43,6 +43,8 @@ export interface UiTelemetryRecord {
   ts_ms: number;
   level: "debug" | "info" | "warning" | "error";
   code: UiSignalCode;
+  /** Replayed context is not another measured observation. */
+  context_only?: true;
   trace_id?: string;
   msg: string;
   fields: Record<string, UiTelemetryScalar>;
@@ -215,6 +217,7 @@ export class UiTelemetryClient {
   private pendingLoss: Partial<Record<DropCause, number>> = {};
   private storageReported = false;
   private lossRestored = false;
+  private pagehidePending = false;
   private cancelIdleFlush: (() => void) | null = null;
   private intervalId: ReturnType<typeof setInterval> | null = null;
   private readonly bootTag = Math.floor(Math.random() * 0x1000000).toString(36);
@@ -285,6 +288,13 @@ export class UiTelemetryClient {
   sealFromPeer(): Promise<void> {
     this.fence?.end();
     if (this.sealPromise) return this.sealPromise;
+    if (this.owner) {
+      try {
+        globalThis.sessionStorage?.removeItem(`cowboy:signal-loss:${this.owner}`);
+      } catch (error) {
+        discardSignal("expected_absence", error);
+      }
+    }
     this.signedOut = true;
     this.active?.abort();
     this.clear();
@@ -468,6 +478,7 @@ export class UiTelemetryClient {
         if (crumb.fields.incident !== undefined) continue;
         this.enqueue({
           ...crumb,
+          context_only: true,
           fields: {
             ...crumb.fields,
             incident,
@@ -570,16 +581,16 @@ export class UiTelemetryClient {
       this.endAuthority();
       return;
     }
-    if (!this.lossRestored) {
-      this.lossRestored = true;
-      this.restorePagehideLoss();
-    }
+    this.restorePagehideLoss();
     const identity = this.identity();
     const records = this.queue.drain();
     for (const [cause, count] of Object.entries(this.pendingLoss))
       records.push(dropEvent(cause as DropCause, count, this.now()));
     this.pendingLoss = {};
     const outcome = await this.spool.append(records.map((record) => spoolItem(record, identity)));
+    // Retract the provisional marker as soon as storage commits, before
+    // a keepalive upload can hold the pagehide continuation open.
+    if (this.pagehidePending) this.accountPagehide();
     if (outcome === "unavailable") this.storageFailure(this.spool.lastFailure);
     else this.storageReported = false;
     if (signal.aborted || !this.authorityCurrent() || !this.online() || this.authPaused) return;
@@ -632,15 +643,17 @@ export class UiTelemetryClient {
   }
 
   accountPagehide(): void {
+    if (!this.owner || !this.authorityCurrent()) return;
+    this.restorePagehideLoss();
+    this.pagehidePending = true;
     const lost = this.queue.length + this.spool.memoryLoss();
-    if (!lost) return;
-    this.noteLoss("memory_unload", lost);
-    // In memory-only private mode the currently visible page still carries
-    // the loss count. If sessionStorage exists, keep only a principal-scoped
-    // count for the next page (no records/content).
+    // Until the page actually ends, this is a provisional marker, not
+    // reported loss. A successful asynchronous write retracts it. Only a
+    // later page can account for memory that was never persisted.
     try {
-      if (this.owner)
-        globalThis.sessionStorage?.setItem(`cowboy:signal-loss:${this.owner}`, String(lost));
+      const key = `cowboy:signal-loss:${this.owner}`;
+      if (lost > 0) globalThis.sessionStorage?.setItem(key, String(lost));
+      else globalThis.sessionStorage?.removeItem(key);
     } catch (error) {
       this.storageFailure(error);
     }
@@ -648,7 +661,8 @@ export class UiTelemetryClient {
 
   restorePagehideLoss(): void {
     const owner = this.principal();
-    if (!owner) return;
+    if (!owner || this.lossRestored || this.pagehidePending) return;
+    this.lossRestored = true;
     try {
       const key = `cowboy:signal-loss:${owner}`;
       const count = Number(globalThis.sessionStorage?.getItem(key) ?? 0);

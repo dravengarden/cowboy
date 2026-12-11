@@ -1,8 +1,12 @@
 //! Native-owned login. Credential files remain in the reserved runtime home.
 use super::*;
-use crate::failure_signals::observe;
+use crate::failure_signals::{observe, report as report_failure};
 use crate::provider_account::NativeLoginSpec;
 use signal_codes::SignalCode;
+
+fn report_record(error: &anyhow::Error, phase: &'static str) {
+    report_failure(error, SignalCode::CowboyNativeProfileRecordFailed, phase);
+}
 
 pub(super) fn start(
     request: String,
@@ -97,9 +101,11 @@ async fn run(
     providers
         .recover_abandoned_native_logins(provider, request)
         .await
+        .inspect_err(|error| report_record(error, "login_recover"))
         .map_err(|_| "an interrupted native login is still running; retry shortly".to_owned())?;
     let prepared = providers
         .prepare_native_profile(provider, request, spec)
+        .inspect_err(|error| report_record(error, "login_prepare"))
         .map_err(|_| {
             "native login preparation failed; reconcile any reserved profile".to_owned()
         })?;
@@ -180,33 +186,15 @@ async fn run(
         containment,
     )
     .await;
-    // run() returns Cleanup whenever the leader's wait is unconfirmed. All
-    // other returned outcomes have reaped the leader, including cancellation.
-    // Confirm the transient systemd unit exited BEFORE recording tree exit.
-    if matches!(status, Err(login_process::Failure::Cleanup)) {
-        observe(
-            unit_guard.finish(providers, true).await,
-            SignalCode::CowboyNativeProfileRecordFailed,
-            "login_finish",
-        );
-    } else {
-        unit_guard
-            .finish(providers, status.is_err())
-            .await
-            .map_err(|_| {
-                "native login unit exit unconfirmed; reconciliation required".to_owned()
-            })?;
-        providers
-            .record_native_login_tree_exit(
-                provider,
-                spec.generation,
-                request,
-                matches!(&status, Ok(exit) if exit.success()),
-            )
-            .map_err(|_| {
-                "native login exit persistence failed; reconciliation required".to_owned()
-            })?;
-    }
+    record_login_exit(
+        providers,
+        provider,
+        spec.generation,
+        request,
+        &mut unit_guard,
+        &status,
+    )
+    .await?;
     let sessions = login.sessions.lock();
     let status = login_process::reconcile(
         status,
@@ -222,10 +210,51 @@ async fn run(
     // lost event all retain the native home; none rerun login or export tokens.
     let profile = providers
         .complete_native_profile(provider, spec.generation, request)
+        .inspect_err(|error| report_record(error, "login_complete"))
         .map_err(|_| "native identity verification failed; profile remains reserved".to_owned())?;
     events
         .send(MachineEvent::NativeProfileCompleted { profile })
         .map_err(|_| "Controller disconnected; native completion retained locally".into())
+}
+
+async fn record_login_exit(
+    providers: &MachinePluginStore,
+    provider: &str,
+    generation: u64,
+    request: &str,
+    unit_guard: &mut network_policy::TransientUnitGuard,
+    status: &Result<std::process::ExitStatus, login_process::Failure>,
+) -> Result<(), String> {
+    // run() returns Cleanup whenever the leader's wait is unconfirmed. All
+    // other returned outcomes have reaped the leader, including cancellation.
+    // Confirm the transient systemd unit exited BEFORE recording tree exit.
+    if matches!(status, Err(login_process::Failure::Cleanup)) {
+        observe(
+            unit_guard.finish(providers, true).await,
+            SignalCode::CowboyNativeProfileRecordFailed,
+            "login_finish",
+        );
+    } else {
+        unit_guard
+            .finish(providers, status.is_err())
+            .await
+            .inspect_err(|error| report_record(error, "login_unit_exit"))
+            .map_err(|_| {
+                "native login unit exit unconfirmed; reconciliation required".to_owned()
+            })?;
+        providers
+            .record_native_login_tree_exit(
+                provider,
+                generation,
+                request,
+                matches!(status, Ok(exit) if exit.success()),
+            )
+            .inspect_err(|error| report_record(error, "login_tree_exit"))
+            .map_err(|_| {
+                "native login exit persistence failed; reconciliation required".to_owned()
+            })?;
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -269,6 +298,7 @@ fn spawn_bound_login(
             unit_guard.unit_binding(),
             || process.spawn(),
         )
+        .inspect_err(|error| report_record(error, "login_bind_spawn"))
         .map_err(|_| {
             unit_guard.disarm();
             "native login process launch refused".to_owned()

@@ -599,12 +599,42 @@ mod controller {
     }
 
     fn sanitize_signal_log(log: &mut opentelemetry_proto::tonic::logs::v1::LogRecord) {
-        use signal_codes::SignalCode;
+        use signal_codes::{Level, SignalCode};
         let known = SignalCode::parse(&log.event_name).filter(|code| code.definition().otlp());
         let definition = known.unwrap_or(SignalCode::SignalsUnknownCode).definition();
         log.body = Some(AnyValue {
             value: Some(any_value::Value::StringValue(definition.description.into())),
         });
+        if definition.code == SignalCode::SignalsUnknownCode {
+            // Normalize both fresh unknown events and explicit envelopes BEFORE
+            // general attribute truncation. Never preserve arbitrary content.
+            let key = signal_codes::tracing_field("submitted_code")
+                .expect("registered submitted_code projection");
+            let attrs = &log.attributes[..log.attributes.len().min(64)];
+            let submitted = signal_codes::bounded_submitted_code(if known.is_none() {
+                &log.event_name
+            } else {
+                value_text(attrs, "submitted_code")
+                    .or_else(|| value_text(attrs, key))
+                    .unwrap_or("invalid_syntax")
+            });
+            log.event_name = definition.name.into();
+            log.attributes.clear();
+            log.attributes.push(text(key, &submitted));
+            log.severity_number = 13;
+            log.severity_text = "WARN".into();
+            return;
+        }
+        if log.severity_number == 0 {
+            let (number, label) = match definition.level {
+                Level::Debug => (5, "DEBUG"),
+                Level::Info => (9, "INFO"),
+                Level::Warning => (13, "WARN"),
+                Level::Error => (17, "ERROR"),
+            };
+            log.severity_number = number;
+            log.severity_text = label.into();
+        }
         attributes(&mut log.attributes);
         log.attributes.retain(|attr| {
             !reserved(&attr.key)
@@ -631,14 +661,6 @@ mod controller {
                     }
                 })
         });
-        if known.is_none() {
-            let submitted = signal_codes::bounded_submitted_code(&log.event_name);
-            log.event_name = definition.name.into();
-            log.attributes.clear();
-            log.attributes.push(text("submitted_code", &submitted));
-            log.severity_number = 13;
-            log.severity_text = "WARN".into();
-        }
     }
 
     fn valid_name(name: &str) -> bool {
@@ -965,6 +987,75 @@ mod tests {
                 Some(AnyValue { value: Some(value) })
             );
         }
+    }
+
+    #[test]
+    fn browser_otlp_keeps_canonical_unknown_identity_and_default_severity() {
+        let (signal, bytes) = client_fixtures()
+            .into_iter()
+            .find(|(signal, _)| matches!(signal, Signal::Logs))
+            .unwrap();
+        let request = Request::decode(signal, &bytes).unwrap();
+        let Request::Logs(mut request) = request else {
+            panic!("logs")
+        };
+        let log = &mut request.resource_logs[0].scope_logs[0].log_records[0];
+        log.event_name = "future.browser.signal".into();
+        log.severity_number = 0;
+        let mut request = Request::Logs(request);
+        request.sanitize("owner").unwrap();
+        let Request::Logs(mut request) = request else {
+            panic!("logs")
+        };
+        let log = &mut request.resource_logs[0].scope_logs[0].log_records[0];
+        assert_eq!(log.event_name, "signals.unknown_code");
+        assert_eq!(log.severity_number, 13);
+        assert!(
+            log.attributes
+                .iter()
+                .any(|a| a.key == "cowboy.signal.submitted_code"
+                    && a.value.as_ref().and_then(|v| v.value.as_ref())
+                        == Some(&any_value::Value::StringValue(
+                            "future.browser.signal".into()
+                        )))
+        );
+
+        log.event_name = "signals.unknown_code".into();
+        log.attributes = vec![super::controller::text("submitted_code", "not a code")];
+        log.severity_number = 0;
+        let mut request = Request::Logs(request);
+        request.sanitize("owner").unwrap();
+        let Request::Logs(mut request) = request else {
+            panic!("logs")
+        };
+        let log = &mut request.resource_logs[0].scope_logs[0].log_records[0];
+        assert_eq!(log.severity_number, 13);
+        assert!(
+            log.attributes
+                .iter()
+                .any(|a| a.key == "cowboy.signal.submitted_code"
+                    && a.value.as_ref().and_then(|v| v.value.as_ref())
+                        == Some(&any_value::Value::StringValue("invalid_syntax".into())))
+        );
+        log.event_name = "client_read_failed".into();
+        log.severity_number = 0;
+        let mut request = Request::Logs(request);
+        request.sanitize("owner").unwrap();
+        let Request::Logs(mut request) = request else {
+            panic!("logs")
+        };
+        let log = &mut request.resource_logs[0].scope_logs[0].log_records[0];
+        assert_eq!(log.severity_number, 13);
+        log.severity_number = 9;
+        let mut request = Request::Logs(request);
+        request.sanitize("owner").unwrap();
+        let Request::Logs(request) = request else {
+            panic!("logs")
+        };
+        assert_eq!(
+            request.resource_logs[0].scope_logs[0].log_records[0].severity_number,
+            9
+        );
     }
 
     #[test]

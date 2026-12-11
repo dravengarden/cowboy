@@ -164,7 +164,11 @@ async fn tick(state: &Arc<AppState>) -> Result<bool> {
     })
     .await?;
     if let Some(day) = next {
-        let collected = collect::collect(state, day, now).await;
+        let Some(collected) = collect::collect(state, day, now).await else {
+            // Accepted earlier UI batches still own a writer interval.
+            // Retry without advancing the durable day cursor or notice.
+            return Ok(false);
+        };
         checkpoint(path.clone(), move |ledger| {
             triage::apply_day(ledger, collected);
             Ok(((), true))

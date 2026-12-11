@@ -7,6 +7,8 @@
 
 use crate::failure_signals::{observe, observed};
 use signal_codes::SignalCode;
+#[cfg(target_os = "linux")]
+mod evidence;
 pub mod init;
 mod progress;
 pub(crate) mod raw;

@@ -188,6 +188,17 @@ fn reader() { let c = SignalCode::NetworkFailed; }`;
       registry,
     ).some((row) => row.kind === "emit_level_lowered"),
   );
+  const dynamic =
+    'const code = SignalCodes.NetworkFailed; recordUiEvent("network", expected ? "info" : "warn", code, "failure");';
+  assert(
+    sourceReductions(
+      "web/src/main.ts",
+      dynamic,
+      dynamic.replace('"warn"', '"info"'),
+      registry,
+      registry,
+    ).some((row) => row.kind === "emit_level_lowered" || row.kind === "emit_site_removed"),
+  );
 });
 
 test("schema approval is attributed to rule edits, not later code additions", () => {
@@ -277,6 +288,47 @@ fields = { submitted_code = "string" }
     assert(!result.success);
     const report = JSON.parse(new TextDecoder().decode(result.stdout));
     assertEquals(report.approval_missing, [commit]);
+    await git("switch", "-qc", "side");
+    await writeFile(join(root, "unrelated.txt"), "fixture\n");
+    await git("add", ".");
+    await git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "-qm",
+      "side",
+    );
+    await git("switch", "-q", "main");
+    await git("merge", "--no-ff", "--no-commit", "side");
+    await writeFile(rule, "// additional merge-result rule edit\n");
+    await git("add", ".");
+    await git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "-qm",
+      "merge result",
+    );
+    const merge = await git("rev-parse", "HEAD");
+    const merged = await new Command(process.execPath, {
+      cwd: root,
+      args: [
+        Bun.fileURLToPath(new URL("./check-failure-signals.ts", import.meta.url)),
+        "--base",
+        base,
+        "--enforce-approval",
+      ],
+    }).output();
+    assert(!merged.success);
+    const mergeReport = JSON.parse(new TextDecoder().decode(merged.stdout));
+    assert(
+      mergeReport.approval_missing.includes(merge),
+      "merge-only rule edit must be approval controlled",
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -377,5 +429,56 @@ fields = { submitted_code = "string" }
     assertEquals(report.reduction_count, 1);
   } finally {
     await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test("tree check rejects a declared code retained only by a reader", async () => {
+  const root = await mkdtemp(join(tmpdir(), "signal-unused-"));
+  try {
+    const { generateRust, generateTypeScript } = await import("./generate-signal-codes.ts");
+    const paths = ["observability", "src", "tools", "components/signal-codes/src", "web/src"];
+    for (const path of paths) await mkdir(join(root, path), { recursive: true });
+    const toml = `
+schema=1
+ui_domains=["network","signals"]
+[projection]
+reason="error.type"
+[codes."network.failed"]
+level="warning"
+channel="ui"
+owner="src/main.rs"
+disposition="fix"
+description="Fixture failure"
+fingerprint=[]
+fields={}
+[codes."signals.unknown_code"]
+level="warning"
+channel="shared"
+owner="src/main.rs"
+disposition="fix"
+description="Unknown code"
+fingerprint=[]
+fields={submitted_code="string"}
+`;
+    const fixture = parseRegistry(toml);
+    await writeFile(join(root, "observability/signal-codes.toml"), toml);
+    await writeFile(join(root, "components/signal-codes/src/codes.rs"), generateRust(fixture));
+    await writeFile(join(root, "web/src/signalCodes.generated.ts"), generateTypeScript(fixture));
+    await writeFile(join(root, "tools/failure-signals-baseline.json"), "{}\n");
+    await writeFile(
+      join(root, "src/main.rs"),
+      `
+fn reader() { let code = SignalCode::NetworkFailed; }
+fn produce() { tracing::warn!(event_name=SignalCode::SignalsUnknownCode.as_str(),"fixture"); }
+`,
+    );
+    const result = await new Command(process.execPath, {
+      cwd: root,
+      args: [Bun.fileURLToPath(new URL("./check-failure-signals.ts", import.meta.url))],
+    }).output();
+    assert(!result.success);
+    assert(new TextDecoder().decode(result.stderr).includes("network.failed: declared but unused"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });

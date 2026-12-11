@@ -204,6 +204,52 @@ fn local_event_entry(
     )
 }
 
+/// Standalone Machine supervisors have no process capture thread. Append a
+/// content-free signal through the same private, bounded host store. This
+/// port never initializes a runtime and is not exposed to task commands.
+#[cfg(feature = "machine-host")]
+pub fn append_standalone_failure(
+    directory: PathBuf,
+    code: signal_codes::SignalCode,
+    phase: &'static str,
+    cause: &str,
+) -> Result<()> {
+    ensure!(
+        !cause.is_empty()
+            && cause.len() <= 96
+            && cause
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)),
+        "invalid standalone signal cause"
+    );
+    let definition = code.definition();
+    let severity = match definition.level {
+        signal_codes::Level::Debug => 5,
+        signal_codes::Level::Info => 9,
+        signal_codes::Level::Warning => 13,
+        signal_codes::Level::Error => 17,
+    };
+    let fields = [("phase", phase), ("reason", cause), ("error_kind", cause)];
+    let attrs = fields
+        .into_iter()
+        .filter_map(|(field, value)| {
+            definition
+                .field(field)
+                .and_then(|_| signal_codes::tracing_field(field))
+                .map(|key| text(key, value))
+        })
+        .collect();
+    let entry = local_event_entry(
+        &Context::new("cowboy-machine"),
+        &uuid::Uuid::new_v4().simple().to_string(),
+        code.as_str(),
+        severity,
+        None,
+        attrs,
+    );
+    SqliteStore::open(directory, false)?.append(&[entry], now_ms())
+}
+
 pub(super) fn wait_cache_record(
     name: &str,
     identity: &[&str],

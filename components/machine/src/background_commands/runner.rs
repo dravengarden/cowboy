@@ -8,7 +8,7 @@
 //! enforces the independent monotonic `deadline_ms` TTL, writes `results/<id>.json`
 //! atomically, and cleans up the per-job disk scratch directory.
 
-use crate::failure_signals::observe_standalone;
+use crate::failure_signals::{observe_standalone, observed_standalone};
 use signal_codes::SignalCode;
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
@@ -103,10 +103,17 @@ fn run_inner(args: &[std::ffi::OsString]) -> Result<()> {
         spec.schema
     );
 
+    let log_directory = crate::logs::directory(&spec.state_dir);
     let result = execute_spec(&spec, &spec_path);
     match result {
         Ok(res) => {
-            write_atomic_json(&spec.result_path, &res).context("writing RunnerResultV1")?;
+            observed_standalone(
+                write_atomic_json(&spec.result_path, &res),
+                SignalCode::CowboyBackgroundCommandPersistenceFailed,
+                "runner_result",
+                &log_directory,
+            )
+            .context("writing RunnerResultV1")?;
             Ok(())
         }
         Err(err) => {
@@ -127,6 +134,7 @@ fn run_inner(args: &[std::ffi::OsString]) -> Result<()> {
                 write_atomic_json(&spec.result_path, &failed),
                 SignalCode::CowboyBackgroundCommandPersistenceFailed,
                 "runner_result",
+                &log_directory,
             );
             Err(err)
         }
@@ -324,6 +332,7 @@ fn ensure_gate_slots_dir(path: &Path) -> Result<()> {
 pub fn execute_spec(spec: &RunnerSpecV1, spec_path: &Path) -> Result<RunnerResultV1> {
     use super::raw;
 
+    let log_directory = crate::logs::directory(&spec.state_dir);
     let state_mask = StateMask::for_spec(spec)?;
     ensure_gate_slots_dir(&spec.gate_slots_dir)?;
     let scratch_tmp = spec
@@ -340,6 +349,7 @@ pub fn execute_spec(spec: &RunnerSpecV1, spec_path: &Path) -> Result<RunnerResul
     let (go_r, go_w) = raw::pipe_cloexec()?;
     let (status_r, status_w) = raw::pipe_cloexec()?;
     let (out_r, out_w) = raw::pipe_cloexec()?;
+    let evidence = super::evidence::Pipe::open(&log_directory);
 
     raw::clear_cloexec(pid_w.as_raw_fd())?;
     raw::clear_cloexec(ready_w.as_raw_fd())?;
@@ -364,6 +374,10 @@ pub fn execute_spec(spec: &RunnerSpecV1, spec_path: &Path) -> Result<RunnerResul
     if let Some(cg) = &task_cgroup {
         cmd.arg("--cgroup-procs").arg(cg.procs_path());
     }
+    if let Some(pipe) = &evidence {
+        cmd.arg("--evidence-fd")
+            .arg(pipe.write.as_raw_fd().to_string());
+    }
 
     let out_w_dup = out_w.try_clone().context("cloning merged output pipe")?;
     // Release binaries compile in jemalloc `background_thread:true`, which
@@ -385,6 +399,7 @@ pub fn execute_spec(spec: &RunnerSpecV1, spec_path: &Path) -> Result<RunnerResul
     drop(ready_w);
     drop(go_r);
     drop(status_w);
+    let evidence = evidence.map(super::evidence::Pipe::close_writer);
 
     // Read PID 1's host PID and wait for `"R"` readiness signal.
     let pid1_host = match read_pid_and_ready(pid_r, ready_r) {
@@ -405,6 +420,7 @@ pub fn execute_spec(spec: &RunnerSpecV1, spec_path: &Path) -> Result<RunnerResul
         task_cgroup.as_ref().map(|c| c.suffix.as_str()),
         spec,
         state_mask.as_ref(),
+        evidence.as_ref().map(super::evidence::Reader::expected),
     );
 
     let verified_path = spec.result_path.with_extension("verified");
@@ -415,6 +431,7 @@ pub fn execute_spec(spec: &RunnerSpecV1, spec_path: &Path) -> Result<RunnerResul
             write_atomic_bytes(&verified_path, format!("err:{err:#}").as_bytes()),
             SignalCode::CowboyBackgroundCommandPersistenceFailed,
             "runner_file",
+            &log_directory,
         );
         drop(go_w);
         let cleaned = cleanup_child(task_cgroup.as_ref(), pid1_host, &mut helper, Duration::ZERO);
@@ -427,6 +444,7 @@ pub fn execute_spec(spec: &RunnerSpecV1, spec_path: &Path) -> Result<RunnerResul
         write_atomic_bytes(&verified_path, b"ok"),
         SignalCode::CowboyBackgroundCommandPersistenceFailed,
         "runner_file",
+        &log_directory,
     );
 
     // Release PID 1 to spawn PID-2 shell.
@@ -531,6 +549,7 @@ fn supervise_until_terminal(
         write_atomic_bytes(&spec.output_path, rendered.as_bytes()),
         SignalCode::CowboyBackgroundCommandPersistenceFailed,
         "runner_file",
+        &crate::logs::directory(&spec.state_dir),
     );
 
     RunnerResultV1 {
@@ -554,6 +573,7 @@ fn verify_pre_exec_with_pipes(
     expected_cgroup_suffix: Option<&str>,
     spec: &RunnerSpecV1,
     state_mask: Option<&StateMask>,
+    evidence: Option<(std::os::fd::RawFd, &Path)>,
 ) -> Result<()> {
     ensure!(
         StateMask::for_spec(spec)?.as_ref() == state_mask,
@@ -563,6 +583,7 @@ fn verify_pre_exec_with_pipes(
     // Inspect `/proc/<pid1_host>/fd` allowing stdio (0,1,2) plus the 2-3 pipe FDs
     // (go_fd, status_fd, and optionally ready_fd if still closing). Every FD > 2
     // MUST be a pipe (`pipe:[...]`), NEVER a regular file, directory, or socket!
+    // The one extra evidence pipe must be the exact runner-created inode.
     let fd_dir = PathBuf::from(format!("/proc/{pid1_host}/fd"));
     let mut allowed_fds = BTreeSet::from([0, 1, 2]);
     let mut pipe_count = 0usize;
@@ -583,6 +604,16 @@ fn verify_pre_exec_with_pipes(
             target_str.starts_with("pipe:["),
             "leaked non-pipe fd {fd} -> {target_str} in contained child"
         );
+        if let Some((expected_fd, expected_pipe)) = evidence
+            && fd == expected_fd
+        {
+            ensure!(
+                target == expected_pipe,
+                "init evidence pipe identity changed"
+            );
+            allowed_fds.insert(fd);
+            continue;
+        }
         pipe_count += 1;
         ensure!(
             pipe_count <= 3,

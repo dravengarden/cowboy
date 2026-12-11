@@ -27,10 +27,12 @@ test("records_typed_http_failures_by_kind", async () => {
   });
   response = new Response("not json", { status: 200 });
   const invalid = await request(path);
-  assert.equal(records.pop()?.completed, true);
+  assert.equal(records.length, 0, "a successful header is not a successful JSON body");
   await assert.rejects(apiFetchJson(invalid));
   assert.equal(records.pop()?.fields.kind, "parse");
-  assert.throws(() => apiParseJson(invalid, "{private text"));
+  response = new Response("{private text");
+  const awaitedResponse = await request(path);
+  assert.throws(() => apiParseJson(awaitedResponse, "{private text"));
   assert.equal(records.pop()?.fields.kind, "parse");
   online = false;
   response = new TypeError("secret URL");
@@ -57,4 +59,43 @@ test("records_typed_http_failures_by_kind", async () => {
   response = new Response("", { status: 503 });
   await request("/api/telemetry/binding");
   assert.equal(records.pop()?.fields.kind, "http"); // product control, not ingestion
+});
+
+test("json_body_cancellation_does_not_report_completion_or_parse_warning", async () => {
+  const records: { fields: UiTelemetryFields; expected: boolean; completed: boolean }[] = [];
+  let body!: ReadableStreamDefaultController<Uint8Array>;
+  const request = createHttpClient({
+    request: async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start: (controller) => {
+            body = controller;
+          },
+        }),
+        {
+          headers: { "content-type": "application/json" },
+        },
+      ),
+    online: () => true,
+    report: (fields, expected, completed) => records.push({ fields, expected, completed }),
+  });
+  for (const name of ["AbortError", "TimeoutError"]) {
+    const controller = new AbortController();
+    const response = await request("/api/telemetry/binding", { signal: controller.signal });
+    const read = apiFetchJson(response);
+    controller.abort(new DOMException("private", name));
+    body.error(controller.signal.reason);
+    await assert.rejects(read);
+    assert.equal(records.length, 1);
+    const record = records.pop()!;
+    assert.equal(record.fields.kind, name === "AbortError" ? "abort" : "timeout");
+    assert.equal(record.expected, name === "AbortError");
+    assert.equal(record.completed, false);
+  }
+  const successful = await request("/api/telemetry/binding");
+  body.enqueue(new TextEncoder().encode('{"ok":true}'));
+  body.close();
+  assert.deepEqual(await apiFetchJson(successful), { ok: true });
+  assert.equal(records.length, 1);
+  assert.equal(records[0]?.completed, true);
 });
