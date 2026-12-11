@@ -212,7 +212,7 @@ test("gh is a real row-local toggle, with an honest pressed state and expand/col
     const html = renderToStaticMarkup(
       createElement(SidebarPeekToggle, {
         focused: true,
-        sticky: expanded,
+        pressed: expanded,
         expanded,
         onClick: () => {},
       }),

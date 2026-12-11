@@ -52,7 +52,7 @@ export function placeSidebarPeek(
 const SIDEBAR_SCROLLPORT = "ul.MuiList-root, [data-desktop-region='sessions.list']";
 
 function sidebarPeekBounds(boundary: HTMLElement | null): DockRect {
-  // A fused frame occupies the real row inset (even at x=6), not a second
+  // A joined frame occupies the real row inset (even at x=6), not a second
   // tooltip inset. A header at the bottom of a real scrollport is allowed
   // to reach the Status Bar itself; only its extension must fit above it.
   const statusTop = document

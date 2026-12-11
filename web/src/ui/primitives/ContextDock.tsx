@@ -60,9 +60,6 @@ export interface ContextDockProps {
   bottomObstacleSelector?: string | undefined;
   placement?: ContextDockPlacement | undefined;
   enabled?: boolean | undefined;
-  /** Show useful fused information at the first hover reveal, e.g. while
-   * the Sidebar's sticky Peek preference is on. */
-  fuseOnHover?: boolean | undefined;
   /** Also keep the full tooltip info visible while keyboard-focused (`phase === "focus"`). */
   fuseOnFocus?: boolean | undefined;
   tooltipContent?: ReactNode | (() => ReactNode);
@@ -633,9 +630,6 @@ export function ContextDock(props: ContextDockProps) {
         onDismiss: () => setView(null),
         dock: {
           onPhase,
-          get fuseOnHover() {
-            return Boolean(latest.current.fuseOnHover);
-          },
           canFuse: (target) =>
             !contains(surface.current, target) &&
             latest.current.tooltipContent != null &&

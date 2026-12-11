@@ -80,16 +80,7 @@ function useSidebarPeekHost(props: SidebarPeekProps) {
       onDismiss: () => setView(null),
       dock: {
         onPhase,
-        get fuseOnHover() {
-          return sidebarPeekMode.get();
-        },
-        canFuse: (target: EventTarget | null) =>
-          !contains(surface.current, target) &&
-          !actionTarget(target) &&
-          (latest.current.actions.length > 0 ||
-            latest.current.hasInformationGain?.(anchor) !== false),
-        // The inline toggle is the first action surface. Returning from it
-        // to the header can start a fresh details dwell without new hover.
+        retainFocusOnHover: true,
         containsSurface: (target: EventTarget | null) =>
           contains(surface.current, target) || containsToggle(target),
         coversPointer: (event: Event) => coversPointer(covered.current, event),
@@ -155,7 +146,7 @@ function useSidebarPeekHost(props: SidebarPeekProps) {
 
 interface PeekToggleProps {
   focused: boolean;
-  sticky: boolean;
+  pressed: boolean;
   expanded: boolean;
   controls?: string | undefined;
   onClick: () => void;
@@ -163,7 +154,7 @@ interface PeekToggleProps {
 
 export function SidebarPeekToggle({
   focused,
-  sticky,
+  pressed,
   expanded,
   controls,
   onClick,
@@ -173,7 +164,7 @@ export function SidebarPeekToggle({
       <ButtonBase
         data-sidebar-peek-toggle=""
         aria-label="Toggle details peek (gh)"
-        aria-pressed={sticky}
+        aria-pressed={pressed}
         aria-expanded={expanded}
         aria-controls={controls}
         tabIndex={-1}
@@ -199,7 +190,7 @@ export function SidebarPeekToggle({
         <Keycap
           keys={SIDEBAR_PEEK_KEY}
           size="xs"
-          state={!focused ? "inactive" : sticky ? "active" : "available"}
+          state={!focused ? "inactive" : pressed ? "active" : "available"}
         />
         {expanded ? <ExpandLess aria-hidden /> : <ExpandMore aria-hidden />}
       </ButtonBase>
@@ -207,8 +198,8 @@ export function SidebarPeekToggle({
   );
 }
 
-/** Subscribe to the sticky device preference only for the singleton visible
- * owner. Idle rows keep a marker/slot but no buttons, info or observers. */
+/** Only the cursor and the admitted hover row subscribe to the preference.
+ * Idle rows keep a marker/slot but no buttons, info or observers. */
 function SidebarPeekReveal({
   props,
   anchor,
@@ -229,17 +220,17 @@ function SidebarPeekReveal({
   const focused =
     (phase === "focus" || anchor.contains(document.activeElement)) &&
     parentScope?.focused !== false;
-  const wantsExpansion =
-    (sticky || phase === "fused") && !anchor.hasAttribute("data-ui-inline-editing");
+  const pressed = phase === "focus" && focused && sticky;
+  const wantsExpansion = pressed && !anchor.hasAttribute("data-ui-inline-editing");
   const [placed, setPlaced] = useState(false);
   return (
     <>
       <SidebarPeekToggle
         focused={focused}
-        sticky={sticky}
+        pressed={pressed}
         expanded={wantsExpansion && placed}
         controls={wantsExpansion ? `${id}-peek` : undefined}
-        onClick={() => toggleSidebarPeek(anchor)}
+        onClick={() => toggleSidebarPeek(anchor, pressed)}
       />
       {wantsExpansion && (
         <SidebarPeekCard
@@ -249,7 +240,6 @@ function SidebarPeekReveal({
           covered={covered}
           label={props.label}
           current={props.current ?? false}
-          focused={focused}
           actions={props.actions}
           details={props.hasInformationGain?.(anchor) !== false ? props.details() : null}
           onPlaced={setPlaced}

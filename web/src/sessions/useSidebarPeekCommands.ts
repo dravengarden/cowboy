@@ -19,17 +19,21 @@ function focusedSidebarRow(): HTMLElement | null {
   return row;
 }
 
-/** Both the registered key and the card's pointer toggle use the same
- * preference and durable row. A dwell-opened card returns to the
- * focus phase too, so turning Peek off closes the card immediately. */
+/** Both the registered key and the pointer toggle pin Peek to the durable
+ * keyboard cursor. Restore focus admission even after Layer T suppression. */
 export function setSidebarPeek(row: HTMLElement, on: boolean): void {
   row.focus({ preventScroll: true });
   restoreContextDockFocus(tooltipStorm, row);
   sidebarPeekMode.set(on);
 }
 
-export function toggleSidebarPeek(row: HTMLElement): void {
-  setSidebarPeek(row, !sidebarPeekMode.get());
+export function toggleSidebarPeek(
+  row: HTMLElement,
+  pressed = sidebarPeekMode.get() && row.contains(document.activeElement),
+): void {
+  // A hover-only toggle is unpressed, even if another cursor owns the
+  // sticky card. Clicking it transfers Peek rather than turning it off.
+  setSidebarPeek(row, !pressed);
 }
 
 export const sidebarPeekCommand: DesktopCommand = {
