@@ -839,7 +839,7 @@ provider-antigravity-check: claude-remote-prepare
     wait "$p_other" || status=$?
     wait "$p_facade" || status=$?
     if ((status != 0)); then exit "$status"; fi
-    bun x --no-install biome format components/provider-runtime/packages/antigravity-acp components/provider-runtime/owned-sources.ts tools/shard-node-test.mjs tools/shard-node-test-proxy.mjs tools/run-sharded-node-test.mjs
+    bun x --no-install biome format components/provider-runtime/packages/antigravity-acp components/provider-runtime/owned-sources.ts tools/owned-sources_test.ts tools/shard-node-test.mjs tools/shard-node-test-proxy.mjs tools/run-sharded-node-test.mjs
 
 provider-runtime-scripts: claude-source-deps
     bun test ./tools/mcp-bindings_test.ts
@@ -855,7 +855,7 @@ provider-runtime-scripts: claude-source-deps
     bun x --no-install biome format plugins/codex/runtime/build.ts plugins/codex/runtime/launch.mjs plugins/codex/runtime/launch.test.mjs plugins/codex/runtime/memory.mjs plugins/codex/runtime/otel-observation.mjs plugins/codex/runtime/otel-headers.mjs plugins/codex/runtime/execution-mcp.mjs plugins/codex/runtime/execution-mcp.test.mjs plugins/codex/runtime/package.json plugins/codex/runtime/package-lock.json
     if [ "${COWBOY_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
     bun test ./tools/check-provider-release-coverage_test.ts
-    bun test ./tools/provider-runtime-platforms_test.ts
+    bun test ./tools/provider-runtime-platforms_test.ts ./tools/owned-sources_test.ts
     bun test ./tools/upgrades/*_test.ts
     bun test ./tools/third-party_test.ts
     bun tools/third-party.ts check
