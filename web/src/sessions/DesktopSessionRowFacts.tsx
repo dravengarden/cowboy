@@ -387,13 +387,15 @@ export function DesktopSessionFactLine({
   fold,
   meta,
   identity,
+  peek,
 }: {
   badges: readonly DesktopFactBadge[];
   identity: MetadataTooltipProps;
   fold?: ReactNode;
   meta?: DesktopSessionMetaPresentation | null | undefined;
+  peek?: ReactNode;
 }) {
-  if (badges.length === 0 && !fold && !meta) return null;
+  if (badges.length === 0 && !fold && !meta && !peek) return null;
   const account = badges.find((badge) => badge.id === "account");
   const activity = badges.filter((badge) => badge.id !== "account");
   return (
@@ -438,6 +440,7 @@ export function DesktopSessionFactLine({
       {(account || meta) && (
         <SessionMetadataCluster accountBadge={account} meta={meta} identity={identity} />
       )}
+      {peek}
     </Box>
   );
 }

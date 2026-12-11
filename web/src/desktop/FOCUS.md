@@ -1102,11 +1102,15 @@ it); macOS Chrome binds none of them.
   `Z` fold verb. The general `za` fold button is the fallback on other
   rows; the folder-wide `zM`/`zR` still work on a linked parent.
 - `gh` toggles a sticky, device-local details Peek mode for the sidebar.
-  Default off: focus shows only the slim action dock. On: rich session
-  or useful folder details follow `j/k` immediately. The dock's Info
-  keycap/button toggles the same preference; the first `Esc` in the
-  list closes Peek, and the next retains its usual behavior. Exclusive
-  layers and Order mode unwind first. `p` remains a legacy list Order-mode
+  Default off: the cursor row shows only its muted `gh ⌄` button at the
+  right of Line 2 (trailing slot on single-line folders/attached children;
+  narrow child rows reserve a second line rather than compressing Detach),
+  not an exterior action strip. On: the same card extends to contain rich
+  session or useful folder details followed by the applicable row actions
+  in its footer; it follows `j/k` immediately. The pressed `gh ⌃` button
+  toggles the same preference. The first `Esc` in the list closes Peek,
+  and the next retains its usual behavior. Exclusive layers, inline rename
+  and Order mode unwind first. `p` remains a legacy list Order-mode
   shortcut, so Peek takes Vim's `gh` instead (without taking `gg` or `gs`).
 - Sessions is a folder tree (`docs/sessions-folders.md`); folder rows are
   items like session rows. On a folder row `l` expands and `Enter` toggles.
@@ -1122,12 +1126,13 @@ it); macOS Chrome binds none of them.
   cursor starts on that form's first field once it has loaded), and `,` opens the row's
   settings (Session Settings, or a folder's directory defaults). They match
   the letters of the actions modal `s` opens. All are region-scoped bare
-  letters resolved from physical codes, and a key strip at the foot of the
-  Sessions pane names them while Sessions owns focus.
+  letters resolved from physical codes; none requires opening Peek.
+  The Status Bar's Sessions key strip names unhosted verbs while Sessions
+  owns focus; a visible expanded footer takes over only its own keys.
 - `␣N` and the sidebar Create button create in the current directory: the
   Sessions cursor row's, otherwise the open session's, like a file
   explorer's New File. The Create form shows the directory and can change
-  it. A folder row also offers a dwell-revealed `+` (New session here).
+  it. A folder's expanded Peek footer also offers `+` (New session here).
 - Sessions use `o` to enter or leave Order reorder mode. While pinned, `j/k`
   moves the selected row instead of moving selection: a session that crosses a
   folder header files into that folder, a folder moves among its siblings, and
@@ -1565,23 +1570,34 @@ region owns focus. A badge must describe an actual binding; `L`/`Enter` belongs
 on the focused row's Edit action, while unbound pointer actions stay unlabelled.
 
 Never invent a hint for an action that is not wired. Layer T-Action
-(`ContextDock`) anchors item actions outside the row's bounding rectangle:
-Sidebar `right-start` (`boundaryAxis="vertical"`, clearing the sidebar
-splitter), Transcript `top-end`;
-see the four-edge flip and parallel-only clamp contract in
+shares one rested-pointer coordinator and keeps native focus on the real row.
+Transcript and inline-rename `ContextDock` retain exterior placement
+(`top-end` for Transcript; `right-start` for sidebar rename); see the
+four-edge flip and parallel-only clamp contract in
 [design-system spec §3.8](../../../docs/design-system-spec.md).
-The row retains keyboard focus and the actual verbs. A keyboard cursor
-gets the pure dock immediately, no dwell/fade between j/k siblings.
-Pointer-only entry gets the slim dock at ~80ms and, after the 550ms list
-dwell and pointer rest, the same dock's rich info zone below a hairline.
-Only the sidebar's sticky `gh` Peek mode enables `fuseOnFocus` and
-`fuseOnHover`: once on, eligible session/folder details follow focus
-immediately or fuse with the first hover reveal. They disappear at a
-focus/layer handoff; the preference survives until toggled or closed by
-`Esc`. No information gain means no rich zone even in Peek mode.
-The info zone passes pointer events through except the explicit full-path
-copy controls; no extra focus plane or Tab stops. Hovering a dock button swaps the single bottom caption, not another
-tooltip. No title truncation, message/code occlusion, or reflow is allowed. Prefer a convenient bare key only inside a
+
+Sidebar Peek instead begins with the inline `gh` slot (immediate keyboard
+focus, ~80ms rested hover). At 550ms list dwell, if the pointer is not already
+targeting the toggle, reveal details and the footer together; no standalone
+action bar is ever shown. Sticky Peek opens the whole card at the first
+admitted hover or focus. A dwell-opened (non-sticky) card is ephemeral:
+the chevron describes expansion and the pressed state describes the sticky
+preference; clicking pins it to the real cursor. No information gain means
+no rich details (a quiet folder can still reveal its action footer).
+The full card has one continuous, opaque token-based surface and perimeter,
+the original row's width, no gap, and no second title/action shadow. The
+extension is out of flow: below when it fits, flipped above near the bottom,
+bounded to all four edges of the pane. In a short pane that cannot fit the
+details, retain the same joined footer if it fits; never slide over the title
+or clip a copy target. Idle rows keep their existing containment and no
+geometry observers or rich mounts. No title occlusion or row reflow.
+
+The extension's info zone passes pointer events through except the explicit
+full-path copy controls, and the footer accepts pointer actions. Hover
+traversal over the painted extension does not replace its owner with a
+covered row's hint. There is no extra focus plane or Tab stop. Hovering an
+action swaps the stable single caption inside its footer, not another
+tooltip. Prefer a convenient bare key only inside a
 clearly owned, non-editor context; then a standard semantic or Vim chord; then
 the stable workspace prefix. Global bare product letters are forbidden. Keep
 native semantic chords such as `Mod+S`, and put secondary Cowboy-specific
@@ -1788,8 +1804,10 @@ Agents, linked folds and folder activity show distinct state counts in
 one aggregate metric hint; inner badges use `tooltip={false}`.
 
 Dense Session row **Line 1** is title/identity with no reserved action lane;
-**Line 2** starts flush-left and exists only for facts, linked children or
-compact metadata. The exterior ContextDock owns hover/cursor actions.
+**Line 2** starts flush-left and holds facts, linked children, compact
+metadata and the reserved trailing Peek slot. The slot is marker-only at
+rest; the cursor or hovered row shows the real `gh` toggle. It never takes
+title width, and the card's expansion never takes list height.
 Keep attention-first individual facts (up to five, then `+n`; fewer
 when a child fold needs room). Working-first aggregate counts keep live
 activity ahead of dormant history. The Account / Machine route / Model
@@ -1799,7 +1817,7 @@ when actions are unavailable). The heading owns status, Account combines
 Provider and account name, and Run combines model, reported effort and
 route. The label/value grid uses tabular numerals; paths stay on one
 monospace line with a middle ellipsis and full accessible names, and click
-copies the full path in the dock. One Links line shows non-zero linked,
+copies the full path in the expanded card. One Links line shows non-zero linked,
 running, worker and fork counts; attention is present only when positive
 with warning tone. The chevron's `za` slot replaces its glyph only while
 the linked parent has the cursor. A quiet unbound folder
@@ -1817,7 +1835,7 @@ delays (450/550/320ms; only toolbar-to-toolbar may hand off at 140ms within
 250ms), 60ms pointer rest (<6px), and a 400ms global cooldown after scroll,
 wheel, keys/typing, drag, pointerdown or focus-stack changes. Layer T-Action
 shares this singleton; only real keyboard row focus bypasses hover dwell.
-Dock pointer activation does not steal focus or dismiss before click, but
+Dock/card pointer activation does not steal focus or dismiss before click, but
 drag, wheel, active typing and opening a modal/popup dismiss it. Hover never claims a key,
 reflows the row, or changes Mobile touch geometry.
 

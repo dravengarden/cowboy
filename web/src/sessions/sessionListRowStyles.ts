@@ -32,6 +32,25 @@ export function desktopInsetRowSx() {
       bgcolor: tokenVar("accent.bg"),
     },
     "&:focus-within, &.Mui-focusVisible": focus,
+    // The visible portal paints one inset perimeter around the expanded
+    // union. Keep this actual row's content, geometry and containment;
+    // remove only the redundant header paint at the joined edge.
+    "&[data-sidebar-peek-joined]": {
+      background: "var(--sidebar-peek-fill) !important",
+      boxShadow: "none !important",
+      outline: "none !important",
+      // Cancel the workspace focus transition in the same paint. A
+      // dissolving old shadow/tint would briefly leave a second frame.
+      transition: "none !important",
+      "&[data-sidebar-peek-joined='bottom']": {
+        borderBottomLeftRadius: 0,
+        borderBottomRightRadius: 0,
+      },
+      "&[data-sidebar-peek-joined='top']": {
+        borderTopLeftRadius: 0,
+        borderTopRightRadius: 0,
+      },
+    },
     "&&.Mui-selected:focus-within, &&[data-desktop-current='true']:focus-within": currentFocus,
     // The workspace-wide focus stylesheet also paints programmatically
     // focused rows. Keep its ring, but use the sidebar's selected fills.

@@ -1,3 +1,4 @@
+import { sidebarPeekHintsSnapshot, subscribeSidebarPeekHints } from "../sessions/sidebarPeekHints";
 import { useInlineRenameMode } from "../rename/renameMode";
 import {
   TRANSCRIPT_VIM_MODE_LABEL,
@@ -152,6 +153,19 @@ const SESSIONS_LIST_HINTS: RegionHint[] = [
   { keys: "O", label: "Order mode" },
 ];
 
+/** Item verbs move to the card footer only while that exact row owns the
+ * visible controls. The remaining motions and unhosted verbs stay here. */
+function sidebarRegionHints(projection: string): RegionHint[] {
+  const [available = "", owned = ""] = projection.split("|");
+  const hosted = new Set(owned.split(" "));
+  const hints = SESSIONS_LIST_HINTS.filter((hint) => !hosted.has(hint.keys)).map((hint) =>
+    hint.keys === "za/zM/zR" && hosted.has("za") ? { ...hint, keys: "zM/zR" } : hint,
+  );
+  if (available.split(" ").includes("F") && !hosted.has("F"))
+    hints.push({ keys: "F", label: "Replace/fork" });
+  return hints;
+}
+
 const APPROVAL_HINTS: RegionHint[] = [
   { keys: "J/K", label: "Move" },
   { keys: "1–9", label: "Pick" },
@@ -165,6 +179,7 @@ export function desktopStatusLineRegionHints(
   vim: boolean,
   promptStatus: DesktopPromptStatus,
   documentMode: boolean,
+  sidebarHints = "",
 ): RegionHint[] {
   switch (region) {
     case "topbar.controls":
@@ -179,7 +194,7 @@ export function desktopStatusLineRegionHints(
         { keys: "L/Enter", label: "Open" },
       ];
     case "sessions.list":
-      return SESSIONS_LIST_HINTS;
+      return sidebarRegionHints(sidebarHints);
     case "prompt.plan":
       return [
         { keys: "J/K", label: "Step" },
@@ -399,6 +414,7 @@ export function desktopStatusLineHints(options: {
   topLayer?: DesktopFocusLayerEntry | undefined;
   transcriptVim?: TranscriptVimStatus | null;
   backgroundActions?: number;
+  sidebarHints?: string | undefined;
 }): RegionHint[] {
   if (options.topLayer) return layerHints(options.topLayer);
   if (options.resizingLayout) {
@@ -437,6 +453,7 @@ export function desktopStatusLineHints(options: {
       options.vimEnabled,
       options.promptStatus,
       options.documentMode,
+      options.sidebarHints,
     ),
     // Window motion works from every region and has no host button.
     ...(options.focusedRegion ? [{ keys: "Ctrl+H/J/K/L", label: "Window" }] : []),
@@ -603,6 +620,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
 }): React.JSX.Element {
   const countPrefix = useDesktopCountPrefix();
   const backgroundActions = useSyncExternalStore(subscribeBackgroundActions, backgroundActionSnapshot, () => 0);
+  const sidebarHints = useSyncExternalStore(subscribeSidebarPeekHints, sidebarPeekHintsSnapshot, () => "");
   const readerVimStatus = useTranscriptVimStatus();
   const quotaState = useDesktopShellChromeController();
   const workspace = useDesktopWorkspace();
@@ -650,6 +668,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
     topLayer: layerReading?.layer,
     transcriptVim,
     backgroundActions,
+    sidebarHints,
   });
   const paneLabel = statusPaneLabel(
     resizingLayout,

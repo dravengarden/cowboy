@@ -9,6 +9,8 @@ import { desktopCommandShortcut } from "../desktop/commands/workspaceShortcuts";
 import { SidebarSessionPeekCard, sidebarSessionPeekRows } from "./SidebarSessionPeekCard";
 import { applySessionChildFold, sessionChildFoldAction } from "./sessionChildFoldKeys";
 import { sidebarPeekCommand } from "./useSidebarPeekCommands";
+import { placeSidebarPeek } from "./sidebarPeekPlacement";
+import { SidebarPeek, SidebarPeekToggle } from "./SidebarPeekHost";
 
 const workspace = "/home/fixture/columbus/projects/synthetic-monorepo/cowboy";
 const execution = "/srv/storage/fast0/cowboy-machine/worktrees/synthetic/ss-example";
@@ -139,4 +141,86 @@ test("row fold keys use the chevron idempotently and never claim a leaf's za", (
   assert.equal(clicks, 3);
   assert.equal(applySessionChildFold({ dataset: {} } as HTMLElement, "toggle"), false);
   assert.equal(applySessionChildFold(parent, sessionChildFoldAction("M")), false);
+});
+
+test("joined Peek uses the row's full width, flips without a gap and never escapes any pane edge", () => {
+  const bounds = { left: 6, right: 354, top: 32, bottom: 600 };
+  const row = { left: 18, right: 348, top: 200, bottom: 248 };
+  assert.deepEqual(placeSidebarPeek(row, bounds, 150, 42), {
+    side: "bottom",
+    left: 18,
+    top: 200,
+    width: 330,
+    extensionHeight: 192,
+    showDetails: true,
+  });
+  const bottom = { ...row, top: 540, bottom: 588 };
+  assert.deepEqual(placeSidebarPeek(bottom, bounds, 150, 42), {
+    side: "top",
+    left: 18,
+    top: 348,
+    width: 330,
+    extensionHeight: 192,
+    showDetails: true,
+  });
+  for (const outside of [
+    { ...row, left: 5 },
+    { ...row, right: 355 },
+    { ...row, top: 31 },
+    { ...row, bottom: 601 },
+  ])
+    assert.equal(placeSidebarPeek(outside, bounds, 150, 42), null);
+});
+
+test("short panes keep a joined actionable footer rather than clipping rich copy controls", () => {
+  const bounds = { left: 6, right: 354, top: 100, bottom: 300 };
+  const row = { left: 18, right: 348, top: 180, bottom: 228 };
+  assert.deepEqual(placeSidebarPeek(row, bounds, 150, 42), {
+    side: "bottom",
+    left: 18,
+    top: 180,
+    width: 330,
+    extensionHeight: 42,
+    showDetails: false,
+  });
+  assert.equal(placeSidebarPeek(row, bounds, 150, 0), null);
+  assert.equal(placeSidebarPeek(row, bounds, 150, 90), null);
+});
+
+test("[PERF-CI-04] collapsed sidebar row hosts never mount buttons or invoke lazy details", () => {
+  let calls = 0;
+  const html = renderToStaticMarkup(
+    createElement(SidebarPeek, {
+      label: "Session details and actions",
+      enabled: true,
+      actions: [],
+      details: () => {
+        calls++;
+        return "Full identity";
+      },
+    }),
+  );
+  assert.equal(calls, 0);
+  assert.match(html, /data-sidebar-peek-host=/);
+  assert.match(html, /data-ui-context-dock-keys="gh"/);
+  assert.doesNotMatch(html, /<button|data-sidebar-peek-card|Full identity/);
+});
+
+test("gh is a real row-local toggle, with an honest pressed state and expand/collapse chevron", () => {
+  for (const expanded of [false, true]) {
+    const html = renderToStaticMarkup(
+      createElement(SidebarPeekToggle, {
+        focused: true,
+        sticky: expanded,
+        expanded,
+        onClick: () => {},
+      }),
+    );
+    assert.match(html, /<button[^>]*data-sidebar-peek-toggle/);
+    assert.ok(html.includes(`aria-pressed="${expanded}"`));
+    assert.ok(html.includes(`aria-expanded="${expanded}"`));
+    assert.ok(html.includes('aria-label="Toggle details peek (gh)"'));
+    assert.ok(html.includes(expanded ? "ExpandLessIcon" : "ExpandMoreIcon"));
+    assert.doesNotMatch(html, /\stitle=/);
+  }
 });

@@ -15,7 +15,7 @@ import { SidebarPinnedDocRow } from "./SidebarPinnedDocRow";
 import { MOVE_CHEVRON_WIDTH, MovePickCurrentCaption } from "./SessionMovePickRows";
 import { uiHoverRow } from "../ui/primitives/hoverStyles";
 import { useUiTokens } from "../ui/primitives/useUiTokens";
-import { cssTint, shadeVar, tokenVar } from "../ui/themes/variables";
+import { cssTint, shadeVar } from "../ui/themes/variables";
 import { uiSize } from "../ui/tokens/designTokens";
 import {
   SessionRowMemo,
@@ -31,7 +31,6 @@ import { DRAFT_DRAG_TYPE } from "../documents/model";
 import { draftRepository } from "../documents/store";
 import { type WorkspaceDraftAction, WorkspaceDraftRow } from "../documents/WorkspaceDraft";
 import { HintTooltip } from "../HintTooltip";
-import { ShortcutGroupWidget } from "../ui/tooltip";
 import type { SessionMeta } from "../protocol";
 import { ReliableListItemButton } from "../ReliableListItemButton";
 import type { useSessionFoldControl } from "../SessionFoldControl";
@@ -40,6 +39,7 @@ import {
   DesktopSessionRowTitle,
   FolderAttentionContext,
   FolderIdentityTooltip,
+  folderIdentityHasInformation,
   SessionFolderTitle,
   SessionRowGrip,
   SessionRowTitle,
@@ -211,24 +211,6 @@ type FolderContentProps = {
   live: React.RefObject<SessionListRowsContext>;
 };
 
-export function FolderActionsTooltip({ canCreate }: { canCreate: boolean }) {
-  return (
-    <ShortcutGroupWidget
-      title="Folder actions"
-      actions={[
-        { label: "Actions", keys: "S" },
-        { label: "Move to", keys: "M" },
-        { label: "Rename", keys: "R / I" },
-        { label: "New folder", keys: "N" },
-        ...(canCreate ? [{ label: "New session", keys: "A" }] : []),
-        { label: "Folder defaults", keys: "," },
-        { label: "Move to Trash", keys: "X" },
-      ]}
-      scope="Focused folder · Sessions"
-    />
-  );
-}
-
 export function DesktopFolderActionsWithHint({
   folders,
   getFolders,
@@ -237,17 +219,17 @@ export function DesktopFolderActionsWithHint({
   folders?: SessionFoldersValue | undefined;
   getFolders?: (() => SessionFoldersValue) | undefined;
 }) {
-  const { row, canCreate } = props;
+  const { row } = props;
   return (
     <DesktopSidebarFolderActions
       {...props}
+      hasInformationGain={(anchor) => {
+        const title = anchor.querySelector<HTMLElement>("[data-desktop-folder-title]");
+        return folderIdentityHasInformation(row, getFolders?.() ?? folders) ||
+          !!title && title.scrollWidth > title.clientWidth;
+      }}
       tooltipContent={() => (
-        <>
-          <FolderIdentityTooltip row={row} folders={getFolders?.() ?? folders} copyPaths />
-          <Box sx={{ borderTop: `1px solid ${tokenVar("border.subtle")}` }}>
-            <FolderActionsTooltip canCreate={canCreate} />
-          </Box>
-        </>
+        <FolderIdentityTooltip row={row} folders={getFolders?.() ?? folders} copyPaths />
       )}
     />
   );

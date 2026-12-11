@@ -41,7 +41,7 @@ const draft = "draft:rename-draft";
 const input = "[data-rename-input]";
 const q = (selector: string) => `document.querySelector(${JSON.stringify(selector)})`;
 const visible = (selector: string) =>
-  `(!!${q(selector)}?.getClientRects().length && !${q(selector)}?.closest("[hidden],[aria-hidden=true]"))`;
+  `(!!${q(selector)}?.getClientRects().length && getComputedStyle(${q(selector)}).visibility==="visible" && !${q(selector)}?.closest("[hidden],[aria-hidden=true]"))`;
 
 function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -167,7 +167,7 @@ async function startItem(keyName: string, original: string, surfaceName = "sideb
 
 async function cancelWithSidebarPeek() {
   await focus(row(session));
-  const peek = "[data-ui-context-dock-action='gh']";
+  const peek = "[data-sidebar-peek-toggle]";
   const peekInfo = "[data-ui-context-dock-info]";
   await key("g");
   await key("h");
@@ -178,8 +178,10 @@ async function cancelWithSidebarPeek() {
   const beforeCancel = await count();
   await startItem(session, "Saved session");
   check(
-    await page.evaluate(`!${visible(peekInfo)}`),
-    "Rename field owns the row's ContextDock, not its Peek card",
+    await page.evaluate(
+      `!${visible(peekInfo)} && !${visible(peek)} && !document.querySelector("[data-sidebar-peek-footer]")`,
+    ),
+    "Rename field owns its actions, not the expanded Peek card",
   );
   for (const char of ["j", "k", "i", "r"]) await key(char);
   check(await page.evaluate(`${q(input)}.value === 'jkir'`), "list keys must type in Insert");

@@ -275,8 +275,8 @@ export function SessionIdentityTooltip({
 
 /** Desktop consumes the row's already-known model option, not a per-row
  * network request. Line 1 stays dedicated to the session title + hover
- * identity; exterior actions never consume title space. Compact machine/model metadata sits on Line 2 after the badges,
- * with full route and raw model details on hover. */
+ * identity; actions never consume title space. Compact metadata and the
+ * reserved gh slot sit on Line 2, with full details/actions in joined Peek. */
 export function DesktopSessionRowTitle({
   session: s,
   active,
@@ -369,15 +369,21 @@ export function DesktopSessionRowTitle({
           actions={actions}
         />
       </Box>
-      <DesktopSessionFactLine badges={badges} fold={foldControl} meta={meta} identity={identity} />
-      {runCommand && (
-        <DesktopSessionRowActions
-          session={s}
-          handedOff={handedOff}
-          runCommand={runCommand}
-          tooltipContent={() => info(true)}
-        />
-      )}
+      <DesktopSessionFactLine
+        badges={badges}
+        fold={foldControl}
+        meta={meta}
+        identity={identity}
+        peek={runCommand && (
+          <DesktopSessionRowActions
+            session={s}
+            current={active}
+            handedOff={handedOff}
+            runCommand={runCommand}
+            tooltipContent={() => info(true)}
+          />
+        )}
+      />
     </Stack>
   );
 }

@@ -52,6 +52,12 @@ Desktop preclaims ordinary Escape against native-window dismissal, but leaves ed
 
 The widget form still unwinds on a plain Escape pre-cancelled by this native guard; other cancelled keys keep their existing owner. Its geometry-based row motions traverse the entire scroll body before the pinned answer bar. On Windows/Linux physical Ctrl-[ is only the scoped Insert-to-Normal transition (legacy modal field, widget field, or palette search); it is not a Normal-mode Peek dismissal. Inline rename's Enter/Escape commits/cancels its own field before any sidebar Peek dismissal; IME candidate keys never complete a rename.
 
+Sessions `gh` toggles the sticky device-local details preference and the
+inline row button shares that command. `j/k` carries expanded details to the
+next eligible cursor. Exclusive layers, inline rename and Order unwind
+before the first list Escape collapses Peek; a subsequent Escape retains
+its normal meaning. Their suppression must not reset the preference.
+
 Source: `web/src/desktop/desktopNativeEscapeGuard.ts`, `web/src/desktop/commands/desktopKeyOwnership.ts`, `web/src/desktop/commands/widgetFormKeys.ts`, `web/src/rename/renameController.ts`.
 
 - Verified-by: `test:web/src/desktop/desktopNativeEscapeGuard.test.ts::Desktop preclaims modal Escape even over a stale editor focus`

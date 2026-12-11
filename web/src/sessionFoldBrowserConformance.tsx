@@ -37,8 +37,8 @@ function check(value: unknown, message: string): asserts value {
 const INSET = 84;
 
 function makeChildFoldFixtureSessions(): SessionMeta[] {
-  // Ordered oldest -> newest because displayedSessionOrder reverses sessions.
-  return [
+  // Creation time, not array order or ID, orders each activity bucket.
+  const fixtures: SessionMeta[] = [
     { id: "child-idle-1", title: "Idle task 1", provider: "codex", cwd: "/tmp/f", status: "exited", parent_session_id: "parent-main", parent_relation: "delegation", delegation_task_id: "t1" },
     { id: "child-idle-2", title: "Idle task 2", provider: "codex", cwd: "/tmp/f", status: "running", parent_session_id: "parent-main", parent_relation: "delegation", delegation_task_id: "t2" },
     { id: "child-idle-3", title: "Idle spawned 3", provider: "codex", cwd: "/tmp/f", status: "running", parent_session_id: "parent-main", parent_relation: "spawned" },
@@ -48,6 +48,7 @@ function makeChildFoldFixtureSessions(): SessionMeta[] {
     { id: "child-attn", title: "Blocked worker", provider: "codex", cwd: "/tmp/f", status: "busy", parent_session_id: "parent-main", parent_relation: "delegation", delegation_task_id: "t6", attention: { approvals: 1, questions: 0 } },
     { id: "parent-main", title: "Main planner", provider: "claude-code", cwd: "/tmp/f", status: "running" },
   ];
+  return fixtures.map((session, index) => ({ ...session, created_at_ms: index + 1 }));
 }
 
 function renderFoldList(
@@ -169,13 +170,15 @@ async function checkSessionChildFolding(): Promise<void> {
     let rows = makeChildFoldFixtureSessions();
     renderList(rows, "parent-main", true);
     await tick();
-    // 1. Default collapsed parent + compact fold pill + aggregated parent attention badge.
+    // 1. Working children (even those waiting for an approval) occupy
+    // the working bucket. The parent's separate attention badge still
+    // advertises its pending delegated inputs.
     check(childIds().length === 0, "folded children should be collapsed by default");
     const pill = (): HTMLElement | null =>
       host.querySelector<HTMLElement>('[data-session-child-fold="parent-main"]');
     check(
       pill()?.getAttribute("aria-expanded") === "false" &&
-        pill()?.dataset.sessionChildFoldTone === "warning" &&
+        pill()?.dataset.sessionChildFoldTone === "active" &&
         pill()?.querySelector("[data-session-child-fold-spinner='true']") !== null &&
         pill()?.textContent?.includes("↳ 6") === true &&
         pill()?.textContent?.includes("⑂ 1") === true,

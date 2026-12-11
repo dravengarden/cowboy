@@ -212,6 +212,14 @@ function buildChildRowSx({
       gap: uiSize(4),
       containerType: "inline-size",
       containerName: "sidebar-child-row",
+      // At large scale/narrow width the Peek slot gets its own meta lane.
+      // Keep child identity and the existing Detach target on the first line.
+      flexWrap: "wrap",
+      "& > [data-sidebar-peek-host]": {
+        "@container sidebar-child-row (max-width: calc(16em + 8px))": {
+          flexBasis: "100%",
+        },
+      },
       fontSize: UI_TYPE.base,
       borderRadius: `${UI_RADIUS.tail}px`,
       ...(deleting && { pointerEvents: "none", opacity: 0.55 }),
@@ -435,8 +443,10 @@ export function SessionListChildRow({
             }}
             sx={buildChildRowSx({ row, ctx, deleting, pulse })}
           >
-            <ChildRowTitle row={row} desktop={desktop} selected={selected} taskIdCue={taskIdCue} />
-            <ChildRowTrailingControls row={row} ctx={ctx} deleting={deleting} menuOpen={menuOpen} />
+            <ChildRowBody desktop={desktop}>
+              <ChildRowTitle row={row} desktop={desktop} selected={selected} taskIdCue={taskIdCue} />
+              <ChildRowTrailingControls row={row} ctx={ctx} deleting={deleting} menuOpen={menuOpen} />
+            </ChildRowBody>
             {desktop && !deleting && (
               <DesktopChildPeekDock
                 session={s}
@@ -449,6 +459,16 @@ export function SessionListChildRow({
         )}
       />
     </SidebarActionsSuppressed.Provider>
+  );
+}
+
+function ChildRowBody({ desktop, children }: { desktop: boolean; children: React.ReactNode }) {
+  return desktop ? (
+    <Box sx={{ flex: "1 1 0", minWidth: 0, display: "flex", alignItems: "center", gap: uiSize(4) }}>
+      {children}
+    </Box>
+  ) : (
+    <>{children}</>
   );
 }
 

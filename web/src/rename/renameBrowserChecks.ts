@@ -18,7 +18,7 @@ const slot = (key: string, surface = "sidebar") =>
   );
 const field = () => document.querySelector<HTMLInputElement>("[data-rename-input]");
 const pending = () => document.querySelector("[data-rename-pending]");
-const peek = () => document.querySelector("[data-ui-context-dock-action='gh']");
+const peek = () => document.querySelector("[data-sidebar-peek-toggle]");
 const peekInfo = () => document.querySelector("[data-ui-context-dock-info]");
 const failure = () => document.querySelector<HTMLElement>("[data-rename-failure]");
 
@@ -28,12 +28,44 @@ function check(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
 }
 
+function peekDiagnostic() {
+  const owner = row(session);
+  const card = document.querySelector<HTMLElement>("[data-sidebar-peek-card]");
+  return {
+    viewport: [innerWidth, innerHeight],
+    row: owner?.getBoundingClientRect().toJSON(),
+    list: owner?.closest("ul")?.getBoundingClientRect().toJSON(),
+    card: card?.getBoundingClientRect().toJSON(),
+    side: card?.dataset.sidebarPeekPlacement,
+    compact: card?.hasAttribute("data-sidebar-peek-footer-only"),
+    details: peekInfo()?.getBoundingClientRect().toJSON(),
+    footer: card?.querySelector("[data-sidebar-peek-footer]")?.getBoundingClientRect().toJSON(),
+    visibility: card && getComputedStyle(card).visibility,
+    actions:
+      card &&
+      [...card.querySelectorAll("[data-ui-context-dock-action]")].map((button) => {
+        const r = button.getBoundingClientRect();
+        const style = getComputedStyle(button);
+        return [
+          button.getAttribute("data-ui-context-dock-action"),
+          r.left,
+          r.top,
+          r.width,
+          style.paddingLeft,
+          style.gap,
+        ];
+      }),
+    pressed: peek()?.getAttribute("aria-pressed"),
+    preference: localStorage.getItem("cowboy:sidebar-peek"),
+  };
+}
+
 async function waitFor(condition: () => unknown, message: string, timeout = 10000) {
   const deadline = performance.now() + timeout;
   while (!condition() && performance.now() < deadline) await tick();
   check(
     condition(),
-    `${message}; focus=${document.activeElement?.outerHTML.slice(0, 300)}; slot=${field()?.parentElement?.dataset.renameKey}/${field()?.parentElement?.dataset.renameSurface}`,
+    `${message}; focus=${document.activeElement?.outerHTML.slice(0, 300)}; slot=${field()?.parentElement?.dataset.renameKey}/${field()?.parentElement?.dataset.renameSurface}; peek=${JSON.stringify(peekDiagnostic())}`,
   );
 }
 
@@ -49,7 +81,11 @@ function type(input: HTMLInputElement, value: string) {
 }
 
 function visible(element: Element | null) {
-  return !!element?.getClientRects().length && !element.closest("[hidden],[aria-hidden=true]");
+  return (
+    !!element?.getClientRects().length &&
+    getComputedStyle(element).visibility === "visible" &&
+    !element.closest("[hidden],[aria-hidden=true]")
+  );
 }
 
 async function editing(target: () => HTMLElement | null, original: string) {
@@ -157,7 +193,12 @@ async function cancelWithPeek(probe: Probe) {
   );
   const count = probe.writes.length;
   const input = await start(session, "Pinned browser title");
-  check(!visible(peekInfo()), "inline editor owns the exterior dock");
+  check(
+    !visible(peekInfo()) &&
+      !visible(peek()) &&
+      !document.querySelector("[data-sidebar-peek-footer]"),
+    "inline editor owns its row, not Peek",
+  );
   type(input, "jkir");
   key("Escape");
   await waitFor(

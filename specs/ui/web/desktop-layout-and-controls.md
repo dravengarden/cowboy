@@ -54,8 +54,12 @@ presents the current choice, not all options in permanent chrome.
 Under width pressure first yield text/detail, then fold secondary whole
 controls into a menu with its own slot; never hide the surviving control's
 keycap, stack caps or add corner badges. A row's ghost actions expose the
-item verbs when its cursor owns the row. Rich-text formatting/insert buttons
-are the explicit icon-only exception, with tooltips and command paths.
+item verbs when its cursor owns the row. Sessions uses one inline `gh`
+toggle on the cursor/hovered row, not an exterior slim dock. Bare row verbs
+remain available collapsed; the residual Status Bar advertises them until
+the expanded card's footer owns those keys. Do not duplicate footer keys
+or the focused linked-parent `za` slot in the Status Bar. Rich-text
+formatting/insert buttons are the explicit icon-only exception, with tooltips and command paths.
 The true dropdown caret denotes an in-place dropdown, not an opener;
 modal/inspector opens use the common OpensChevron.
 
@@ -76,6 +80,8 @@ Source: `web/src/ui/workbench/`, `web/src/ui/primitives/KeyClaim.tsx`,
 - Verified-by: `test:web/src/ui/primitives/LeaderSpotlight.test.ts::every leader slot is reachable right after ␣`
 - Verified-by: `test:web/src/desktop/prompt/promptToolbarPolish.test.ts::PaneControlDock wraps at narrower widths while keeping every shortcut keycap visible`
 - Verified-by: `check:v4-key-audit`
+- Verified-by: `test:web/src/desktop/desktopStatusLineHints.test.ts::Sessions status strip hands only the expanded row's verbs to the card footer`
+- Verified-by: `test:web/src/sessions/sidebarPeek.test.ts::gh is a real row-local toggle, with an honest pressed state and expand/collapse chevron`
 
 ### req-jhp2e8: One compact shell and no transient reflow
 
@@ -97,6 +103,16 @@ bar. Global modals center both axes and own internal scrolling. The empty All
 command palette promotes up to twelve recent and active review picks once,
 with remaining results in their category groups.
 
+Sessions details Peek extends the real header's width with one continuous
+token-based surface and perimeter: rich details then its row action footer.
+A fixed out-of-flow extension opens below or flips above, remains inside
+all four scrollport edges, and never occludes its own title or shifts a
+sibling. If neither edge fits details, retain a joined footer only if it
+fits. The original header remains the native focus target; only the action
+strip and explicit copy controls accept pointer events. No per-idle-row
+observers or rich mounts; hover still uses the shared 80ms/rest and 550ms
+detail dwell, with sticky Peek at first admitted focus/hover.
+
 Source: `web/src/desktop/tiling/DesktopCockpitShell.tsx`,
 `web/src/desktop/DesktopTopBarControls.tsx`, `web/src/desktop/FOCUS.md`.
 
@@ -105,6 +121,9 @@ Source: `web/src/desktop/tiling/DesktopCockpitShell.tsx`,
 - Verified-by: `test:web/src/desktop/desktopFocusPrimitives.test.ts::desktopFocusPrimitives applies one paint-only perimeter frame to every Desktop region with zero exclusions`
 - Verified-by: `test:web/src/desktop/commands/cockpitShortcuts.test.ts::one Sessions group and nested layout paths; no action advertises an unmounted surface`
 - Verified-by: `test:web/src/desktop/commands/paletteResults.test.ts::empty All promotes twelve ranked recents while keeping every other result searchable`
+- Verified-by: `test:web/src/sessions/sidebarPeek.test.ts::joined Peek uses the row's full width, flips without a gap and never escapes any pane edge`
+- Verified-by: `test:web/src/sessions/sidebarPeek.test.ts::[PERF-CI-04] collapsed sidebar row hosts never mount buttons or invoke lazy details`
+- Verified-by: `manual:Run the sidebar-peek conformance in pinned Firefox and Chromium (light/dark) and the trusted cdp-sidebar-peek-acceptance; inspect collapsed, joined and flipped screenshots.`
 
 ### req-3n64vq: Tiling, target, artifact and Settings scopes stay independent
 
