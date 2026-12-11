@@ -1,5 +1,5 @@
 import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
-import { UI_MOTION, UI_FONT_FAMILY, UI_RADIUS, UI_TYPE, UI_WEIGHT, UI_ICON, UI_BORDER, uiSize } from "./ui/tokens/designTokens";
+import { UI_MOTION, UI_FONT_FAMILY, UI_RADIUS, UI_TYPE, UI_WEIGHT, UI_BORDER, uiSize } from "./ui/tokens/designTokens";
 import { MessageWithActions } from "./MessageActions";
 import { ContextDock } from "./ui/primitives/ContextDock";
 import { EntityTooltipWidget } from "./ui/tooltip/TooltipWidgets";
@@ -39,6 +39,7 @@ import { useReliableTouchTap } from "./useReliableTouchTap";
 import { toolIcon } from "./ToolDetailsBrowser";
 import { ToolStatusSlot } from "./ToolStatusSlot";
 import { toolAdverseTone, toolBreathSx, toolCardIconColor, toolCardStatusSx } from "./toolBreath";
+import { TRANSCRIPT_FIRST_LINE_GLYPH_SX, TRANSCRIPT_LEADING } from "./transcript/transcriptRowChrome";
 
 export { shimmer } from "./transcript/TranscriptBubbleViews";
 
@@ -131,26 +132,26 @@ const TOOL_ELLIPSIS_SX = { minWidth: 0, overflow: "hidden", whiteSpace: "nowrap"
 // Reserve T7's physical perimeter in every row, without changing T9's
 // measured padding or minimum hit area at any root font size.
 const TOOL_HEADER_PADDING_SX = {
-  px: `calc(${uiSize(8)} - 1px)`,
-  py: `calc(${uiSize(3)} - 1px)`,
+  px: TRANSCRIPT_LEADING.cardInset,
+  py: `calc(${uiSize(3)} - ${TRANSCRIPT_LEADING.perimeter})`,
 } as const;
 // One shared text lane. Its title/header only claims its intrinsic width
 // (up to a container-relative cap); the summary owns the remaining space.
 const TOOL_ROW_GRID = {
-  display: "grid", alignItems: "baseline", alignContent: "center", columnGap: uiSize(7), rowGap: 0,
+  display: "grid", alignItems: "baseline", alignContent: "center", columnGap: TRANSCRIPT_LEADING.gap, rowGap: 0,
   ...TOOL_HEADER_PADDING_SX, position: "relative", zIndex: 1,
   fontFamily: UI_FONT_FAMILY.ui, fontSize: UI_TYPE.sm, minWidth: 0,
-  gridTemplateColumns: `${UI_ICON.md} minmax(0, 1fr) minmax(0, max-content) ${uiSize(13.125)} ${uiSize(14.0625)}`,
-  // Status and disclosure span the diagnostic line as well as the summary.
-  gridTemplateAreas: '"icon summary result status arrow" "error error error status arrow"',
+  gridTemplateColumns: `${TRANSCRIPT_LEADING.size} minmax(0, 1fr) minmax(0, max-content) ${uiSize(13.125)} ${uiSize(14.0625)}`,
+  // Keep the diagnostic in the text lane; trailing status/disclosure span both lines.
+  gridTemplateAreas: '"icon summary result status arrow" ". error error status arrow"',
   gridTemplateRows: "auto auto",
 } as const;
 const TOOL_DESKTOP_GRID = {
   minHeight: `calc(${uiSize(30)} - 2px)`,
   "& [data-tool-result]": { maxWidth: uiSize(170) },
   "@container tool-row (max-width: 40rem)": {
-    gridTemplateColumns: `${UI_ICON.md} minmax(0, 1fr) ${uiSize(13.125)} ${uiSize(14.0625)}`,
-    gridTemplateAreas: '"icon summary status arrow" "error error status arrow"',
+    gridTemplateColumns: `${TRANSCRIPT_LEADING.size} minmax(0, 1fr) ${uiSize(13.125)} ${uiSize(14.0625)}`,
+    gridTemplateAreas: '"icon summary status arrow" ". error status arrow"',
     "& [data-tool-result]": { display: "none" },
   },
 } as const;
@@ -159,7 +160,7 @@ const TOOL_MOBILE_GRID = {
   "& [data-tool-result]": { maxWidth: "min(24cqw, 8em)" },
 } as const;
 const TOOL_TEXT_LANE_SX = {
-  gridArea: "summary", display: "flex", alignItems: "baseline", gap: uiSize(7), minWidth: 0,
+  gridArea: "summary", display: "flex", alignItems: "baseline", gap: TRANSCRIPT_LEADING.gap, minWidth: 0,
 } as const;
 const TOOL_ARGS_SX = {
   flex: "1 1 0", minWidth: 0, color: "text.secondary", fontFamily: UI_FONT_FAMILY.mono,
@@ -316,20 +317,15 @@ const USER_BUBBLE_SX = (theme: Theme) => ({
   py: { xs: 1, sm: 0.875 }, ...transcriptUserBubbleInlineSx(theme), ...messageBubbleLayoutSx("user"), ...messageBubbleSurfaceSx("user", theme),
 });
 
-/** Lifecycle notes (recovered, interrupted, crashed) are caption text with a
- * glyph sized from that text, so both follow the global font size together and
- * the glyph centres on the first line instead of towering over it. */
+/** Flat lifecycle records share the carded transcript glyph lane. */
 export const LIFECYCLE_ROW_SX = {
   display: "flex",
   alignItems: "flex-start",
-  gap: "0.5em",
+  gap: TRANSCRIPT_LEADING.gap,
   typography: "caption",
   lineHeight: 1.5,
   ...TRANSCRIPT_INLINE_FOCUS_SURFACE_SX,
 } as const;
-
-// 1.5em equals the 1.5 line height, so the glyph spans the first line exactly.
-export const LIFECYCLE_ICON_SX = { fontSize: "1.5em", flexShrink: 0 } as const;
 
 /**
  * A tool call row: icon, title or shell command, status and a detail toggle.
@@ -431,13 +427,14 @@ export function ToolCard({
           ...(hasDetail && { cursor: "pointer", ...uiHoverRow(tokens, selected), outline: "none", "&:focus-visible": { bgcolor: tokens.surface.hover } }),
         }}
       >
-        <Box component="span" data-tool-icon sx={(theme) => ({
-          gridArea: "icon", display: "inline-flex", alignItems: "center", justifyContent: "center",
-          "& svg": { fontSize: UI_ICON.md }, ...toolCardIconSx(item.status)(theme),
-          ...(sameToolGroup && !inlineHeading && { alignSelf: "center" }),
+        <Box component="span" data-tool-icon data-transcript-leading-glyph sx={(theme) => ({
+          ...TRANSCRIPT_FIRST_LINE_GLYPH_SX, gridArea: "icon", ...toolCardIconSx(item.status)(theme),
+          // A title-less row centres on its argument line, including the
+          // compact single-line shell preview on Mobile.
+          ...(!showTitle && !inlineHeading && { fontSize: TOOL_ARGS_SX.fontSize, lineHeight: summary.shell ? 1.2 : TOOL_ARGS_SX.lineHeight }),
         })} aria-hidden>
           {sameToolGroup && !inlineHeading
-            ? <Box component="span" sx={{ width: uiSize(5), height: uiSize(5), borderRadius: "50%", bgcolor: (theme: Theme) => toolStatusTone(item.status, theme) }} />
+            ? <Box component="span" sx={{ width: TRANSCRIPT_LEADING.dot, height: TRANSCRIPT_LEADING.dot, borderRadius: "50%", bgcolor: (theme: Theme) => toolStatusTone(item.status, theme) }} />
             : toolIcon(summary.iconKind, true)}
         </Box>
         <Box sx={TOOL_TEXT_LANE_SX}>
@@ -576,7 +573,7 @@ export const ItemView = memo(function ItemView({
       if (item.recovered) {
         return (
           <Box data-transcript-focus-surface="true" sx={{ ...LIFECYCLE_ROW_SX, color: "text.secondary" }}>
-            <CheckCircleOutline sx={LIFECYCLE_ICON_SX} />
+            <Box component="span" data-transcript-leading-glyph sx={TRANSCRIPT_FIRST_LINE_GLYPH_SX}><CheckCircleOutline /></Box>
             <Box
               component="details"
               data-runtime-recovered
@@ -627,9 +624,9 @@ export const ItemView = memo(function ItemView({
         : "text.secondary";
       return (
         <Box data-transcript-focus-surface="true" sx={{ ...LIFECYCLE_ROW_SX, color }}>
-          {interrupted
-            ? <WarningAmberRounded sx={LIFECYCLE_ICON_SX} />
-            : <ErrorOutline sx={LIFECYCLE_ICON_SX} />}
+          <Box component="span" data-transcript-leading-glyph sx={TRANSCRIPT_FIRST_LINE_GLYPH_SX}>
+            {interrupted ? <WarningAmberRounded /> : <ErrorOutline />}
+          </Box>
           <Box sx={{ minWidth: 0 }}>
             <Box component="span" sx={{ fontWeight: interrupted ? 600 : 400 }}>
               {label}
@@ -706,9 +703,9 @@ export const ItemView = memo(function ItemView({
         const failed = item.status === "failed";
         return (
           <Box data-transcript-focus-surface="true" sx={{ ...LIFECYCLE_ROW_SX, color: failed ? "error.main" : "warning.main" }}>
-            {failed
-              ? <ErrorOutline sx={LIFECYCLE_ICON_SX} />
-              : <WarningAmberRounded sx={LIFECYCLE_ICON_SX} />}
+            <Box component="span" data-transcript-leading-glyph sx={TRANSCRIPT_FIRST_LINE_GLYPH_SX}>
+              {failed ? <ErrorOutline /> : <WarningAmberRounded />}
+            </Box>
             <Box sx={{ minWidth: 0 }}>
               <Box component="span">
                 {failed ? "Context compaction failed" : "Context compaction cancelled"}

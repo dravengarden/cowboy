@@ -27,6 +27,13 @@ function check(value: unknown, message: string): asserts value {
 const button = (text: string) =>
   [...document.querySelectorAll<HTMLButtonElement>("button")]
     .find((b) => b.textContent?.trim().startsWith(text));
+// The real Create dialog schedules its discard confirmation on the next
+// animation frame. Do not assume a loaded browser paints before a fixed tick.
+async function waitForButton(text: string) {
+  const deadline = performance.now() + 3000;
+  while (!button(text) && performance.now() < deadline) await tick();
+  return button(text);
+}
 async function click(element: HTMLElement | null | undefined) {
   check(element, "expected creation control");
   flushSync(() => element.click());
@@ -243,17 +250,18 @@ export async function runFolderCreationBrowserChecks(): Promise<void> {
           ? button("Cancel")
           : document.querySelector<HTMLButtonElement>('button[aria-label^="Close "]');
       await click(dismissCreate());
+      const keep = await waitForButton("Keep editing");
       check(
-        name().value === "Stormbird" && button("Keep editing"),
+        name().value === "Stormbird" && keep,
         "cancel asks before discarding an edited folder",
       );
-      await click(button("Keep editing"));
+      await click(keep);
       check(
         name().value === "Stormbird" && Number(fixture.created.length) === 0,
         "keep editing returns to the unchanged form",
       );
       await click(dismissCreate());
-      await click(button("Discard"));
+      await click(await waitForButton("Discard"));
       check(
         Number(fixture.created.length) === 0,
         "cancel never commits a folder",

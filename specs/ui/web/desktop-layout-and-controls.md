@@ -36,8 +36,21 @@ three physical-root points. Reconcile its fixture input to the current
 display-scale contract at verification if needed; source-only assertions
 are not all-scale acceptance.
 
+An inline rename in the Desktop Navigator uses the width remaining after
+the leading glyphs, not the current title's intrinsic width. It retains the
+row's typography and bounds, gives the native input padding and inset focus
+paint, and uses the existing Session meta line for its in-frame Save/Cancel
+controls. Compact rows relinquish secondary detail/actions to the same frame.
+Peek's inline host releases its width, or retains only the hidden reservation
+of a wrapped child meta line; the joined card is dismissed for the edit
+without resetting sticky Peek.
+Under further width pressure, the frame yields captions before keycaps.
+Short names fit; long names scroll within the input. No detached rename dock,
+duplicate title or requested browser name suggestions obscure neighboring rows.
+
 Source: `web/src/readingSettings.ts`,
-`web/src/ui/tokens/designTokens.ts`, `web/src/Transcript.tsx`.
+`web/src/ui/tokens/designTokens.ts`, `web/src/Transcript.tsx`,
+`web/src/rename/SidebarRenameFrame.tsx`.
 
 - Verified-by: `test:web/src/readingSettings.test.ts::default font scale is 100 percent (0.65 physical) and presets span 70%–125%`
 - Verified-by: `test:web/src/readingSettings.test.ts::the UI scale reader follows the selected font scale even when the root is clamped`
@@ -45,6 +58,8 @@ Source: `web/src/readingSettings.ts`,
 - Verified-by: `test:web/src/ui/designSystem.test.ts::typography defines every text role from the canonical family, size and weight tokens`
 - Verified-by: `test:web/src/transcriptFontScale.test.ts::streaming, settled and optimistic chunks use concrete scaling without CSS-var transform math`
 - Verified-by: `manual:Run just v4-scale-audit over supported scale/viewport combinations and inspect rendered screenshots; use current display-scale mapping.`
+- Verified-by: `test:web/src/rename/sidebarRenameLayout.test.ts::only Desktop Navigator title slots opt into the row-width editor`
+- Verified-by: `manual:Run just desktop-browser-gate (rename suite in Firefox and Chromium, both themes) and inspect the trusted rename acceptance screenshots.`
 
 ### req-8dgx91: Every visible keyed control retains its honest keyboard slot (L6, L51, L63, L70, L74)
 
@@ -54,8 +69,12 @@ presents the current choice, not all options in permanent chrome.
 Under width pressure first yield text/detail, then fold secondary whole
 controls into a menu with its own slot; never hide the surviving control's
 keycap, stack caps or add corner badges. A row's ghost actions expose the
-item verbs when its cursor owns the row. Rich-text formatting/insert buttons
-are the explicit icon-only exception, with tooltips and command paths.
+item verbs when its cursor owns the row. Sessions uses one inline `gh`
+toggle on the cursor/hovered row, not an exterior slim dock. Bare row verbs
+remain available collapsed; the residual Status Bar advertises them until
+the expanded card's footer owns those keys. Do not duplicate footer keys
+or the focused linked-parent `za` slot in the Status Bar. Rich-text
+formatting/insert buttons are the explicit icon-only exception, with tooltips and command paths.
 The true dropdown caret denotes an in-place dropdown, not an opener;
 modal/inspector opens use the common OpensChevron.
 
@@ -76,6 +95,8 @@ Source: `web/src/ui/workbench/`, `web/src/ui/primitives/KeyClaim.tsx`,
 - Verified-by: `test:web/src/ui/primitives/LeaderSpotlight.test.ts::every leader slot is reachable right after ␣`
 - Verified-by: `test:web/src/desktop/prompt/promptToolbarPolish.test.ts::PaneControlDock wraps at narrower widths while keeping every shortcut keycap visible`
 - Verified-by: `check:v4-key-audit`
+- Verified-by: `test:web/src/desktop/desktopStatusLineHints.test.ts::Sessions status strip hands only the expanded row's verbs to the card footer`
+- Verified-by: `test:web/src/sessions/sidebarPeek.test.ts::gh is a real row-local toggle, with an honest pressed state and expand/collapse chevron`
 
 ### req-jhp2e8: One compact shell and no transient reflow
 
@@ -97,6 +118,16 @@ bar. Global modals center both axes and own internal scrolling. The empty All
 command palette promotes up to twelve recent and active review picks once,
 with remaining results in their category groups.
 
+Sessions details Peek extends the real header's width with one continuous
+token-based surface and perimeter: rich details then its row action footer.
+A fixed out-of-flow extension opens below or flips above, remains inside
+all four scrollport edges, and never occludes its own title or shifts a
+sibling. If neither edge fits details, retain a joined footer only if it
+fits. The original header remains the native focus target; only the action
+strip and explicit copy controls accept pointer events. No per-idle-row
+observers or rich mounts; hover still uses the shared 80ms/rest and 550ms
+detail dwell, with sticky Peek at first admitted focus/hover.
+
 Source: `web/src/desktop/tiling/DesktopCockpitShell.tsx`,
 `web/src/desktop/DesktopTopBarControls.tsx`, `web/src/desktop/FOCUS.md`.
 
@@ -105,6 +136,9 @@ Source: `web/src/desktop/tiling/DesktopCockpitShell.tsx`,
 - Verified-by: `test:web/src/desktop/desktopFocusPrimitives.test.ts::desktopFocusPrimitives applies one paint-only perimeter frame to every Desktop region with zero exclusions`
 - Verified-by: `test:web/src/desktop/commands/cockpitShortcuts.test.ts::one Sessions group and nested layout paths; no action advertises an unmounted surface`
 - Verified-by: `test:web/src/desktop/commands/paletteResults.test.ts::empty All promotes twelve ranked recents while keeping every other result searchable`
+- Verified-by: `test:web/src/sessions/sidebarPeek.test.ts::joined Peek uses the row's full width, flips without a gap and never escapes any pane edge`
+- Verified-by: `test:web/src/sessions/sidebarPeek.test.ts::[PERF-CI-04] collapsed sidebar row hosts never mount buttons or invoke lazy details`
+- Verified-by: `manual:Run the sidebar-peek conformance in pinned Firefox and Chromium (light/dark) and the trusted cdp-sidebar-peek-acceptance; inspect collapsed, joined and flipped screenshots.`
 
 ### req-3n64vq: Tiling, target, artifact and Settings scopes stay independent
 
@@ -121,7 +155,13 @@ pinning follows the exact session across slot moves and fails closed when
 that identity disappears. Read-only focus is not a new target. File/Draft/
 Doc views keep their real ownership and focus-scoped file opener.
 Do not give standalone read-only artifacts a session Prompt or invent
-placeholder capabilities. Settings uses the current ten-section keyboard
+placeholder capabilities. Desktop transcript actions opening a pinned doc
+select its standalone workspace item by default, including unfiled docs,
+without promoting it or changing the session's saved pane layout. Top tabs
+and jump history keep that doc identity independent of sidebar placement;
+explicit Open session beside and work-tab selection retain side-by-side
+review. File and Code Review routes retain their session work panes.
+Settings uses the current ten-section keyboard
 workbench, including distinct Agents & Skills and Upgrades surfaces; group/
 section sticky headers and collapse preserve scroll context. Mobile retains
 its real routes.
@@ -134,6 +174,8 @@ Source: `web/src/desktop/stage/tilingStore.ts`,
 - Verified-by: `test:web/src/desktop/stage/tilingStore.test.ts::narrow windows reserve 360 design px, auto-fold and allow explicit reopen`
 - Verified-by: `test:web/src/desktop/stage/tilingStore.test.ts::pane presets, tabs, ratios, focus and zoom remain independent of shell edits and other workspaces`
 - Verified-by: `test:web/src/desktop/stage/promptTargetStore.test.ts::follow last writable, lock pin, reject read-only focus and fail closed when the target disappears`
+- Verified-by: `test:web/src/pinnedDocs/pinnedDocs.test.ts::unfiled pins remain workspace and jumplist destinations without sidebar promotion`
+- Verified-by: `manual:Run the pinned-docs suite of web/src/desktop/docReview/specReviewBrowserConformance.isolated.ts in pinned Firefox and Chromium (light and dark); verify chip, tab, jumplist and explicit split navigation.`
 - Verified-by: `test:web/src/desktop/controlCenterTabs.test.ts::desktop settings center renders the v4 10-section workbench while keeping mobile routes`
 - Verified-by: `test:web/src/desktop/controlCenterTabs.test.ts::desktop v4 settings center keeps two-level sticky section and card headers`
 
@@ -205,6 +247,16 @@ superseded request inherit a confirmation. One visible CloseAction carries
 Esc; do not duplicate the Cancel footer or a hint already on a button;
 a field-specific Esc remains a distinct claimed hint.
 
+A confirmed session action that waits for a fresh connection or service
+acknowledgement stays in its originating confirmation, with inline loading
+and the pending verb in the primary action. If no confirmation owns the
+wait, use the same compact decision surface, not a stock progress dialog.
+Name the unsent request and permit cancellation only before dispatch. After
+dispatch no close, backdrop gesture, or confirmation key may cancel or
+repeat it. Keep modal status, focus containment/restoration and live phase
+announcements; report the settled result through the established action
+feedback.
+
 Changes that break a warm Provider cache show the shared cache-impact
 confirmation, exact change/reason and observed cache/warm-age facts.
 Use signed option metadata and the current Service cache-impact policy;
@@ -223,6 +275,8 @@ Source: `web/src/desktop/cacheImpactPolicy.ts`,
 - Verified-by: `test:web/src/desktop/cacheImpactPolicy.test.ts::dynamic Service cache-impact policy supports provider, option, model glob, and breaking overrides`
 - Verified-by: `test:web/src/desktop/prompt/promptKeys.test.ts::ZQ discard confirmation needs an exact new two-stroke sequence`
 - Verified-by: `test:web/src/ui/workbench/Overlay.test.ts::Desktop Overlay always presents a modal status strip and deduplicates header Esc`
+- Verified-by: `test:web/src/sessionActionWait.test.ts::only the originating attached confirmation presents the wait; detach hands it to the fallback`
+- Verified-by: `test:web/src/sessionActionWait.test.ts::stale unsent cancellation cannot cancel a sent or subsequent request`
 
 ### req-e74smp: Work stage Agents grouping is presentation-only
 

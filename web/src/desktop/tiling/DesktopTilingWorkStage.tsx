@@ -117,9 +117,10 @@ const StageReader = memo(function StageReader({
     : undefined;
   const showTab = useRef(stage.showTab);
   showTab.current = stage.showTab;
-  const onOpenReply = useCallback(
+  const onOpenMessageDocument = useCallback(
     (id: string) =>
       showTab.current(paneId, {
+        // Keep the persisted tab identity; only the presentation name changes.
         id: `reply:${id}`,
         surface: { kind: "doc", sessionId: session.id, itemId: `message:${id}` },
       }),
@@ -131,12 +132,12 @@ const StageReader = memo(function StageReader({
       <DesktopConversationReader
         {...props}
         paneId={paneId}
-        onOpenReply={onOpenReply}
+        onOpenMessageDocument={onOpenMessageDocument}
         onOpenBranches={writable || relationCount > 0 ? () => onOpenBranches(session.id) : undefined}
         lifecycle={lifecycle}
       />
       </DesktopDocRefHost>
-      {writable && !promptOwns && <PromptSessionConfirm data={confirmation} />}
+      {writable && !promptOwns && <PromptSessionConfirm key={confirmation.sessionId} data={confirmation} />}
       {writable && providerUpdateOpen && providerUpdate && (
         <ProviderUpdateDialog
           session={session}

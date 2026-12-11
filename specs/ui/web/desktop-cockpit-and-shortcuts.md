@@ -52,6 +52,12 @@ Desktop preclaims ordinary Escape against native-window dismissal, but leaves ed
 
 The widget form still unwinds on a plain Escape pre-cancelled by this native guard; other cancelled keys keep their existing owner. Its geometry-based row motions traverse the entire scroll body before the pinned answer bar. On Windows/Linux physical Ctrl-[ is only the scoped Insert-to-Normal transition (legacy modal field, widget field, or palette search); it is not a Normal-mode Peek dismissal. Inline rename's Enter/Escape commits/cancels its own field before any sidebar Peek dismissal; IME candidate keys never complete a rename.
 
+Sessions `gh` toggles the sticky device-local details preference and the
+inline row button shares that command. `j/k` carries expanded details to the
+next eligible cursor. Exclusive layers, inline rename and Order unwind
+before the first list Escape collapses Peek; a subsequent Escape retains
+its normal meaning. Their suppression must not reset the preference.
+
 Source: `web/src/desktop/desktopNativeEscapeGuard.ts`, `web/src/desktop/commands/desktopKeyOwnership.ts`, `web/src/desktop/commands/widgetFormKeys.ts`, `web/src/rename/renameController.ts`.
 
 - Verified-by: `test:web/src/desktop/desktopNativeEscapeGuard.test.ts::Desktop preclaims modal Escape even over a stale editor focus`
@@ -101,6 +107,15 @@ Source: `web/src/desktop/desktopSplitterKeyboard.ts`.
 Reader Follow/Held mode is view state, not agent Pause/Stop. One bounded
 floating reader dock holds Follow and message actions in the corresponding
 mode; it reserves space without in-flow banner shifts or covering a bubble.
+The focused message's unchanged L (Shift+L) action is named "Open as
+document", with a document glyph and accessible name "Open this message as
+a document". It opens the originating message for reading and annotation.
+Each such work tab and its overflow entry show the first meaningful Markdown
+heading or, without one, the first non-empty readable line, stripped of
+Markdown syntax with collapsed whitespace. Existing width-driven truncation
+keeps the full title in the hover hint. Missing text falls back to the
+originating session's title plus " · message", or "Message" without a
+session; the tab and annotation identities do not change.
 A request draws once by exact origin: in the visible owning dock, elsewhere
 through the attention banner/Peek; no foreign request in another
 session's dock. Answer paths use actual Provider option kinds (AY/AA/
@@ -116,8 +131,13 @@ for that target. One authoritative request/receipt remains independent of
 which surface is visible.
 
 Source: `web/src/desktop/attention/`,
-`web/src/ui/workbench/PaneControlDock.tsx`.
+`web/src/ui/workbench/PaneControlDock.tsx`,
+`web/src/desktop/tiling/messageDocModel.ts`.
 
+- Verified-by: `test:web/src/desktop/reader/readerFocus.test.ts::the L message verb keeps its key and uses the accessible document name and glyph`
+- Verified-by: `test:web/src/desktop/tiling/messageDocModel.test.ts::message document titles prefer the first Markdown heading over introductory prose`
+- Verified-by: `test:web/src/desktop/tiling/messageDocModel.test.ts::message document labels resolve their exact originating messages, not the active session or raw ids`
+- Verified-by: `test:web/src/desktop/tiling/messageDocModel.test.ts::empty or unavailable message text falls back to its session title, then Message`
 - Verified-by: `test:web/src/desktop/prompt/promptToolbarPolish.test.ts::PaneControlDock is a single out-of-flow row with a bounded overlay anchor`
 - Verified-by: `test:web/src/desktop/attention/attentionQueue.test.ts::one draw per origin across tiled panes, child vs parent and identical wire ids`
 - Verified-by: `test:web/src/desktop/DesktopApprovalCommands.test.ts::actual ACP kinds, not wording or order, choose semantic Answer letters`

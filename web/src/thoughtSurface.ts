@@ -2,6 +2,7 @@ import { cssTint, shadeVar, tokenVar } from "./ui/themes/variables";
 import { type Theme } from "@mui/material/styles";
 import type { ProviderUiManifest, UiNode } from "@cowboy/provider-ui";
 import { UI_RADIUS } from "./ui/tokens/designTokens";
+import { TRANSCRIPT_LEADING } from "./transcript/transcriptRowChrome";
 
 // Every animation on a transcript thought card MUST stay off the compositor:
 // iOS WebKit and macOS WebKit promote opacity/transform/filter/mask-image
@@ -78,7 +79,7 @@ export function compactingCardSurfaceSx(
     overflow: "hidden",
     alignSelf: "flex-start",
     my: desktop ? 0.25 : 0.5,
-    px: 1.25,
+    px: TRANSCRIPT_LEADING.inset,
     py: desktop ? 0.5 : 0.625,
     borderRadius: desktop ? `${UI_RADIUS.control}px` : "12px",
     border: "none",

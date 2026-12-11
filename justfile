@@ -88,7 +88,7 @@ desktop-browser-gate CDP_ENDPOINT="http://127.0.0.1:9222" OUT="/tmp/cowboy-deskt
     firefox="$(nix build --no-link --print-out-paths .#cowboy-idb-test-browser)/bin/firefox"
     chromium="$(nix build --no-link --print-out-paths .#cowboy-chromium-test-browser)/bin/chromium"
     for browser in "$firefox" "$chromium"; do
-      for suite in option-popups desktop-palette sidebar-peek desktop-composer draft-documents session-fold sheet-keyboard; do
+      for suite in session-action-wait option-popups desktop-palette sidebar-peek rename desktop-composer draft-documents session-fold sheet-keyboard message-documents; do
         for theme in light dark; do
           echo "== $(basename "$browser") $suite $theme"
           unshare --user --map-current-user --keep-caps --net bash -euc \

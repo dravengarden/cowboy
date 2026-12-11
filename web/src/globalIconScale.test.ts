@@ -29,7 +29,7 @@ test("Provider management marks and labels follow Matrix's global font scale", (
     providerSurfaceSource.includes("? `calc(${size}px * var(--cowboy-font-scale, 1))`"),
     true,
   );
-  assertEquals(providerSurfaceSource.includes("scaleWithFont={false}"), true);
+  assertEquals(providerSurfaceSource.includes('scaleWithFont="ui"'), true);
   assertEquals(providerSurfaceSource.includes("width: scaledSize"), true);
   assertEquals(providerSurfaceSource.includes("height: scaledSize"), true);
   assertEquals(providerManagementSource.includes('fontSize: "0.8125rem"'), true);
@@ -43,15 +43,14 @@ test("Provider management marks and labels follow Matrix's global font scale", (
 test("icons outside Desktop-only chrome follow the global font size on Mobile too", async () => {
   // `desktopSize` is fixed pixels on Mobile, and a numeric MUI fontSize is
   // pixels everywhere; shared icon glyphs use `glyphSize` or rem instead.
-  // Transcript activity marks keep authored pixels by design.
+  // Transcript activity marks use the same scaled UI glyph lane.
   const { readdir } = await import("node:fs/promises");
   const root = new URL("./", import.meta.url);
   const files = (await readdir(root, { recursive: true })).filter(
     (file) =>
       file.endsWith(".tsx") &&
       !file.startsWith("desktop/") &&
-      !/(test|conformance|BrowserChecks|fixture)/i.test(file) &&
-      file !== "ProviderTranscript.tsx",
+      !/(test|conformance|BrowserChecks|fixture)/i.test(file),
   );
   const offenders: string[] = [];
   for (const file of files) {

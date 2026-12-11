@@ -43,11 +43,13 @@ import { useAgentsGroup } from "./agentsContext";
 import { DesktopAgentsGroup } from "./DesktopAgentsGroup";
 import { computeInlineAgentLimit } from "./inlineAgentTabs";
 import { PaneHeaderBadge, PaneHeaderChrome } from "./PaneHeaderChrome";
+import { useStageMessageDocTitles } from "./useStageSurfaces";
 
 function labelForTab(
   tab: WorkPaneTab,
   stage: ReturnType<typeof useDesktopStage>,
   agents: ReturnType<typeof useAgentsGroup>,
+  messageTitles: ReadonlyMap<string, string>,
   sessions = stage.sessions,
 ): string {
   const child = childKeyOf(tab);
@@ -72,7 +74,7 @@ function labelForTab(
     case "pinned_doc":
       return knownPinnedDoc(surface.itemId)?.title ?? "Pinned review";
     case "doc":
-      return surface.itemId.startsWith("message:") ? "Reply" : surface.itemId;
+      return messageTitles.get(tab.id) ?? surface.itemId;
     case "browser":
       return "Browser";
   }
@@ -94,8 +96,7 @@ function WorkTabPicker({ pane }: { pane: PaneSlot }) {
   const pins = useSessionPinnedDocs(root?.id);
   const selectedSession = activeTab(stage.state, pane.id)?.surface.sessionId;
   const childPins = useSessionPinnedDocs(selectedSession !== root?.id ? selectedSession : undefined);
-  if (!root) return null;
-  const tabs: WorkPaneTab[] = !open ? [] : [
+  const tabs: WorkPaneTab[] = !open || !root ? [] : [
     mainTab(root.id),
     ...[...pins.docs, ...childPins.docs].flatMap((doc) =>
       doc.session_id && doc.status === "active" && doc.trashed_at_ms == null
@@ -126,9 +127,11 @@ function WorkTabPicker({ pane }: { pane: PaneSlot }) {
         }),
       ),
   ];
+  const messageTitles = useStageMessageDocTitles(tabs, fleet);
+  if (!root) return null;
   const options: ChoiceMenuOption<string>[] = tabs.map((tab) => ({
     id: tab.id,
-    title: tab.id === MAIN_TAB ? "Main" : labelForTab(tab, stage, agents, fleet),
+    title: tab.id === MAIN_TAB ? "Main" : labelForTab(tab, stage, agents, messageTitles, fleet),
     icon: tabIcon(tab.surface.kind),
   }));
   return (
@@ -240,12 +243,13 @@ function OpenWorkTabs({ pane, tabs }: { pane: PaneSlot; tabs: readonly WorkPaneT
   useSessionPinnedDocLists(tabs.flatMap(({ surface }) =>
     surface.kind === "pinned_doc" && surface.sessionId ? [surface.sessionId] : [],
   ));
+  const messageTitles = useStageMessageDocTitles(tabs, stage.sessions);
   const current = activeTab(stage.state, pane.id);
   const items: TabStripItem[] = tabs.map((tab) => {
     const row = agents.all.find((agent) => agent.key === childKeyOf(tab));
     return {
       id: tab.id,
-      label: labelForTab(tab, stage, agents),
+      label: labelForTab(tab, stage, agents, messageTitles),
       icon: row ? (
         <ProviderIcon provider={row.provider ?? "unknown"} providerVersion={row.providerVersion} providerDigest={row.providerDigest} />
       ) : tabIcon(tab.surface.kind),

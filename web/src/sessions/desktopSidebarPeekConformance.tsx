@@ -4,7 +4,7 @@ import {
   PEEK_WORKSPACE,
   renderDesktopSidebarPreview,
 } from "./desktopSidebarPreviewBrowserConformance";
-import { rowDock } from "./desktopSidebarDockChecks";
+import { checkBounds, rowPeekCard, rowPeekToggle } from "./desktopSidebarDockChecks";
 import { sidebarPeekMode } from "./sidebarPeek";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -29,11 +29,11 @@ const chord = (a: string, b: string) => {
   key(b);
 };
 function info(row: HTMLElement) {
-  const detail = rowDock(row)?.querySelector<HTMLElement>("[data-ui-context-dock-info]");
-  return detail && detail.getClientRects().length ? detail : null;
+  const detail = rowPeekCard(row)?.querySelector<HTMLElement>("[data-ui-context-dock-info]");
+  return detail && getComputedStyle(detail).visibility === "visible" ? detail : null;
 }
 function action(row: HTMLElement) {
-  return rowDock(row)?.querySelector<HTMLButtonElement>('[data-ui-context-dock-action="gh"]');
+  return rowPeekToggle(row);
 }
 function pointerEnter(row: HTMLElement, from: HTMLElement) {
   row.dispatchEvent(
@@ -70,6 +70,19 @@ function checkPath(card: HTMLElement, label: string, full: string) {
   return button;
 }
 
+function listGeometry(host: HTMLElement) {
+  const list = host.querySelector("ul")!;
+  return JSON.stringify([
+    list.scrollTop,
+    list.scrollHeight,
+    list.scrollWidth,
+    ...[...list.querySelectorAll<HTMLElement>("[data-desktop-item]")].map((row) => {
+      const { left, top, width, height } = row.getBoundingClientRect();
+      return [left, top, width, height];
+    }),
+  ]);
+}
+
 async function checkFocusedPeek(fixture: Awaited<ReturnType<typeof renderDesktopSidebarPreview>>) {
   const { row, host, commands } = fixture;
   const parent = row("sidebar-parent"),
@@ -77,31 +90,48 @@ async function checkFocusedPeek(fixture: Awaited<ReturnType<typeof renderDesktop
   parent.focus();
   await sleep(200);
   check(
-    rowDock(parent) && !info(parent) && action(parent)?.getAttribute("aria-pressed") === "false",
-    "focus must begin slim",
+    !rowPeekCard(parent) &&
+      action(parent)?.getAttribute("aria-pressed") === "false" &&
+      action(parent)?.getAttribute("aria-expanded") === "false" &&
+      action(parent)?.closest("[data-desktop-row-facts]") &&
+      !parent.querySelector("[data-desktop-row-line='title'] [data-sidebar-peek-toggle]"),
+    "focus must begin with only the inline gh hint",
   );
   await sleep(600);
   check(!info(parent), "keyboard focus alone fused the details");
   key("j");
   await sleep(120);
   check(
-    document.activeElement === quiet && rowDock(quiet) && !info(quiet),
-    "j changed focus to a rich dock",
+    document.activeElement === quiet && action(quiet) && !action(parent) && !rowPeekCard(quiet),
+    "j did not hand the collapsed gh hint to the next row",
   );
   key("k");
   await sleep(120);
-  check(document.activeElement === parent && !info(parent), "k changed focus to a rich dock");
+  check(document.activeElement === parent && !info(parent), "k changed focus to a rich card");
   check(
     getComputedStyle(parent.querySelector<HTMLElement>("[data-child-fold-slot]")!).display !==
       "none",
     "focused parent lost its za slot",
   );
+  const geometry = listGeometry(host);
   key("g");
   check(!sidebarPeekMode.get(), "g alone toggled peek");
   key("h");
   await sleep(200);
   const card = info(parent);
-  check(card && action(parent)?.getAttribute("aria-pressed") === "true", "gh did not open peek");
+  check(
+    card &&
+      action(parent)?.getAttribute("aria-pressed") === "true" &&
+      action(parent)?.getAttribute("aria-expanded") === "true",
+    "gh did not open peek",
+  );
+  check(listGeometry(host) === geometry, "gh reflowed the list");
+  checkBounds(host);
+  check(
+    rowPeekCard(parent)?.querySelector("[data-sidebar-peek-footer]") &&
+      !rowPeekCard(parent)?.querySelector("[data-sidebar-peek-toggle]"),
+    "details and footer did not share a single card (or duplicated gh)",
+  );
   check(
     card.textContent?.includes("opus · high · OVH → Hawk"),
     "Run did not combine model, effort and route",
@@ -145,16 +175,21 @@ async function checkFocusedPeek(fixture: Awaited<ReturnType<typeof renderDesktop
   key("j");
   await sleep(120);
   check(
-    document.activeElement === quiet && info(quiet) && !rowDock(parent),
+    document.activeElement === quiet && info(quiet) && !rowPeekCard(parent),
     "peek did not follow j",
   );
+  check(listGeometry(host) === geometry, "sticky j reflowed or jumped the list");
   key("k");
   await sleep(120);
   check(document.activeElement === parent && info(parent), "peek did not follow k");
+  check(listGeometry(host) === geometry, "sticky k reflowed or jumped the list");
   check(localStorage.getItem("cowboy:sidebar-peek") === "1", "peek was not persisted");
   chord("g", "h");
   await sleep(120);
-  check(!info(parent) && rowDock(parent), "gh did not close to the slim dock");
+  check(
+    !rowPeekCard(parent) && action(parent)?.getAttribute("aria-expanded") === "false",
+    "gh did not collapse to its row hint",
+  );
   // Here is a discovery/click affordance, not a second leader dispatch.
   key(" ", "Space");
   await sleep(260);
@@ -171,12 +206,17 @@ async function checkFocusedPeek(fixture: Awaited<ReturnType<typeof renderDesktop
   key("Escape", "Escape");
   await sleep(120);
   check(
-    !sidebarPeekMode.get() && !info(parent) && rowDock(parent),
+    !sidebarPeekMode.get() &&
+      !rowPeekCard(parent) &&
+      action(parent)?.getAttribute("aria-pressed") === "false",
     "first Esc did not close only peek",
   );
   key("Escape", "Escape");
   await sleep(120);
-  check(!rowDock(parent), "second Esc did not keep existing dock dismissal");
+  check(
+    !action(parent) && !rowPeekCard(parent),
+    "second Esc did not keep existing Layer T dismissal",
+  );
   host.focus();
   parent.focus();
   key("g");
@@ -194,9 +234,13 @@ async function checkPointerPeek(fixture: Awaited<ReturnType<typeof renderDesktop
   await sleep(450);
   pointerEnter(parent, host);
   await sleep(160);
-  check(rowDock(parent) && !info(parent), "pointer did not reveal the slim dock first");
+  check(action(parent) && !rowPeekCard(parent), "pointer did not reveal the inline gh hint first");
+  pointerEnter(action(parent)!, parent);
   await sleep(460);
-  check(info(parent), "full pointer dwell did not reveal information");
+  check(!rowPeekCard(parent), "detail dwell moved the card under a pointer aiming at gh");
+  pointerEnter(parent, action(parent)!);
+  await sleep(620);
+  check(info(parent), "fresh header dwell did not reveal information");
   flushSync(() => action(parent)!.click());
   await sleep(120);
   check(sidebarPeekMode.get() && info(parent), "pointer toggle did not enable sticky peek");
@@ -208,8 +252,10 @@ async function checkPointerPeek(fixture: Awaited<ReturnType<typeof renderDesktop
   flushSync(() => action(parent)!.click());
   await sleep(120);
   check(
-    !sidebarPeekMode.get() && !info(parent) && rowDock(parent),
-    "pointer toggle did not close the info zone",
+    !sidebarPeekMode.get() &&
+      !rowPeekCard(parent) &&
+      action(parent)?.getAttribute("aria-pressed") === "false",
+    "pointer toggle did not collapse the card",
   );
   parent.focus();
   chord("g", "h");
@@ -244,6 +290,66 @@ async function checkPointerPeek(fixture: Awaited<ReturnType<typeof renderDesktop
   }
 }
 
+async function checkFlippedPeek(fixture: Awaited<ReturnType<typeof renderDesktopSidebarPreview>>) {
+  const { host, row } = fixture;
+  const parent = row("sidebar-parent");
+  const quiet = row("sidebar-quiet");
+  // Keep enough above the anchor for the rich board, but not below it.
+  sidebarPeekMode.set(false);
+  await fixture.placeNearBottom("sidebar-quiet");
+  const before = listGeometry(host);
+  check(!rowPeekCard(quiet), "collapsed row unexpectedly expanded");
+  const keys = () =>
+    [...host.querySelectorAll("[data-desktop-status-hints-slot] kbd")].map(
+      (cap) => cap.textContent,
+    );
+  check(
+    keys().includes("R") && keys().includes("F"),
+    "collapsed verbs are missing from the status strip",
+  );
+  flushSync(() => action(quiet)!.click());
+  await sleep(200);
+  check(
+    info(quiet) && rowPeekCard(quiet)?.dataset.sidebarPeekPlacement === "top",
+    "Peek did not flip above its row",
+  );
+  checkBounds(host);
+  check(listGeometry(host) === before, "flipped card reflowed the list");
+  check(
+    !keys().includes("R") && !keys().includes("F") && keys().includes("N"),
+    "expanded footer duplicated row shortcut hints in the status strip",
+  );
+  key("o");
+  await sleep(120);
+  check(
+    !action(quiet) && !rowPeekCard(quiet) && sidebarPeekMode.get(),
+    "Order mode must hide Peek without changing the preference",
+  );
+  key("Escape", "Escape");
+  await sleep(180);
+  check(info(quiet) && sidebarPeekMode.get(), "first Escape must unwind Order before Peek");
+  key("Escape", "Escape");
+  await sleep(120);
+  check(
+    !rowPeekCard(quiet) && keys().includes("R") && keys().includes("F"),
+    "collapsed row verbs did not return to the foot strip",
+  );
+  // Move to a folder and confirm its details and actions remain one owner.
+  host.style.height = "640px";
+  row("folder:sidebar-cardea").focus();
+  chord("g", "h");
+  await sleep(180);
+  const folder = row("folder:sidebar-cardea");
+  check(
+    info(folder)?.textContent?.includes("Project") &&
+      rowPeekCard(folder)?.querySelector("[data-sidebar-peek-footer]"),
+    "folder details/footer were lost",
+  );
+  checkBounds(host);
+  key("Escape", "Escape");
+  parent.focus();
+}
+
 export async function runDesktopSidebarPeekBrowserConformance(): Promise<string[]> {
   const previous = sidebarPeekMode.get();
   sidebarPeekMode.set(false);
@@ -251,9 +357,10 @@ export async function runDesktopSidebarPeekBrowserConformance(): Promise<string[
   try {
     await checkFocusedPeek(fixture);
     await checkPointerPeek(fixture);
+    await checkFlippedPeek(fixture);
     return [
-      "slim focus, gh follows j/k, Here toggle, Esc unwind and gg coexistence",
-      "sticky preference and staged pointer dwell with immediate fused hover in Peek",
+      "inline gh focus, joined card without list reflow, sticky j/k, Here toggle, Esc unwind and gg coexistence",
+      "sticky preference, joined footer, staged pointer dwell and immediate fused hover in Peek",
       "dense run/linked facts, single-line paths and exact copy without focus theft",
       "linked children follow Peek; za/zo/zc/l/h fold without activating the parent",
     ];

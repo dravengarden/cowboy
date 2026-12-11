@@ -68,9 +68,27 @@ export async function renderDesktopSidebarPreview(movePick = false, peekExample 
   const foldKey = "cowboy:session-children:expanded";
   const previousFold = localStorage.getItem(foldKey);
   localStorage.removeItem(foldKey);
-  const { sessions, folders, draft } = sidebarFixtureData();
+  const { sessions, folders: sourceFolders, draft } = sidebarFixtureData();
+  const folders = { ...sourceFolders, placement: { ...sourceFolders.placement } };
   if (peekExample) {
     const parent = sessions.find((session) => session.id === "sidebar-parent")!;
+    // Keep real neighboring rows above and below the rich example so both
+    // vertical edges can be exercised in a short scrollport.
+    for (const [id, title] of [
+      ["sidebar-peek-audit", "Provider audit"],
+      ["sidebar-peek-plan", "Workspace plan"],
+    ] as const) {
+      sessions.push({
+        id,
+        title,
+        status: "running",
+        provider: "codex",
+        cwd: "/fixture",
+        machine_id: "hawk",
+        origin: "web",
+      });
+      folders.placement[id] = "sidebar-cardea";
+    }
     Object.assign(parent, {
       provider: "claude-code",
       machine_id: "ovh",
@@ -191,7 +209,7 @@ export async function renderDesktopSidebarPreview(movePick = false, peekExample 
                         data-desktop-reorderable="true"
                         tabIndex={-1}
                         sx={{
-                          height: movePick ? "calc(100% - 42px)" : "100%",
+                          height: movePick || peekExample ? "calc(100% - 42px)" : "100%",
                           width: movePick ? "32em" : undefined,
                           bgcolor: "var(--cb-surface-subtle)",
                           overflow: "hidden",
@@ -203,7 +221,11 @@ export async function renderDesktopSidebarPreview(movePick = false, peekExample 
                           onCreate={(kind) => commands.push(`create:${kind}`)}
                         />
                       </Stack>
-                      {movePick && <DesktopStatusLine />}
+                      {(movePick || peekExample) && (
+                        <Box sx={{ width: "100vw" }}>
+                          <DesktopStatusLine />
+                        </Box>
+                      )}
                     </Box>
                     <DesktopLeaderMenu />
                   </DesktopCommandProvider>
@@ -224,6 +246,21 @@ export async function renderDesktopSidebarPreview(movePick = false, peekExample 
     check(result, `missing sidebar row ${id}`);
     return result;
   };
+  // Use actual list geometry, including the real header and optional
+  // Status Bar, instead of assuming a browser's flex/scroll rounding.
+  const placeNearBottom = async (id: string) => {
+    host.focus();
+    const list = host.querySelector<HTMLElement>("ul.MuiList-root")!;
+    list.scrollTop = 0;
+    await tick();
+    const extra = list.getBoundingClientRect().bottom - row(id).getBoundingClientRect().bottom - 2;
+    host.style.height = `${host.getBoundingClientRect().height - extra}px`;
+    await tick();
+    list.scrollTop = 0;
+    await tick();
+    row(id).focus({ preventScroll: true });
+    await tick();
+  };
   const cleanup = () => {
     root.unmount();
     host.remove();
@@ -237,5 +274,5 @@ export async function renderDesktopSidebarPreview(movePick = false, peekExample 
     globalThis.fetch = originalFetch;
     resetProviderCatalog();
   };
-  return { host, row, commands, render, cleanup };
+  return { host, row, commands, render, cleanup, placeNearBottom };
 }

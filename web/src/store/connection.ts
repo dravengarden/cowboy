@@ -20,7 +20,7 @@ import { type Inbound, type Outbound } from "../protocol";
 import { refreshProviderCatalog } from "../providerCatalogRegistry";
 import { markQueueEditHoldsUnconfirmed, replayQueueEditHolds } from "../queueEditingHold";
 import { setRemovalFenceDataset } from "../removedSessionFence";
-import { waitForSessionAction } from "../sessionActionWait";
+import { type SessionActionOwner, waitForSessionAction } from "../sessionActionWait";
 import { boundSocketUrl } from "../sessionDelta";
 import { SOCKET_BOOTSTRAP_TIMEOUT_MS, SOCKET_UPGRADE_TIMEOUT_MS, createSocketGuards } from "../socketGuards.ts";
 import { IdbPersistenceError } from "@cowboy/state-sync-idb";
@@ -200,6 +200,7 @@ export function sendWithAck(
   predicate: (snapshot: State) => boolean,
   label: string,
   prepare?: () => void,
+  owner?: SessionActionOwner,
 ): Promise<void> {
   if (!["reset_session", "delete_session", "trash_items"].includes(command.type)) return sendWithAckNow(command, predicate, label);
   const sessionId = command.type === "reset_session" ? command.session_id : undefined;
@@ -215,7 +216,7 @@ export function sendWithAck(
     const machine = rt.state.sessions.find((session) => session.id === sessionId)?.machine_id;
     return !machine || machine === "local" || rt.state.machines.some((item) => item.id === machine && item.connected);
   };
-  return waitForSessionAction({ label, ready, reconnect: () => recoverSocket("session_action"),
+  return waitForSessionAction({ label, owner, ready, reconnect: () => recoverSocket("session_action"),
     prepare: async () => {
       const connection = rt.socket;
       if (sessionId) await hydrateSession(sessionId, true, 0, true);

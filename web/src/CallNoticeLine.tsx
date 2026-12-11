@@ -15,6 +15,7 @@ import {
 } from "./callNotice";
 import { toolCardIconColor, toolCardStatusSx } from "./toolBreath";
 import { TOOL_STATUS_ICON_SX, TOOL_STATUS_SLOT_SX, TOOL_TRAILING_SX } from "./ToolStatusSlot";
+import { TRANSCRIPT_FIRST_LINE_GLYPH_SX, TRANSCRIPT_LEADING } from "./transcript/transcriptRowChrome";
 
 export { pendingCallNotice } from "./callNotice";
 
@@ -80,25 +81,34 @@ export function CallNoticeLine({
           }),
         width: "100%",
         minWidth: 0,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "flex-start",
-        gap: 0.875,
+        ...(embedded
+          ? { display: "flex", alignItems: "center", justifyContent: "flex-start", gap: 0.875, px: 1.25 }
+          : {
+              display: "grid",
+              gridTemplateColumns: `${TRANSCRIPT_LEADING.size} minmax(0, 1fr) auto`,
+              alignItems: "start",
+              alignContent: "center",
+              gap: TRANSCRIPT_LEADING.gap,
+              px: TRANSCRIPT_LEADING.cardInset,
+            }),
         minHeight: 48,
-        px: 1.25,
         py: 0.75,
         textAlign: "left",
         "&:hover, &:focus-visible": { bgcolor: "action.hover" },
       })}
     >
-      <CallSplitOutlined
-        aria-hidden
-        sx={(theme) => ({
-          fontSize: glyphSize(17),
+      {embedded ? (
+        <CallSplitOutlined aria-hidden sx={(theme) => ({
+          fontSize: glyphSize(17), color: toolCardIconColor(cardStatus, theme), flexShrink: 0,
+        })} />
+      ) : (
+        <Box component="span" data-transcript-leading-glyph sx={(theme) => ({
+          ...TRANSCRIPT_FIRST_LINE_GLYPH_SX, typography: "body2", fontSize: "0.875rem",
           color: toolCardIconColor(cardStatus, theme),
-          flexShrink: 0,
-        })}
-      />
+        })}>
+          <CallSplitOutlined aria-hidden />
+        </Box>
+      )}
       <Box component="span" sx={{ flex: 1, minWidth: 0 }}>
         <Typography
           component="span"

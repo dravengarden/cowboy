@@ -144,8 +144,18 @@ Reader commands are registered in the Desktop command registry and scoped to
 the reader region; they must yield to IME and must not be invocable through
 the palette when disabled. Navigation, notes and approval are distinct actions.
 
+Desktop transcript Review links, presented cards (including explicit reading
+mode), pinned-document widget references and message-pin completion use the
+standalone pinned-doc route by default. Explicit Open session beside retains
+the session-context reader with its current reading mode. Both views use the
+same doc ID, canonical snapshot and annotations; opening a link is not sidebar
+promotion. Workspace file refs and Mobile's review sheet retain their existing
+routes.
+
 - Verified-by: `test:web/src/desktop/docReview/docReviewCommands.test.ts::the actual doc commands register without conflicts against workspace paths and review regions`
 - Verified-by: `test:web/src/desktop/docReview/docReviewCommands.test.ts::every registered command yields to IME, and disabled actions cannot be invoked by the palette`
+- Verified-by: `test:web/src/pinnedDocs/pinnedDocs.test.ts::transcript pinned refs select the standalone workspace route, while file refs still open session review tabs`
+- Verified-by: `manual:Run the pinned-docs suite of web/src/desktop/docReview/specReviewBrowserConformance.isolated.ts to verify chip/card/widget and message-pin routes, reading-mode requests, annotations, and the Mobile sheet.`
 
 ### req-rr1c03: Single-owner pins with delegated read-only projection
 

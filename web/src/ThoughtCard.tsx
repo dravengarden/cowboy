@@ -6,6 +6,7 @@ import { providerPresentationEntry, useProviderCatalog } from "./providerCatalog
 import type { ProviderUiManifest } from "@cowboy/provider-ui";
 import { ProviderThoughtSteps } from "./ProviderTranscript";
 import { manifestUsesLevitation, thoughtCardSurfaceSx } from "./thoughtSurface";
+import { TRANSCRIPT_LEADING, TRANSCRIPT_THOUGHT_LINE_BOX } from "./transcript/transcriptRowChrome";
 
 const thoughtCardSxCache = new Map<string, (theme: Theme) => Record<string, unknown>>();
 
@@ -23,7 +24,7 @@ function thoughtCardPaperSx(
       maxWidth: "100%",
       overflow: "hidden",
       color: "var(--cb-thought-text)",
-      px: 1.25,
+      px: TRANSCRIPT_LEADING.inset,
       py: 0.875,
       borderRadius: desktop ? `${UI_RADIUS.control}px` : "12px",
       ...thoughtCardSurfaceSx(streaming, theme, levitate),
@@ -33,13 +34,30 @@ function thoughtCardPaperSx(
   return cached;
 }
 
-const THOUGHT_CONTENT_SX = {
-  position: "relative",
-  zIndex: 1,
-  fontSize: glyphSize(13.5),
-  flex: 1,
-  minWidth: 0,
-} as const;
+function thoughtContentSx(desktop: boolean) {
+  const fontSize = desktop ? UI_TYPE.md : glyphSize(13.5);
+  const lineHeight = desktop ? 1.6 : 1.45;
+  return {
+    position: "relative",
+    zIndex: 1,
+    fontSize,
+    lineHeight,
+    ...(desktop && { fontFamily: UI_FONT_FAMILY.ui }),
+    // Markdown can use zoom/transform to bypass a browser font floor. The
+    // sibling glyph's line box must track the intended *painted* leading,
+    // not the clamped font metrics of its unscaled parent.
+    [TRANSCRIPT_THOUGHT_LINE_BOX]: `calc(${fontSize} * ${lineHeight})`,
+    "& [data-thought-step-content] [data-md-root]": {
+      fontSize: "inherit",
+      lineHeight: "inherit",
+      "& [data-md-p=true]": { lineHeight },
+    },
+    flex: 1,
+    minWidth: 0,
+  } as const;
+}
+const DESKTOP_THOUGHT_CONTENT_SX = thoughtContentSx(true);
+const MOBILE_THOUGHT_CONTENT_SX = thoughtContentSx(false);
 
 export function ThoughtCard({
   sections,
@@ -78,26 +96,7 @@ export function ThoughtCard({
       data-thought-levitate={levitate ? "true" : undefined}
       sx={thoughtCardPaperSx(streaming, desktop, levitate)}
     >
-      <Box
-        sx={
-          desktop
-            ? {
-                ...THOUGHT_CONTENT_SX,
-                fontSize: UI_TYPE.md,
-                fontFamily: UI_FONT_FAMILY.ui,
-                lineHeight: 1.6,
-                // Same first-line centering geometry as FirstLineGlyph; retain the
-                // provider's connector lane and Mobile's existing paint geometry.
-                "& [data-thought-step-indicator]": { top: 0, height: "1lh", alignItems: "center" },
-                "& [data-thought-step-content] [data-md-root]": {
-                  fontSize: "inherit",
-                  lineHeight: "inherit",
-                  "& [data-md-p=true]": { lineHeight: "inherit" },
-                },
-              }
-            : THOUGHT_CONTENT_SX
-        }
-      >
+      <Box sx={desktop ? DESKTOP_THOUGHT_CONTENT_SX : MOBILE_THOUGHT_CONTENT_SX}>
         <ProviderThoughtSteps
           sections={sections}
           streaming={streaming}

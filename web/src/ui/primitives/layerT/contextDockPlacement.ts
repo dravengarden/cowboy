@@ -63,6 +63,7 @@ export function placeContextDock(
   size: DockSize,
   bounds: DockRect,
   preferred: ContextDockPlacement,
+  gap = CONTEXT_DOCK_GAP,
 ): ExteriorPosition | null {
   const { width, height } = size;
   if (
@@ -90,12 +91,12 @@ export function placeContextDock(
       left = clamp(end ? anchor.right - width : anchor.left, bounds.left, bounds.right - width);
       top =
         side === "bottom"
-          ? anchor.bottom + CONTEXT_DOCK_GAP
-          : anchor.top - height - CONTEXT_DOCK_GAP;
+          ? anchor.bottom + gap
+          : anchor.top - height - gap;
     } else {
       top = clamp(anchor.top, bounds.top, bounds.bottom - height);
       left =
-        side === "right" ? anchor.right + CONTEXT_DOCK_GAP : anchor.left - width - CONTEXT_DOCK_GAP;
+        side === "right" ? anchor.right + gap : anchor.left - width - gap;
     }
     if (
       left >= bounds.left &&

@@ -219,7 +219,9 @@ export function useDocReviewController(props: DocReviewProps) {
     ),
     promote: guardedAction(props.onPromote),
     openSession: guardedAction(
-      props.sessionId && snapshot.status !== "detached" ? props.onOpenSession : undefined,
+      props.sessionId && snapshot.status !== "detached" && props.onOpenSession
+        ? () => props.onOpenSession?.(reading.mode)
+        : undefined,
     ),
     removeDoc: guardedAction(props.onRemove),
     restoreDoc: guardedAction(props.onRestore),

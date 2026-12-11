@@ -686,6 +686,17 @@ the highlight, `Enter` runs and a single `Esc` closes, as in every
 command palette. `Ctrl-[` explicitly enters its Normal list mode without
 closing the launcher (see [Command Palette](#command-palette)).
 
+**Confirmed session-action waits.** Clear, Trash moves and live-session
+deletion keep the originating confirmation (and its target/consequences)
+mounted until acknowledgement or failure. Its primary action becomes an
+inline pending action; `Mod+Enter`, the opening/repeat chord and other action
+controls are inert while pending. The same header × and fresh Esc cancel an
+unsent request, including one awaiting hydration. After dispatch × and Esc
+cannot dismiss it, and backdrop click cannot bypass that fence. The modal
+status strip remains owned by that layer; on settlement the existing modal
+host restores focus. Actions without a surviving confirmation use the same
+compact decision shell. Do not replay a sent request after a lost reply.
+
 ### Create
 
 **Desktop entry points.** The sidebar header carries a command-menu chip
@@ -1102,11 +1113,15 @@ it); macOS Chrome binds none of them.
   `Z` fold verb. The general `za` fold button is the fallback on other
   rows; the folder-wide `zM`/`zR` still work on a linked parent.
 - `gh` toggles a sticky, device-local details Peek mode for the sidebar.
-  Default off: focus shows only the slim action dock. On: rich session
-  or useful folder details follow `j/k` immediately. The dock's Info
-  keycap/button toggles the same preference; the first `Esc` in the
-  list closes Peek, and the next retains its usual behavior. Exclusive
-  layers and Order mode unwind first. `p` remains a legacy list Order-mode
+  Default off: the cursor row shows only its muted `gh ⌄` button at the
+  right of Line 2 (trailing slot on single-line folders/attached children;
+  narrow child rows reserve a second line rather than compressing Detach),
+  not an exterior action strip. On: the same card extends to contain rich
+  session or useful folder details followed by the applicable row actions
+  in its footer; it follows `j/k` immediately. The pressed `gh ⌃` button
+  toggles the same preference. The first `Esc` in the list closes Peek,
+  and the next retains its usual behavior. Exclusive layers, inline rename
+  and Order mode unwind first. `p` remains a legacy list Order-mode
   shortcut, so Peek takes Vim's `gh` instead (without taking `gg` or `gs`).
 - Sessions is a folder tree (`docs/sessions-folders.md`); folder rows are
   items like session rows. On a folder row `l` expands and `Enter` toggles.
@@ -1122,12 +1137,13 @@ it); macOS Chrome binds none of them.
   cursor starts on that form's first field once it has loaded), and `,` opens the row's
   settings (Session Settings, or a folder's directory defaults). They match
   the letters of the actions modal `s` opens. All are region-scoped bare
-  letters resolved from physical codes, and a key strip at the foot of the
-  Sessions pane names them while Sessions owns focus.
+  letters resolved from physical codes; none requires opening Peek.
+  The Status Bar's Sessions key strip names unhosted verbs while Sessions
+  owns focus; a visible expanded footer takes over only its own keys.
 - `␣N` and the sidebar Create button create in the current directory: the
   Sessions cursor row's, otherwise the open session's, like a file
   explorer's New File. The Create form shows the directory and can change
-  it. A folder row also offers a dwell-revealed `+` (New session here).
+  it. A folder's expanded Peek footer also offers `+` (New session here).
 - Sessions use `o` to enter or leave Order reorder mode. While pinned, `j/k`
   moves the selected row instead of moving selection: a session that crosses a
   folder header files into that folder, a folder moves among its siblings, and
@@ -1147,11 +1163,22 @@ macOS input source cannot turn `j/k`, `gg/G`, `l`, or `i` into marked text.
 ### Inline rename
 
 `I` (also the Sessions item's `R` alias or Rename context action) on a
-Session, folder, Draft or work tab edits the exact title cell in place. It
-retains its typography, reserved row height and position; it enters Insert
-with the whole stored name selected. The exterior ContextDock replaces the
-item verbs with `↵ Save` and `Esc Cancel`, never a second action column. Plain
-`Enter` commits, `Esc` cancels the whole one-field transaction (not
+Session, folder, Draft or work tab edits the exact title in place. It retains
+its typography, reserved row height and position; it enters Insert with the
+whole stored name selected. In the Navigator, the editor fills the available
+title lane after the leading glyphs. Secondary detail and row actions yield
+only for the active edit; a Session's two lines become one framed editor with
+the full-width native input above the in-frame `↵ Save` / `Esc Cancel` controls.
+Compact folder, Draft and attached-child rows keep those keycaps at the end of
+the same frame. The row's `gh` toggle and joined Peek yield to rename
+without forgetting the sticky preference. An attached child's wrapped Peek
+line keeps its height while hidden; an inline Peek slot releases its width.
+A forcibly reopened narrow Navigator yields action captions
+before keycaps. Long stored names scroll horizontally in the field, not the
+list. Names do not request browser spelling, correction or form-history
+suggestions. There is no exterior row dock or second title while editing.
+Work tabs retain their original inline title cell and save/cancel ContextDock.
+Plain `Enter` commits, `Esc` cancels the whole one-field transaction (not
 Insert → Normal → modal close), and moving focus elsewhere commits changed,
 nonempty text. An unchanged/whitespace name restores the label without a
 write. Candidate-selection Enter/Esc belongs to the IME, including the
@@ -1198,6 +1225,14 @@ session state, not a global top-bar action. While Conversation is focused:
 - `Tab/Shift-Tab` selects the next/previous expandable transcript widget;
 - `h/l` closes/opens the selected widget, and `Enter` toggles it. With no
   selection these keys target the widget nearest the viewport centre;
+- For a focused message, **Open as document** (`L`, i.e. `Shift+L`) opens
+  that message as a standalone reading/annotation tab. The message dock uses
+  the document glyph and the short caption "Open as doc", not a Reply action.
+  Message-document tabs and their overflow list show the first Markdown
+  heading, otherwise the first non-empty readable line, without Markdown
+  syntax or excess whitespace. The strip owns ellipsis; the full title stays
+  in the hover hint. If history is unavailable, use the originating session
+  title followed by " · message", or "Message" without a session.
 - `x` on a selected background-task row (a subagent or Call) that can be
   stopped opens that row's Stop confirmation (`Mod+Enter` stops it, `Esc`
   keeps it running). The row draws the key on its Stop button only while it
@@ -1565,23 +1600,34 @@ region owns focus. A badge must describe an actual binding; `L`/`Enter` belongs
 on the focused row's Edit action, while unbound pointer actions stay unlabelled.
 
 Never invent a hint for an action that is not wired. Layer T-Action
-(`ContextDock`) anchors item actions outside the row's bounding rectangle:
-Sidebar `right-start` (`boundaryAxis="vertical"`, clearing the sidebar
-splitter), Transcript `top-end`;
-see the four-edge flip and parallel-only clamp contract in
+shares one rested-pointer coordinator and keeps native focus on the real row.
+Transcript and inline-rename `ContextDock` retain exterior placement
+(`top-end` for Transcript; `right-start` for sidebar rename); see the
+four-edge flip and parallel-only clamp contract in
 [design-system spec §3.8](../../../docs/design-system-spec.md).
-The row retains keyboard focus and the actual verbs. A keyboard cursor
-gets the pure dock immediately, no dwell/fade between j/k siblings.
-Pointer-only entry gets the slim dock at ~80ms and, after the 550ms list
-dwell and pointer rest, the same dock's rich info zone below a hairline.
-Only the sidebar's sticky `gh` Peek mode enables `fuseOnFocus` and
-`fuseOnHover`: once on, eligible session/folder details follow focus
-immediately or fuse with the first hover reveal. They disappear at a
-focus/layer handoff; the preference survives until toggled or closed by
-`Esc`. No information gain means no rich zone even in Peek mode.
-The info zone passes pointer events through except the explicit full-path
-copy controls; no extra focus plane or Tab stops. Hovering a dock button swaps the single bottom caption, not another
-tooltip. No title truncation, message/code occlusion, or reflow is allowed. Prefer a convenient bare key only inside a
+
+Sidebar Peek instead begins with the inline `gh` slot (immediate keyboard
+focus, ~80ms rested hover). At 550ms list dwell, if the pointer is not already
+targeting the toggle, reveal details and the footer together; no standalone
+action bar is ever shown. Sticky Peek opens the whole card at the first
+admitted hover or focus. A dwell-opened (non-sticky) card is ephemeral:
+the chevron describes expansion and the pressed state describes the sticky
+preference; clicking pins it to the real cursor. No information gain means
+no rich details (a quiet folder can still reveal its action footer).
+The full card has one continuous, opaque token-based surface and perimeter,
+the original row's width, no gap, and no second title/action shadow. The
+extension is out of flow: below when it fits, flipped above near the bottom,
+bounded to all four edges of the pane. In a short pane that cannot fit the
+details, retain the same joined footer if it fits; never slide over the title
+or clip a copy target. Idle rows keep their existing containment and no
+geometry observers or rich mounts. No title occlusion or row reflow.
+
+The extension's info zone passes pointer events through except the explicit
+full-path copy controls, and the footer accepts pointer actions. Hover
+traversal over the painted extension does not replace its owner with a
+covered row's hint. There is no extra focus plane or Tab stop. Hovering an
+action swaps the stable single caption inside its footer, not another
+tooltip. Prefer a convenient bare key only inside a
 clearly owned, non-editor context; then a standard semantic or Vim chord; then
 the stable workspace prefix. Global bare product letters are forbidden. Keep
 native semantic chords such as `Mod+S`, and put secondary Cowboy-specific
@@ -1688,6 +1734,14 @@ the leading glyph centres on the **first** text line (`FirstLineGlyph`), never
 on the whole block. Trailing actions and keycaps stay vertically centred.
 Avatar-sized tiles that span both lines (provider logos) may centre.
 
+Transcript row glyphs are not avatar tiles. On both products they share
+`TRANSCRIPT_LEADING` (inset, square and gap); dots and Provider marks centre
+inside the same square as tool icons. First-line alignment holds for wrapped
+thoughts and errors, and card borders count toward the inset. The live
+activity's waiting caption uses the accompanying text lane. Keep this
+geometry font-relative and independent of card tint/focus; ordinary prose
+bubbles and centred context boundaries retain their own presentation.
+
 ### Tight headers fold, never shed keycaps
 
 Pane headers use the room they have (space first, fold only when short). When a
@@ -1788,8 +1842,10 @@ Agents, linked folds and folder activity show distinct state counts in
 one aggregate metric hint; inner badges use `tooltip={false}`.
 
 Dense Session row **Line 1** is title/identity with no reserved action lane;
-**Line 2** starts flush-left and exists only for facts, linked children or
-compact metadata. The exterior ContextDock owns hover/cursor actions.
+**Line 2** starts flush-left and holds facts, linked children, compact
+metadata and the reserved trailing Peek slot. The slot is marker-only at
+rest; the cursor or hovered row shows the real `gh` toggle. It never takes
+title width, and the card's expansion never takes list height.
 Keep attention-first individual facts (up to five, then `+n`; fewer
 when a child fold needs room). Working-first aggregate counts keep live
 activity ahead of dormant history. The Account / Machine route / Model
@@ -1799,7 +1855,7 @@ when actions are unavailable). The heading owns status, Account combines
 Provider and account name, and Run combines model, reported effort and
 route. The label/value grid uses tabular numerals; paths stay on one
 monospace line with a middle ellipsis and full accessible names, and click
-copies the full path in the dock. One Links line shows non-zero linked,
+copies the full path in the expanded card. One Links line shows non-zero linked,
 running, worker and fork counts; attention is present only when positive
 with warning tone. The chevron's `za` slot replaces its glyph only while
 the linked parent has the cursor. A quiet unbound folder
@@ -1817,7 +1873,7 @@ delays (450/550/320ms; only toolbar-to-toolbar may hand off at 140ms within
 250ms), 60ms pointer rest (<6px), and a 400ms global cooldown after scroll,
 wheel, keys/typing, drag, pointerdown or focus-stack changes. Layer T-Action
 shares this singleton; only real keyboard row focus bypasses hover dwell.
-Dock pointer activation does not steal focus or dismiss before click, but
+Dock/card pointer activation does not steal focus or dismiss before click, but
 drag, wheel, active typing and opening a modal/popup dismiss it. Hover never claims a key,
 reflows the row, or changes Mobile touch geometry.
 
@@ -1903,6 +1959,19 @@ a Markdown document rendered for reading and review: the document reader
 with section structure, diff against a previous version and annotations
 (e.g. a Lasso artifact). A Draft uses the edit-note glyph, a Doc the article
 glyph; neither has a Prompt unless attached to a session.
+
+Opening a pinned **Review** chip in the Transcript (click or the message
+cursor's resource verb `o` when the chip is the first resource), an Open
+Review/Bilingual card, a pinned-document widget reference, or a newly pinned
+message selects its standalone Doc workspace item, just like a sidebar Doc.
+It does not change the session's saved work-pane layout or file the document
+in the sidebar. Normal top tabs, Recent and the jumplist return to the
+session and its selected reader. A Bilingual card retains its reading-mode
+request on return, and opening beside carries the current mode. To read side
+by side, deliberately choose **Open session beside**
+(`o` in the Doc reader), or choose a review in the session's work-tab picker.
+The session review pill/switcher and workspace file/Code Review routes keep
+their session-context work panes.
 
 **Doc review.** The reader owns its keys while focused
 (`data-desktop-keys="own"`; only the leader passes through): `j/k` `gg/G`

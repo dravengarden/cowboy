@@ -20,7 +20,9 @@ import {
 import { ConfirmConsequence } from "../ConfirmConsequence";
 import { importantHaptic } from "../haptic";
 import { Kbd, useConfirmEnter } from "../Kbd";
-import { NetworkButton } from "../NetworkActionFeedback";
+import { SessionActionConfirmSheet } from "../SessionActionConfirmSheet";
+import { useSessionActionProgress } from "../useSessionActionProgress";
+import type { SessionActionOwner } from "../sessionActionWait";
 import { ENTER_LABEL, MOD_LABEL } from "../platform";
 import type { Status } from "../protocol";
 import { cancelTurn, resetSession, submitPrompt, useDesktopSessionById, useDesktopTopBarTimeline } from "./useDesktopStoreControllers";
@@ -109,13 +111,15 @@ export function useDesktopSessionActions(sessionId: string, status: Status): Des
     }
   }, [compactAction?.command, context.beginRefresh, sessionId]);
   useConfirmEnter(open === "compact", confirmCompact);
-  const confirmClear = useCallback(async (): Promise<void> => {
-    setOpen(null);
-    await resetSession(sessionId); notifyLineageChanged(sessionId);
+  const clearProgress = useSessionActionProgress(open === "clear", close);
+  const confirmClear = useCallback(async (owner: SessionActionOwner): Promise<void> => {
+    try {
+      await resetSession(sessionId, owner);
+      notifyLineageChanged(sessionId);
+    } finally {
+      setOpen((previous) => previous === "clear" ? null : previous);
+    }
   }, [sessionId]);
-  useConfirmEnter(open === "clear", () => {
-    void confirmClear();
-  });
 
   const hasCompact = compactAction !== null;
   const hasClear = clearAction !== null;
@@ -201,29 +205,21 @@ export function useDesktopSessionActions(sessionId: string, status: Status): Des
           </Button>
         </DialogActions>
       </Dialog>}
-      {open === "clear" && <Dialog open onClose={(e, r) => { if (!isImeBlockedEscape(e, r)) close(); }} maxWidth="xs" fullWidth disableScrollLock slots={{ transition: InstantModalTransition }} slotProps={desktopDialogSlotProps({ onClose: close })}>
-        <DialogTitle>Clear conversation?</DialogTitle>
-        <DialogContent>
+      {open === "clear" && (
+        <SessionActionConfirmSheet
+          open
+          title="Clear conversation?"
+          label="Clear"
+          pendingLabel="Clearing conversation…"
+          phase={clearProgress.phase}
+          onClose={clearProgress.dismiss}
+          onConfirm={() => clearProgress.start(confirmClear)}
+        >
           <DialogContentText>{clearAction?.detail}</DialogContentText>
           <ConfirmConsequence tone="error" irreversible>Resets {provider} to a fresh context now{queuedAfterTurn ? " (ends the current turn)" : ""}.</ConfirmConsequence>
           <ClearBranchNotice sessionId={sessionId} />
-        </DialogContent>
-        <DialogActions>
-          <Button color="inherit" onClick={close} sx={{ textTransform: "none" }}>
-            Cancel
-            <Kbd keys="Esc" />
-          </Button>
-          <NetworkButton
-            variant="contained"
-            color="error"
-            networkAction={confirmClear}
-            sx={{ textTransform: "none" }}
-          >
-            Clear
-            <Kbd keys={`${MOD_LABEL}${ENTER_LABEL}`} />
-          </NetworkButton>
-        </DialogActions>
-      </Dialog>}
+        </SessionActionConfirmSheet>
+      )}
       {open === "stop" && busy && <StopConfirmDialog
         open
         onClose={close}

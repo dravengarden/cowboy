@@ -17,6 +17,7 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   "boot-snapshot": ["runBootSnapshotBrowserConformance", 4],
   "client-update": ["runClientUpdateFixture", 9],
   subscriptions: ["runSubscriptionsBrowserConformance", 155],
+  "session-action-wait": ["runSessionActionWaitBrowserConformance", 12],
   "session-context": ["runSessionContextBrowserConformance", 146],
   "desktop-viewport": ["runDesktopViewportBrowserConformance", 22],
   "transcript-restore-deadline": ["runTranscriptRestoreDeadlineBrowserConformance", 2],
@@ -41,9 +42,11 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   "startup-failed": ["runStartupFailedChildRowsBrowserConformance", 2],
   "session-move": ["runSessionMoveBrowserConformance", 4],
   "composer-surfaces": ["runComposerSurfacesBrowserConformance", 15],
+  "message-documents": ["runMessageDocumentBrowserConformance", 3],
   "sheet-keyboard": ["runCoverKeyboardBrowserConformance", 4],
   "tool-inspector": ["runToolInspectorBrowserConformance", 14],
   "tool-rows": ["runToolRowBrowserConformance", 3],
+  "transcript-glyphs": ["runTranscriptGlyphBrowserConformance", 6],
   "workspace-picker": ["runWorkspacePickerBrowserConformance", 11],
   "project-placement": ["runProjectPlacementBrowserConformance", 15],
   "session-maintenance": ["runSessionMaintenanceBrowserConformance", 8],
@@ -117,7 +120,9 @@ const page = await openFixturePage(
               suite === "transcript-long-touch" ||
               suite === "transcript-expansion-handoff"
             ? "desktop-viewport"
-            : suite,
+            : suite === "message-documents"
+              ? "composer-surfaces"
+              : suite,
   (token) =>
     `<!doctype html><script>
 localStorage.setItem("cowboy:theme-system-default-v1", "1");

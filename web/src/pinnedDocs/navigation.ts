@@ -16,7 +16,18 @@ export function usePinnedDocRoute(): string | null {
   return isPinnedDocHash(hash) ? hash.slice("#pinned-docs/".length) : null;
 }
 
-export function openStandalonePinnedDoc(id: string) {
+// Keep the last explicit reading request with the doc's identity, not in its
+// hash. Tab picks and Back/Forward can revisit that request; a fresh
+// transcript activation explicitly requests its default EN or Bilingual.
+const standaloneReadings = new Map<string, ReadingMode>();
+
+export function standalonePinnedDocMode(id: string) {
+  return standaloneReadings.get(id);
+}
+
+export function openStandalonePinnedDoc(id: string, mode?: ReadingMode) {
+  if (mode === "en") standaloneReadings.delete(id);
+  else if (mode) standaloneReadings.set(id, mode);
   globalThis.location.hash = `pinned-docs/${id}`;
 }
 

@@ -1,6 +1,7 @@
 import type React from "react";
 import { flushSync } from "react-dom";
 import type { SessionAction } from "../agentCommands";
+import type { SessionActionOwner } from "../sessionActionWait";
 import type { Attachment } from "../attachments";
 import { InlineImageActions, type useInlineImageSelection } from "../composerImageSelection";
 import { SessionActionConfirmDialog } from "../ComposerSheet";
@@ -71,7 +72,7 @@ export interface ComposerOverlaysProps {
   imagePreviewTap: ReturnType<typeof useInlineImageSelection>["imagePreviewTap"];
   imageDeleteTap: ReturnType<typeof useInlineImageSelection>["imageDeleteTap"];
   cmdConfirm: SessionAction | null;
-  confirmSessionAction: () => Promise<void>;
+  confirmSessionAction: (owner?: SessionActionOwner) => Promise<void>;
   composeFs: boolean;
   cancelOpen: boolean;
 }

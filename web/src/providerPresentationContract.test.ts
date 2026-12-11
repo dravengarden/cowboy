@@ -283,7 +283,7 @@ test("Provider activity renderer consumes only typed generic strategies", () => 
 });
 
 test("terminal activity keeps its Provider-defined prompt geometry", () => {
-  assertEquals(surfaceSource.includes("const ACTIVITY_TERMINAL_SIZE = 17"), true);
+  assertEquals(surfaceSource.includes('node.indicator.kind === "terminal_prompt" ? TRANSCRIPT_LEADING.size'), true);
   assertEquals(surfaceSource.includes("provider-terminal-prompt"), true);
   assertEquals(surfaceSource.includes("provider-terminal-caret"), true);
   assertEquals(surfaceSource.includes("terminalPromptMotion"), true);
@@ -299,7 +299,7 @@ test("Provider Transcript renderer consumes only closed presentation variants", 
     assertEquals(transcriptPresentationSource.includes(variant), true);
   }
   assertEquals(
-    transcriptPresentationSource.includes("return { size: 15, gap: 4, paddingLeft: 0 };"),
+    transcriptPresentationSource.includes('gridTemplateColumns: `${TRANSCRIPT_LEADING.size} minmax(0, 1fr)`'),
     true,
   );
   assertEquals(transcriptPresentationSource.includes("paddingLeft: 10,"), false);
@@ -351,26 +351,19 @@ test("Provider activity keeps motion provider-authored and geometry renderer-own
       transcriptPresentationSource.includes("providerVisual("),
     true,
   );
-  assertEquals(surfaceSource.includes("const ACTIVITY_MARK_SIZE = 14"), true);
-  assertEquals(surfaceSource.includes("scaleWithFont={false}"), true);
-  assertEquals(transcriptPresentationSource.includes("scaleWithFont={false}"), true);
+  // Motion and artwork remain Provider-owned. The host reserves the
+  // same font-relative square for activity and thought indicators.
+  for (const source of [surfaceSource, transcriptPresentationSource]) {
+    assertEquals(source.includes('scaleWithFont="ui"'), true);
+    assertEquals(source.includes("size={TRANSCRIPT_LEADING.brandPx}"), true);
+    assertEquals(source.includes("data-transcript-leading-glyph"), true);
+    assertEquals(source.includes("scaleWithFont={false}"), false);
+  }
+  assertEquals(surfaceSource.includes("...TRANSCRIPT_FIRST_LINE_GLYPH_SX"), true);
+  assertEquals(transcriptPresentationSource.includes("...TRANSCRIPT_GLYPH_BOX_SX"), true);
+  assertEquals(transcriptPresentationSource.includes('gridTemplateColumns: `${TRANSCRIPT_LEADING.size} minmax(0, 1fr)`'), true);
   assertEquals(surfaceSource.includes("transform: scale(0.96)"), false);
   assertEquals(surfaceSource.includes('effect === "none" ? { color: muted }'), true);
-  assertEquals(transcriptPresentationSource.includes("size={SIGNAL_THOUGHT_MARK_SIZE}"), true);
-  assertEquals(transcriptPresentationSource.includes("const SIGNAL_THOUGHT_MARK_SIZE = 14"), true);
-  assertEquals(
-    transcriptPresentationSource.includes(
-      "size: SIGNAL_THOUGHT_MARK_SIZE,\n        gap: 6,\n        paddingLeft: 0,",
-    ),
-    true,
-  );
-  assertEquals(transcriptPresentationSource.includes("gridTemplateColumns: signalHeader"), true);
-  assertEquals(
-    transcriptPresentationSource.includes(
-      "pl: signalHeader ? desktopSize(geometry.paddingLeft) : 0",
-    ),
-    true,
-  );
   assertEquals(transcriptPresentationSource.includes("borderRadius: 0"), true);
   const grok = JSON.parse(grokProviderSource) as {
     activity: {

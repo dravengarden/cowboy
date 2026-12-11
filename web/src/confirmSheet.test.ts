@@ -56,7 +56,8 @@ test("phone-facing confirmation prompts use ConfirmSheet, not a raw Dialog", () 
 });
 
 test("desktop-owned session confirms stay centered dialogs", () => {
-  assert(desktopSessionActionsSource.includes("<DialogTitle>Clear conversation?</DialogTitle>"));
+  assert(desktopSessionActionsSource.includes("<SessionActionConfirmSheet"));
+  assert(desktopSessionActionsSource.includes('title="Clear conversation?"'));
   assert(desktopSessionActionsSource.includes("<DialogTitle>Compact conversation?</DialogTitle>"));
   assertEquals(desktopSessionActionsSource.includes("<ConfirmSheet"), false);
   assertEquals(desktopTopBarSource.includes("<ConfirmSheet"), false);

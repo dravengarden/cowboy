@@ -1,3 +1,4 @@
+import { TRANSCRIPT_FIRST_LINE_GLYPH_SX, TRANSCRIPT_LEADING } from "./transcriptRowChrome";
 import { tokenVar } from "../ui/themes/variables";
 import { UI_RADIUS } from "../ui/tokens/designTokens";
 import {
@@ -124,23 +125,16 @@ export function CompactingWidget({
       data-compacting-widget={active ? "active" : "settled"}
       data-transcript-focus-surface="true"
       direction="row"
-      spacing={0.75}
-      alignItems="center"
-      sx={compactingCardSurfaceSx(active, accent, theme, desktop)}
+      alignItems="flex-start"
+      sx={{ ...compactingCardSurfaceSx(active, accent, theme, desktop), typography: "caption", gap: TRANSCRIPT_LEADING.gap }}
     >
-      {active ? (
-        <CircularProgress
-          size={desktopSize(16)}
-          color="inherit"
-          aria-label="Compacting"
-          sx={{ position: "relative", zIndex: 1, color: accent }}
-        />
-      ) : (
-        <UnfoldLess
-          aria-hidden
-          sx={{ position: "relative", zIndex: 1, fontSize: glyphSize(16), color: muted }}
-        />
-      )}
+      <Box component="span" data-transcript-leading-glyph sx={{ ...TRANSCRIPT_FIRST_LINE_GLYPH_SX, position: "relative", zIndex: 1 }}>
+        {active ? (
+          <CircularProgress size={TRANSCRIPT_LEADING.size} color="inherit" aria-label="Compacting" sx={{ color: accent }} />
+        ) : (
+          <UnfoldLess aria-hidden sx={{ color: muted }} />
+        )}
+      </Box>
       {active ? (
         <Typography
           variant="caption"

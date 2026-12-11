@@ -11,7 +11,8 @@ import {
 } from "../sessionSettingsOpen";
 import { renderDesktopSidebarPreview } from "./desktopSidebarPreviewBrowserConformance";
 export { renderDesktopSidebarPreview } from "./desktopSidebarPreviewBrowserConformance";
-import { rowDock, visibleActions, checkBounds } from "./desktopSidebarDockChecks";
+import { rowPeekCard, rowPeekToggle, visibleActions, checkBounds } from "./desktopSidebarDockChecks";
+import { sidebarPeekMode } from "./sidebarPeek";
 
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 220));
 function check(value: unknown, message: string): asserts value {
@@ -187,13 +188,17 @@ function focusedMenuItem(key: string) {
 }
 
 async function openSessionMenu(row: HTMLElement, keyboard = false) {
-  if (document.activeElement === row && !rowDock(row)) row.blur();
+  if (document.activeElement === row && !rowPeekToggle(row)) row.blur();
   row.focus({ preventScroll: true });
   await tick();
   const anchor = row.querySelector<HTMLElement>("[data-desktop-session-more]") ?? row;
   const triggerBounds = anchor.getBoundingClientRect();
+  if (!keyboard && !row.querySelector("[data-desktop-session-more]") && !rowPeekCard(row)) {
+    rowPeekToggle(row)?.click();
+    await tick();
+  }
   const more =
-    rowDock(row)?.querySelector<HTMLElement>('[data-ui-context-dock-action="S"]') ??
+    rowPeekCard(row)?.querySelector<HTMLElement>('[data-ui-context-dock-action="S"]') ??
     row.querySelector<HTMLElement>("[data-desktop-session-more]");
   if (keyboard) sendKey(row, "Process", "KeyS", { keyCode: 229 });
   else {
@@ -487,6 +492,8 @@ async function checkDesktopSessionChildFold(host: HTMLElement, row: (id: string)
 /** Run against the real Navigator, themes, row controller and command owner. */
 export async function checkDesktopSidebarRows(): Promise<string> {
   checkWholeRowDrag();
+  const previousPeek = sidebarPeekMode.get();
+  sidebarPeekMode.set(false);
   const fixture = await renderDesktopSidebarPreview();
   const { host, row, commands, render } = fixture;
   try {
@@ -519,18 +526,28 @@ export async function checkDesktopSidebarRows(): Promise<string> {
       "cursor actions reflowed title or row",
     );
     check(
-      rowDock(parent)?.dataset.uiContextDock === "focus",
-      "focused row must have a pure exterior dock",
+      !rowPeekCard(parent) && rowPeekToggle(parent)?.getAttribute("aria-pressed") === "false",
+      "focused row must have only its inline gh hint",
     );
     check(
       !parent.querySelector("[data-ui-context-dock-action]"),
       "action chrome still consumes row space",
     );
+    // The same live commands are available without any expanded surface.
+    sendKey(parent, "r", "KeyR");
+    sendKey(parent, "x", "KeyX");
+    check(commands.join(",") === "rename:sidebar-parent,trash:sidebar-parent" &&
+      !rowPeekCard(parent), "collapsed row verbs stopped working or opened Peek");
+    commands.length = 0;
+    rowPeekToggle(parent)!.click();
+    await tick();
+    check(rowPeekCard(parent)?.querySelector("[data-sidebar-peek-footer]"), "gh did not expand the row footer");
+    checkBounds(host);
     check(
       visibleActions(parent)
         .map((b) => b.getAttribute("aria-label"))
-        .join(",") === "Rename (R),Move to folder (M),Session settings (,),Replace or fork (F),Move to Trash (X),More actions (S),Toggle session details peek (gh)",
-      "wide row must have the complete exterior R/M/,/F/X/S/gh action strip",
+        .join(",") === "Rename (R),Move to folder (M),Session settings (,),Replace or fork (F),Move to Trash (X),More actions (S)",
+      "wide expanded card must have the complete R/M/,/F/X/S footer",
     );
     visibleActions(parent)
       .find((b) => b.getAttribute("aria-label") === "Rename (R)")!
@@ -551,6 +568,7 @@ export async function checkDesktopSidebarRows(): Promise<string> {
     await tick();
     check(!host.querySelector("[data-move-picking='true']"), "Move pick did not cancel");
     // Move picking projects out unrelated rows; reacquire the current DOM row.
+    sidebarPeekMode.set(false);
     const current = row("sidebar-quiet");
     current.focus();
     await tick();
@@ -560,6 +578,8 @@ export async function checkDesktopSidebarRows(): Promise<string> {
       "current + cursor fill must be deeper",
     );
     folder.focus();
+    await tick();
+    rowPeekToggle(folder)!.click();
     await tick();
     visibleActions(folder)
       .find((b) => b.getAttribute("aria-label")?.endsWith("(A)"))!
@@ -572,9 +592,13 @@ export async function checkDesktopSidebarRows(): Promise<string> {
     const foldedParent = row("sidebar-parent");
     for (const width of [272, 240]) {
       host.style.width = `${width}px`;
-      if (document.activeElement === foldedParent && !rowDock(foldedParent)) foldedParent.blur();
+      if (document.activeElement === foldedParent && !rowPeekToggle(foldedParent)) foldedParent.blur();
       foldedParent.focus();
       await tick();
+      if (!rowPeekCard(foldedParent) && !sidebarPeekMode.get()) {
+        rowPeekToggle(foldedParent)!.click();
+        await tick();
+      }
       check(
         visibleActions(foldedParent).some(
           (b) => b.getAttribute("aria-label") === "More actions (S)",
@@ -589,7 +613,7 @@ export async function checkDesktopSidebarRows(): Promise<string> {
     await tick();
     check(
       !host.querySelector(
-        "[data-desktop-provider-icon], [data-desktop-row-facts], [data-desktop-row-actions], [data-session-has-children], [data-session-parent-id]",
+        "[data-desktop-provider-icon], [data-desktop-row-facts], [data-desktop-row-actions], [data-sidebar-peek-host], [data-session-has-children], [data-session-parent-id]",
       ),
       "Desktop-only chrome leaked onto Mobile",
     );
@@ -601,9 +625,10 @@ export async function checkDesktopSidebarRows(): Promise<string> {
       row("folder:sidebar-cardea").querySelector(".MuiChip-root"),
       "Mobile folder lost its project chip",
     );
-    return "Desktop inset sidebar, Provider logos, exterior actions, anchored action menu, IME-safe child folds and Mobile parity";
+    return "Desktop inset sidebar, Provider logos, inline gh and joined action footer, anchored action menu, IME-safe child folds and Mobile parity";
   } finally {
     fixture.cleanup();
+    sidebarPeekMode.set(previousPeek);
   }
 }
 

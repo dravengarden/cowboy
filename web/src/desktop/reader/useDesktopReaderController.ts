@@ -42,6 +42,7 @@ import { invokeRegisteredMessageCopy } from "../../messageCopyRegistry";
 import { invokeContextDockAction } from "../../ui/primitives/layerT/contextDockHosts";
 import { notify } from "../../store";
 import type { TranscriptMessage } from "./MessageJumpPopover";
+import { OPEN_MESSAGE_DOCUMENT } from "./messageDocumentAction";
 import {
   ROW,
   READER_ROWS,
@@ -485,21 +486,21 @@ function useReaderMessageActions(
   root: RefObject<HTMLDivElement | null>,
   messages: readonly TranscriptMessage[],
   onMessageAction: ((id: string, action: "L" | "o") => void) | undefined,
-  onOpenReply: ((id: string) => void) | undefined,
+  onOpenMessageDocument: ((id: string) => void) | undefined,
 ) {
-  const [reply, setReply] = useState<string | null>(null);
-  const replyInputs = useRef({ messages, onMessageAction, onOpenReply });
-  replyInputs.current = { messages, onMessageAction, onOpenReply };
+  const [documentText, setDocumentText] = useState<string | null>(null);
+  const documentInputs = useRef({ messages, onMessageAction, onOpenMessageDocument });
+  documentInputs.current = { messages, onMessageAction, onOpenMessageDocument };
   // Stable across streaming/cursor changes: row context never invalidates
   // every memoized message just because its sibling became focused.
-  const openReplyForMessage = useCallback((id: string, key: string) => {
-    const { messages, onMessageAction, onOpenReply } = replyInputs.current;
-    if (onOpenReply) onOpenReply(id);
+  const openMessageAsDocument = useCallback((id: string, key: string) => {
+    const { messages, onMessageAction, onOpenMessageDocument } = documentInputs.current;
+    if (onOpenMessageDocument) onOpenMessageDocument(id);
     else if (onMessageAction) onMessageAction(id, "L");
     else {
       const message = messages.find((item) => item.key === key);
       if (message)
-        setReply(message.chunks.flatMap((chunk) => (chunk.type === "text" ? [chunk.text] : [])).join(""));
+        setDocumentText(message.chunks.flatMap((chunk) => (chunk.type === "text" ? [chunk.text] : [])).join(""));
     }
   }, []);
   const act = (action: ReaderMessageAction) => {
@@ -520,9 +521,9 @@ function useReaderMessageActions(
         if (onMessageAction && cursor.index !== undefined) onMessageAction(cursor.id, action);
         else resource.click();
       }
-    } else openReplyForMessage(cursor.id, cursor.key);
+    } else openMessageAsDocument(cursor.id, cursor.key);
   };
-  return { act, openReplyForMessage, reply, closeReply: () => setReply(null) };
+  return { act, openMessageAsDocument, documentText, closeMessageDocument: () => setDocumentText(null) };
 }
 
 export function shouldFocusReaderItemOnClick(
@@ -586,7 +587,7 @@ export function useDesktopReaderController(
   props: TranscriptProps,
   onMessageAction?: (id: string, action: "L" | "o") => void,
   paneId?: PaneSlotId,
-  onOpenReply?: (id: string) => void,
+  onOpenMessageDocument?: (id: string) => void,
 ) {
   const root = useRef<HTMLDivElement>(null);
   const stage = useOptionalStage();
@@ -646,12 +647,12 @@ export function useDesktopReaderController(
     acquire: (key) => focus.focusItem(key, { preserveControlFocus: true }),
   });
   useReaderNavigation(root, focus, props.sessionId, projection, following, vim.handleNavigation);
-  const { act, openReplyForMessage, reply, closeReply } = useReaderMessageActions(
+  const { act, openMessageAsDocument, documentText, closeMessageDocument } = useReaderMessageActions(
     focus,
     root,
     messages,
     onMessageAction,
-    onOpenReply,
+    onOpenMessageDocument,
   );
   const keys = useReaderFocusKeys(root, focus, inScope, act);
   const pointer = useReaderPointerFocus(root, focus.focusItem, keys.resetPrefix);
@@ -700,9 +701,9 @@ export function useDesktopReaderController(
     changeProjection,
     navigate,
     act,
-    openReplyForMessage,
-    reply,
-    closeReply,
+    openMessageAsDocument,
+    documentText,
+    closeMessageDocument,
     ...pointer,
     ...keys,
     vim,
@@ -730,7 +731,7 @@ function useReaderCommands(
     if (!focused || !register) return;
     const verbs: readonly [ReaderMessageAction, string, string][] = [
       ["B", "Shift+B", "Fork message"],
-      ["L", "Shift+L", "Open reply"],
+      ["L", "Shift+L", OPEN_MESSAGE_DOCUMENT.title],
       ["P", "Shift+P", "Pin to Review Tab"],
       ["o", "o", "Open resource"],
     ];

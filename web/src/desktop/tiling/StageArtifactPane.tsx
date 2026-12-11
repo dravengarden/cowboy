@@ -9,6 +9,7 @@ import { useDesktopStage } from "./stageContext";
 import { useState } from "react";
 import { useStageFilePin } from "./useStageSurfaces";
 import { useServices } from "../../services";
+import { messageDocLabel } from "./messageDocModel";
 
 interface ArtifactPaneProps {
   sessionId: string;
@@ -113,19 +114,21 @@ function StageMessageReview({
   messageId: string;
   focused: boolean;
 }) {
-  const reply = useStageMessageDoc(sessionId, messageId);
+  const stage = useDesktopStage();
+  const message = useStageMessageDoc(sessionId, messageId);
   const pin = useStageFilePin(sessionId);
-  if (reply === null)
+  if (message === null)
     return (
-      <Notice tone="neutral">The originating reply is not available in this history window.</Notice>
+      <Notice tone="neutral">The originating message is not available in this history window.</Notice>
     );
   return (
     <DesktopDocReview
       kind="message_ref"
-      docPath={`reply:${reply.messageId ?? messageId}`}
-      revision={textRevision(reply.text)}
-      text={reply.text}
-      {...(reply.messageId ? { onPin: () => pin({ source_kind: "session_message", message_id: reply.messageId! }, `reply:${messageId}`) } : {})}
+      docPath={`reply:${message.messageId ?? messageId}`}
+      title={messageDocLabel(message.title, stage.sessions.get(sessionId)?.title)}
+      revision={textRevision(message.text)}
+      text={message.text}
+      {...(message.messageId ? { onPin: () => pin({ source_kind: "session_message", message_id: message.messageId! }, `reply:${messageId}`) } : {})}
       sessionId={sessionId}
       focused={focused}
     />
