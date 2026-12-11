@@ -41,6 +41,7 @@ flush degrade coverage, rather than claiming missing records were persisted.
 Source: `src/logs/capture.rs`, `src/logs/reason.rs`, `src/logs/storage.rs`.
 
 - Verified-by: `test:src/logs/tests.rs::tracing_evidence_survives_disabled_stderr_filter_and_excludes_bodies`
+- Verified-by: `test:src/logs/tests.rs::telemetry_write_failure_kind_and_sink_are_queryable`
 - Verified-by: `test:src/logs/tests.rs::queue_overflow_keeps_the_reserved_failure_lane_and_reports_lost_evidence`
 - Verified-by: `test:src/logs/tests.rs::storage_failure_is_visible_after_recovery_without_claiming_durability`
 - Verified-by: `test:src/logs/tests.rs::incomplete_shutdown_flush_is_explicit_in_coverage`

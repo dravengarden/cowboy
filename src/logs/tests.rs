@@ -357,20 +357,51 @@ fn tracing_evidence_survives_disabled_stderr_filter_and_excludes_bodies() {
     );
     assert_eq!(page.items[0].attributes["cowboy.graceful"], true);
     assert_eq!(page.items[0].attributes["cowboy.idle_ms"], 1200);
-    q.event = Some("cowboy.logs.write_failed".into());
-    let failure = store.query(&q).unwrap();
-    assert_eq!(
-        failure.items[0].attributes["error.type"],
-        "io_PermissionDenied"
-    );
-    assert_eq!(
-        failure.items[0].attributes["cowboy.error.kind"],
-        "io_PermissionDenied"
-    );
-    assert_eq!(failure.items[0].attributes["cowboy.phase"], "write");
     let status = store.status().unwrap();
     assert_eq!(status["writers"][0]["stopped"], true);
     assert_eq!(status["writers"][0]["failures"], 0);
+}
+
+#[test]
+fn telemetry_write_failure_kind_and_sink_are_queryable() {
+    let root = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "logs::tests::capture_child", "--ignored"])
+        .env("COWBOY_TEST_LOG_DIRECTORY", root.path().join("logs"))
+        .env("COWBOY_TEST_LOG_FAULT", "telemetry_write")
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let store = SqliteStore::open(root.path().join("logs"), false).unwrap();
+    let mut q = query(now_ms() - 60_000, now_ms() + 1_000);
+    q.event = Some("cowboy.logs.write_failed".into());
+    let page = store.query(&q).unwrap();
+    assert_eq!(page.items.len(), 2);
+    for entry in &page.items {
+        assert_eq!(entry.attributes["error.type"], "sqlite_CannotOpen");
+        assert_eq!(entry.attributes["cowboy.phase"], "write");
+        assert_eq!(entry.attributes["cowboy.error.kind"], "sqlite_CannotOpen");
+    }
+    assert!(
+        !serde_json::to_string(&page)
+            .unwrap()
+            .contains("secret-body")
+    );
+    assert!(
+        page.items
+            .iter()
+            .any(|entry| entry.attributes["cowboy.frontend_performance"] == true)
+    );
+    assert!(
+        page.items
+            .iter()
+            .any(|entry| entry.attributes["cowboy.frontend_performance"] == false)
+    );
 }
 
 #[test]
@@ -383,8 +414,12 @@ fn capture_child() {
     #[cfg(any(feature = "full", feature = "machine-host"))]
     assert!(!super::forward_runtime());
     tracing::error!(target:"cowboy::fixture",event_name="browser.stop.begin",reason="cursor_expired",token="secret-token",browser_instance="b-fixture",browser_phase="lease_expired",graceful=true,idle_ms=1200_u64,"secret-body");
-    tracing::warn!(target:"cowboy::fixture", event_name="cowboy.logs.write_failed", reason="io_PermissionDenied", error_kind="io_PermissionDenied", frontend_performance=true, phase="write");
     match std::env::var("COWBOY_TEST_LOG_FAULT").as_deref() {
+        Ok("telemetry_write") => {
+            for local_performance in [true, false] {
+                tracing::warn!(target: "cowboy::fixture", event_name = signal_codes::SignalCode::CowboyLogsWriteFailed.as_str(), reason = "sqlite_CannotOpen", error_kind = %"sqlite_CannotOpen", frontend_performance = local_performance, phase = "write", "secret-body");
+            }
+        }
         Ok("initialization") => {
             let dir =
                 std::path::PathBuf::from(std::env::var_os("COWBOY_TEST_LOG_DIRECTORY").unwrap());
@@ -898,8 +933,9 @@ fn declared_signal_fields_are_stored() {
         assert!(entry.field(field).is_some());
         assert_eq!(tracing_field(field), Some(attribute));
     }
-    // The subprocess traverses tracing capture, writer, SQLite and query.
-    tracing_evidence_survives_disabled_stderr_filter_and_excludes_bodies();
+    // The upstream subprocess regression traverses tracing capture, writer,
+    // SQLite and query using both sink identities.
+    telemetry_write_failure_kind_and_sink_are_queryable();
 }
 
 #[test]
