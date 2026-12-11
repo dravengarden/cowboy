@@ -173,7 +173,7 @@ work. No scope expansion.
 
 ## Delta
 
-### MODIFIED req-qqtn73: Zero hot-path cost and bounded local aggregate evidence
+### MODIFIED req-qqtn73 @ sha256:000000000000: Zero hot-path cost and bounded local aggregate evidence
 
 Capture keeps MAX_ACTIVE=32, no DOM/storage reads, timers, serialization
 or network work on the measurement path. The admitted versioned
