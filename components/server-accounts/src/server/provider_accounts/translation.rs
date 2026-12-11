@@ -91,10 +91,10 @@ pub async fn resolve(
         .store
         .as_ref()
         .ok_or(Refusal::new(degraded::ACCOUNT_UNAVAILABLE))?;
-    let registry = store
-        .provider_accounts(owner)
-        .await
-        .map_err(|_| Refusal::new(degraded::ACCOUNT_UNAVAILABLE))?;
+    let registry = store.provider_accounts(owner).await.map_err(|error| {
+        tracing::warn!(%error, "translation account registry unavailable");
+        Refusal::new(degraded::ACCOUNT_UNAVAILABLE)
+    })?;
     let id = selected_account(&registry, preferred)
         .ok_or(Refusal::new(degraded::ACCOUNT_UNAVAILABLE))?;
     // The registry is the caller's own: another owner's account is absent.
@@ -116,10 +116,10 @@ pub async fn resolve(
     {
         return Err(refused(degraded::ACCOUNT_UNAVAILABLE));
     }
-    let sign_in = store
-        .latest_vault_sign_in(owner, &id)
-        .await
-        .map_err(|_| refused(degraded::ACCOUNT_UNAVAILABLE))?;
+    let sign_in = store.latest_vault_sign_in(owner, &id).await.map_err(|error| {
+        tracing::warn!(%error, account_id = id.as_str(), "translation account sign-in unavailable");
+        refused(degraded::ACCOUNT_UNAVAILABLE)
+    })?;
     let target = match super::usage::portable::target(state, account, sign_in) {
         Some(Ok(target)) => target,
         Some(Err("portable_credentials_required")) => {
@@ -415,10 +415,10 @@ pub async fn choices(
     owner: &str,
 ) -> Result<(Vec<serde_json::Value>, Option<String>), &'static str> {
     let store = state.store.as_ref().ok_or("unavailable")?;
-    let registry = store
-        .provider_accounts(owner)
-        .await
-        .map_err(|_| "unavailable")?;
+    let registry = store.provider_accounts(owner).await.map_err(|error| {
+        tracing::warn!(%error, "translation account registry unavailable");
+        "unavailable"
+    })?;
     let default = selected_account(&registry, None);
     let accounts = registry
         .accounts
@@ -450,10 +450,10 @@ pub async fn owns_codex_account(
     id: &ProviderAccountId,
 ) -> Result<bool, &'static str> {
     let store = state.store.as_ref().ok_or("unavailable")?;
-    let registry = store
-        .provider_accounts(owner)
-        .await
-        .map_err(|_| "unavailable")?;
+    let registry = store.provider_accounts(owner).await.map_err(|error| {
+        tracing::warn!(%error, "translation account registry unavailable");
+        "unavailable"
+    })?;
     Ok(registry
         .accounts
         .iter()

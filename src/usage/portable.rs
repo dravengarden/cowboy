@@ -363,7 +363,10 @@ pub fn begin_translate<'a>(
     machine_control.check_account_admission(machine_id, &request.plugin_id, &request.account_id)?;
     let binding = machine_control
         .bind_plugin_host(machine_id, plugin, PluginHostOperation::TranslateBlocks)
-        .map_err(|_| "portable_usage_machine_unavailable")?;
+        .map_err(|error| {
+            tracing::debug!(%machine_id, detail = %error.detail, "translation host binding unavailable");
+            "portable_usage_machine_unavailable"
+        })?;
     let request_id = format!("portable-translation-{}", uuid::Uuid::new_v4());
     let bounds = request.clone();
     let (reply, pending) = machine_control

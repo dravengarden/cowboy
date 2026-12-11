@@ -189,18 +189,20 @@ async fn validate_doc_translation(
     changes: &Value,
 ) -> Result<(), &'static str> {
     let store = state.store.as_ref().ok_or("unavailable")?;
-    if store
+    let receipt = store
         .preference_receipt(owner, operation)
         .await
-        .map_err(|_| "unavailable")?
-        .is_some()
-    {
+        .map_err(|error| {
+            tracing::warn!(%error, "translation preference receipt unavailable");
+            "unavailable"
+        })?;
+    if receipt.is_some() {
         return Ok(());
     }
     if let Some(account) = changes.get("account_id").and_then(Value::as_str) {
-        let id = account
-            .parse::<crate::provider_account::ProviderAccountId>()
-            .map_err(|_| "translation_account_invalid")?;
+        let Ok(id) = account.parse::<crate::provider_account::ProviderAccountId>() else {
+            return Err("translation_account_invalid");
+        };
         if !super::provider_accounts::translation::owns_codex_account(&state.accounts, owner, &id)
             .await?
         {
@@ -208,7 +210,10 @@ async fn validate_doc_translation(
         }
     }
     if let Some(machine) = changes.get("machine_id").and_then(Value::as_str) {
-        let enrolled = store.list_machines().await.map_err(|_| "unavailable")?;
+        let enrolled = store.list_machines().await.map_err(|error| {
+            tracing::warn!(%error, "enrolled Machines unavailable");
+            "unavailable"
+        })?;
         if !enrolled.iter().any(|record| record.id == machine) {
             return Err("translation_machine_invalid");
         }

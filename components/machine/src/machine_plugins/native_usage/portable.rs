@@ -355,12 +355,18 @@ impl MachinePluginStore {
             .for_account(&request.account_id)
             .context("portable_usage_account_required")?;
         let guard = match guard_wait {
-            Some(wait) => tokio::time::timeout(
-                wait.min(admission.remaining()?),
-                scoped.native_observation_guard(),
-            )
-            .await
-            .map_err(|_| anyhow::anyhow!("account_busy"))?,
+            Some(wait) => {
+                let Ok(guard) = tokio::time::timeout(
+                    wait.min(admission.remaining()?),
+                    scoped.native_observation_guard(),
+                )
+                .await
+                else {
+                    // The wait elapsed: an apply, wipe or read holds the guard.
+                    anyhow::bail!("account_busy");
+                };
+                guard
+            }
             None => tokio::time::timeout(admission.remaining()?, scoped.native_observation_guard())
                 .await
                 .map_err(|_| anyhow::anyhow!("portable_usage_busy"))?,

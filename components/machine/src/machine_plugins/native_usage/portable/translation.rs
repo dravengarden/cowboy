@@ -109,14 +109,13 @@ impl MachinePluginStore {
             &request.plugin_id,
             request.auth_generation,
         )
-        .map_err(|_| refused("portable_usage_account_required"))?;
+        .map_err(|error| refused(closed_code(&error)))?;
         let account = request.account_id.clone();
         // One translation per account on this Machine, never queued.
-        let slot = self
-            .translation_slots
-            .account(&account)
-            .try_lock_owned()
-            .map_err(|_| refused("account_busy"))?;
+        let Ok(slot) = self.translation_slots.account(&account).try_lock_owned() else {
+            // Another translation of this account runs on this Machine.
+            return Err(refused("account_busy"));
+        };
         let cancel = self.translation_slots.cancel_channel(&account);
         // Only a cancel signalled after this subscription counts.
         let mut cancelled = cancel.subscribe();
@@ -200,9 +199,11 @@ impl MachinePluginStore {
         })?;
         // The replica must still be exactly the admitted generation: a reply
         // produced across a wipe or a newer sign-in is never returned.
-        let guard = tokio::time::timeout(GUARD_WAIT, scoped.native_observation_guard())
-            .await
-            .map_err(|_| after_start("account_busy"))?;
+        let Ok(guard) = tokio::time::timeout(GUARD_WAIT, scoped.native_observation_guard()).await
+        else {
+            // The wait elapsed: an apply or wipe holds the guard.
+            return Err(after_start("account_busy"));
+        };
         let checker = scoped.clone();
         let plugin = request.plugin_id.clone();
         let generation = request.auth_generation;
