@@ -35,8 +35,9 @@ observation on the hot path creates new work exactly when the UI is slow.
 
 ## Fix & Regression Guard
 
-One shared idle drain policy for the existing separate stall and interaction
-collectors: check every 30 seconds while admitted; no work on an empty
+One shared implementation of the idle drain policy, instantiated separately
+for the existing stall and interaction collectors: check every 30 seconds
+while admitted; no work on an empty
 unchanged collector. Keep the 32/32 caps, existing OTLP endpoint, immutable
 retry identity, 15-minute local transport age and 24 KiB body limit.
 Process one operation at a time, with fair round-robin movement across
@@ -46,27 +47,44 @@ four turns per check, even if they produce no sample. Serialize a single
 bounded coalesced operation batch per slice, using its stable sequence and
 previous/current cumulative snapshot. Four fallback samples × four turns
 × two checks/minute provides a ceiling of 32 samples/minute without
-creating a timer/request per sample. All capture operations keep their
+creating a timer/request per sample. These are **per-collector** quotas:
+at most two collectors per page, hence at most eight idle callbacks per
+30-second check period, 64 fallback/128 native completed samples per minute,
+and two independent queued/ongoing flushes per page. Keep these bounds in
+the deterministic tests and exercise both collectors in the same WebKit
+A/B arm. All capture operations keep their
 existing labels and thresholds. A late timer or short native budget gets
 another opportunity within the bound, and the next periodic check retries
 after busy/hidden/offline intervals. Recheck gates immediately before
 serialization and before uploads, including WebKit recent activity. Use
 the same pending transport envelope before draining more data; do not
 spin/replenish the budget to retry a blocked network. No page-hide flush,
-no persistence or new capture on sign-out, no change to principal binding.
+no persistence or new capture on sign-out, no change to principal binding. Transport maximum age is an independent
+15-minute constant, not a multiple of the shortened check interval.
 The existing transport owns retries (do not edit `otelTransport.ts` or
 `uiTelemetry.ts`, the separate chg-jjpyt5 work). Keep actual end delivery,
 loss, sequence gaps, pending and unknown tails honest.
 
 Deterministic failing-before/passing-after tests exercise both capture
 owners with fake checks/idle/network and decode emitted end/coverage
-snapshots: 300+ completed stalls under recurrent quiet opportunities,
-mixed operation fairness and worst-case body sizes (<=24 KiB), late/short
-or busy idle attempts, stuck hidden/offline/wake and cancellation, a queued
-retry with stable bytes/identity. Calls and serialization remain bounded
-per check; no hot-path timers/increased buffers or disabled collector work.
-A sustained busy/hidden/offline page may still lose bounded evidence, and
-must report it rather than force the UI or claim full coverage.
+snapshots. No native idle API: 317 completed stalls distributed across
+60 fake minutes with quiet, on-time fallback turns and successful HTTP
+receipts, then one final quiet check, must deliver all 317 ends (100% for
+this controlled population), with droppedActive=droppedBuffer=0, final
+pending=0, contiguous per-operation sequences and zero missing samples
+under the Controller's delivery formula. Old collectors must fail these
+same assertions. Exercise a concurrent dirty interaction collector and
+mixed-operation fairness (all dirty operations get a turn within two
+successful check windows absent transport backpressure), worst-case body
+sizes (<=24 KiB), late/short or busy idle attempts, hidden/offline/wake and
+cancellation. A queued request must not drain newer samples before retry,
+keeps identical bytes/identity, and retains the 15-minute expiry
+independent of the new check period (subject to the existing five-attempt
+limit). Check the per-collector and page-wide turn quotas and count
+serialization/requests; no hot-path timers, larger buffers or disabled
+collector work. For a deliberately saturated busy/hidden/offline case,
+check exact reported drops against begun minus delivered/pending; no
+forced work or claim of full coverage.
 
 Release is Web-only (no new wire or Controller admission). Same-build
 quiet host acceptance on both the existing Chromium full product A/B and
@@ -74,8 +92,11 @@ WebKitGTK isolated A/B is mandatory even with the existing scope.
 Do not ship an invalid/noisy or out-of-bounds attempt; no scope widening
 and no changes to session workers or other active work. After activation
 compare delivery ratios, dropped buffer, pending and retention/health at
-the new build on both WebKit surfaces. Physical device and >=20/80%
-field verdicts remain separate.
+the new build on both WebKit surfaces. Target >=80% observed end delivery
+for eligible >=20-observation cohorts with complete local evidence; if
+insufficient, wait for ordinary use, and if lower, retain the failure as
+open and attribute the remaining loss. Physical device acceptance and
+unobserved page tails remain separate.
 
 ## Delta
 
@@ -87,7 +108,9 @@ or network work on the measurement path. An admitted collector offers an
 idle drain check every 30 seconds, only consuming callbacks for pending
 samples, changed coverage or queued transport work. At most four idle
 callbacks per check, one outstanding callback and one collection/flush at a
-time. Each idle slice processes one fairly selected dirty operation, at
+time **per collector** (two collectors maximum per page: at most eight
+callbacks per thirty-second check period and two independent flushes).
+Each idle slice processes one fairly selected dirty operation, at
 most eight completed samples with a native deadline of at least 8 ms, or
 four with a quiet, on-time one-second timer on WebKit without native idle
 scheduling. No forced idle deadline. A missed/short deadline may try
@@ -98,8 +121,8 @@ visibility/reconnect a still-eligible turn can resume without a new quota.
 No page-exit transmission. An immutable queued request is retried before
 draining another slice; observe sequence gaps and loss rather than
 pretending transport acceptance, eviction or a killed page proves delivery.
-Keep the existing OTLP wire, admission, count, byte, retry-age and store
-bounds. Same-build paired A/B for changed capture/scheduling or before
+Keep the existing OTLP wire, admission, count, byte, independent
+15-minute queue age, five-attempt retry and store bounds. Same-build paired A/B for changed capture/scheduling or before
 enabling or widening `telemetry.frontend_performance_pilot/scope`: zero
 added long tasks and latency within the agreed paired-median bounds, live
 toggle for rollback. Require separate quiet Chromium and WebKitGTK runs;
