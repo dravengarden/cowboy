@@ -1944,6 +1944,19 @@ with section structure, diff against a previous version and annotations
 (e.g. a Lasso artifact). A Draft uses the edit-note glyph, a Doc the article
 glyph; neither has a Prompt unless attached to a session.
 
+Opening a pinned **Review** chip in the Transcript (click or the message
+cursor's resource verb `o` when the chip is the first resource), an Open
+Review/Bilingual card, a pinned-document widget reference, or a newly pinned
+message selects its standalone Doc workspace item, just like a sidebar Doc.
+It does not change the session's saved work-pane layout or file the document
+in the sidebar. Normal top tabs, Recent and the jumplist return to the
+session and its selected reader. A Bilingual card retains its reading-mode
+request on return, and opening beside carries the current mode. To read side
+by side, deliberately choose **Open session beside**
+(`o` in the Doc reader), or choose a review in the session's work-tab picker.
+The session review pill/switcher and workspace file/Code Review routes keep
+their session-context work panes.
+
 **Doc review.** The reader owns its keys while focused
 (`data-desktop-keys="own"`; only the leader passes through): `j/k` `gg/G`
 move a section cursor (neutral fill, `c` slot), `c`/`Enter` comments on it

@@ -15,6 +15,7 @@ import { documentNotice } from "../documents/DocumentNotifications";
 import { draftRepository } from "../documents/store";
 import { appendDraftText } from "../draftStore";
 import { desktopCompositionActive } from "../desktop/commands/keyIntent";
+import type { ReadingMode } from "../desktop/docReview/annotations";
 
 function approvalOptionsFor(detail: PinnedDocDetail) {
   if (detail.review_projection === undefined) return {};
@@ -109,10 +110,10 @@ export function usePinnedReviewActions(id: string, close?: () => void) {
       requestAnimationFrame(() => workspace?.focusRegion("prompt.composer"));
     } else stage.nav.pick(sessionId);
   }
-  const openSession = () => {
+  const openSession = (mode: ReadingMode) => {
     if (doc?.session_id && sessionAvailable(origin))
       void stage.nav
-        .openWithSession(doc.session_id, pinnedReviewTab(doc.id, doc.session_id))
+        .openWithSession(doc.session_id, pinnedReviewTab(doc.id, doc.session_id, mode))
         .catch((error: Error) => documentNotice(error.message));
   };
   return {
