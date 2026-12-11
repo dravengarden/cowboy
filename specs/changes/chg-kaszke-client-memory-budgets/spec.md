@@ -1,4 +1,4 @@
-# Client resource budgets: memory, CPU, I/O, ownership and evidence
+# Client resource budgets and optional signed resource Providers
 
 > Working revision, not an approval candidate. The owner superseded the
 > mandatory resource-telemetry design on 2026-12-11: resource observation
@@ -127,13 +127,23 @@ Remaining candidate owners, to attribute independently before changing:
   work. Distinguish retained reachable objects from allocator high-water,
   compression, graphics, legitimate active payload, and disk caches.
 
-## Owner direction: maximum useful evidence without UX cost
+## Owner direction: optional resource Providers, maximum value without UX cost
 
-Collect analytically useful memory, CPU **and I/O** evidence on every supported
-client, with source-specific coverage and bounded context. Measurement itself
-is a resource consumer: it must yield to input, scroll, streaming, composition,
-delivery and app continuity. Unsupported, shared or uncertain evidence remains
-valuable as a labeled partial observation, never a fabricated total.
+The owner superseded the prior mandatory resource-telemetry design on
+2026-12-11. CPU, memory and I/O resource observation beyond what Matrix
+needs to operate must be **optional signed Matrix Plugins**. Collect useful
+evidence on supported clients only with an explicitly installed, enabled,
+compatible Provider. Core retains product correctness, resource-lifetime
+ownership, existing self-healing/connection/delivery/failure and
+responsiveness signals, the minimal shared Provider extension point,
+bounded delivery/admission and unified query/UI. None depends on an
+optional Provider. Observation must yield to input, scroll, streaming,
+composition, delivery and UI continuity; unsupported, shared, absent,
+disabled or uncertain evidence is never a fabricated pass.
+
+The previous review and measurements still inform the numeric resource
+targets, source semantics and bounded ownership rules. They do not
+approve an earlier digest or authorize mandatory telemetry.
 
 ## Options & Trade-offs
 
@@ -142,7 +152,9 @@ valuable as a labeled partial observation, never a fabricated total.
 | Report browser heap alone or storage quota | Reject: different quantity and WebKit blind. |
 | Guess WebContent ownership by name/parent PID, acquire task ports or scan unrelated processes | Reject: incorrect attribution and excessive authority. Permit a capability-checked WebKit PID SPI only in the direct-distribution macOS build; never in iOS or App Store builds. |
 | Force reload/GC or globally clear caches at threshold | Reject: hides growth, destroys continuity and can lose local intent. Forced GC is diagnostic-only in isolated Lab. |
-| Shared resource ownership/count gates, engine-specific memory/CPU/I/O evidence and bounded capability-negotiated aggregates | Adopt; explicit incomplete coverage when OS/browser does not expose a metric. |
+| Mandatory resource sampler in Core, hidden behind a single pilot flag | Reject: installation/enable must be independently controlled through the signed Plugin lifecycle; no resource observation or additional sampling cost with all Providers off. |
+| Arbitrary downloadable same-origin JS or native executable module as a resource Plugin | Reject: resource observation must not grant general page/OS authority; iOS cannot use a downloadable native module as an app extension. |
+| Optional signed data-only Provider contract, versioned typed host adapters, Core ownership/count gates and shared bounded delivery | Adopt. Browser adapters are lazy optional code/artifacts; native adapters are signed, dormant, closed capabilities of the exact app build. Independent compatible install/enable/update/disable within that ABI; new primitives require an explicit compatible build. |
 
 Public API constraints: Apple documents the separate WebContent process
 and termination callback (not an OOM-specific signal), and advises measuring
@@ -171,6 +183,36 @@ implementation emits a common instrument (req-cm6m08). The unified
 Trace/Perf UI and federation session owns presentation/query integration;
 Matrix owns client and server app producers, Columbus host exporters,
 Clio bounded query/storage/federation rather than host collection.
+Core extension point, signed resource Provider kind/selection/lifecycle,
+shared interface/catalog and projection/query/UI are owned by chg-5h0k2d
+(sess-j4hwyt44). Server resource source Providers are owned by chg-tcfw39
+(sess-9w3615m6). This package owns only client-specific source adapters,
+resource budgets, correctness/lifetimes and their verification; it must
+use the one agreed interface and not edit or duplicate peer packages.
+
+Repository evidence at the superseded client base: req-5r8c2a/b/c/e/g and
+components/plugin-sdk/src/lib.rs define a single exact immutable signed
+Plugin lifecycle, but no resource-sampler kind. TelemetryBackend
+(components/plugin-sdk/src/telemetry.rs) is a data-only destination
+contract, not a source sampler. Reuse the generic Catalog, release
+compatibility, component pin, install/upgrade/rollback/uninstall and
+Service authority; do not introduce a second installer or treat a
+browser/native client as a registered Machine. The existing review
+Plugin is a precedent for signed data-only host capability selection,
+not arbitrary executable page code. The native shell is a remote UI
+loader with closed scoped bridges (apps/native-shell/README.md,
+req-n9s001/02/03); it has no general downloaded Plugin runtime.
+Apple's [App Review Guidelines §§2.5.1–2.5.2](https://developer.apple.com/app-store/review/guidelines/#software-requirements)
+and [platform code signing](https://support.apple.com/en-gb/guide/security/sec7c917bf14/web)
+reinforce the static iOS design: use public APIs and explicitly reviewed
+app-contained diagnostics; no remotely downloaded executable modules or
+hidden functionality.
+Existing client operational sources are web/src/store/connection.ts,
+store/inbound.ts, deliveryUiTelemetry.ts, otel.ts, network/bandwidth.ts
+and frontendPerformanceSignals.ts. Keep their behavior/ownership and
+read-only projections independent of the optional source Plugins.
+Existing user-triggered Info inspection is not a continuous collector;
+do not add a scan or require a Provider for baseline behavior.
 
 ## Decision & Invariants
 
@@ -182,52 +224,72 @@ MiB = 1,048,576 bytes. CPU percentages use 100% = one logical CPU core. A budget
 Retain the five existing independent verification tracks (req-0nj8ry,
 req-msws1v, req-3hc0rg, req-9f6aka, req-qqtn73, req-cwqqab); add a separate
 resource contract rather than changing the in-flight idle delivery spec.
+Resource lifetime correctness and deterministic/Lab/device budgets are
+product requirements whether or not a field Provider is installed.
+Disabled/absent Providers cannot certify compliance or gate Core
+operation on telemetry delivery; isolated verification observes the
+product independently without enabling production collection.
+
+Provider activation is a distinct signed lifecycle decision, never a
+Web build, native install, Service boot, Catalog publication or account
+login side effect. A compatible signed release can be selected/enabled,
+updated, disabled, rolled back or removed without restarting/releasing
+Core. New adapter code/ABI requires its exact compatible Web/native
+build, not arbitrary loaded code. No provider-owned network sink,
+scheduler/flush quota, durable user state or arbitrary OS scope.
 
 ## Migration / Compatibility
 
-1. Baseline and bounded deterministic guards: fixed synthetic workloads,
-   resource owner inventory and retention diagnosis. Land independently
-   proven, existing-contract corrections with fail-before/pass-after
-   tests; use this package for new retention/eviction contracts.
-2. Introduce typed numeric memory, CPU and I/O budgets, count/weight limits and isolated resource
-   Lab. Attribute each failing workload, implement one owner fix at a time,
-   preserve equivalent visible and recovered content, and repeat until the
-   release targets hold. No unapproved deletion or durable schema changes.
-3. Add a versioned client-resource capability, Controller admission, bounded
-   local Clio aggregation/report and explicit coverage first (new capture
-   off). Web emission and per-device Info/observability thereafter; old
-   Controller or bridge means no emission for its unsupported source.
-   Reuse the accepted idle delivery/transport contract after the separate
-   chg-q9hvcn change is integrated; do not fork or edit its open package.
-   Resource evidence is a bounded subqueue of the existing interaction capture owner,
-   not a third page collector, callback quota or flush owner. Keep its local
-   observation store and query budgets separate from latency evidence.
-   Validate on exact same-build quiet off/on Chromium and WebKit runs before
-   admitting field capture; roll back using the live resource kill switch.
-4. Implement the Apple native sampler/event bridge within this approved
-   change, with separate direct-distribution macOS and public-API iOS
-   builds. Verify identity, availability, cost and non-privileged access on
-   supported OS versions. macOS may use the WKWebView process-ID SPI
-   only in its notarized non-App-Store build. No Machine/worker changes.
-   On iOS use public APIs and MetricKit; do not read WebContent by PID.
-   Require exact successful build and notarized/distribution receipts for
-   macOS, and exact successful archive plus App Store Connect/TestFlight
-   upload receipts for iOS. Source/simulator checks do not prove release.
-   Physical iPhone/iPad and Desktop WebKit acceptance remain mandatory;
-   shared Safari/PWA acceptance uses measurable criteria with gaps explicit.
-5. Verify live cohorts against the exact loaded Web and native builds over
-   1–7 days. Keep incomplete or breached cohorts open until measured; neither
-   absence of a warning nor Chromium alone proves Mobile/WebKit acceptance.
-   Recalibration, raised limits, new collection scope or a retention change
-   that affects durable intent requires review of the ensuing normative delta.
+1. Baseline and Core correctness gates: fixed synthetic workloads,
+   resource owner inventory and retention diagnosis. Independently
+   proven existing-contract corrections use Vasco-Sync fail-before /
+   pass-after tests; new resource lifetime/eviction obligations require
+   this approval. They apply even with all resource Providers absent.
+2. Freeze shared resource Provider ABI/manifest/lifecycle and UI projection
+   with chg-5h0k2d; coordinate the server owner chg-tcfw39 and the one
+   instrument manifest writer over the approved tables. Require the
+   complete exact-digest approvals; no competing registry, collector,
+   telemetry destination or enablement policy. No emission until the
+   compatible Core extension point and common manifest gates are in place.
+3. Ship Controller admission and bounded local client-resource lane
+   through the shared extension point, then the compatible Web host
+   (dormant adapters), with no installed/enabled resource source by
+   default. Reuse the existing accepted idle delivery contract after
+   chg-q9hvcn, not a new page timer/flush. Legacy Controllers/clients or
+   missing/unsupported adapters mean unavailable/disabled evidence;
+   ordinary delivery, latency, reconnect and recovery continue.
+4. Build/sign/install client Provider packages under the existing generic
+   Plugin Catalog/lifecycle, including exact adapter/component bindings.
+   Select and enable compatible sources explicitly after per-source and
+   combined overhead/behavior acceptance; verify no core release needed
+   to activate an already compatible Provider. All-off, rollback,
+   disable, uninstall and old-build tests are required. Uninstalled or
+   disabled providers capture/upload nothing; report absence distinctly.
+5. Native adapters are optional dormant components of an exact app build:
+   macOS direct-distribution and public-API iOS are separate. Verify
+   capability negotiation, identity, non-privileged access, cost and
+   native bridge compatibility; enable only the matching signed Plugin.
+   No Machine/worker changes in the client package. Require exact build
+   and notarized/distribution receipts on macOS and exact archive plus
+   App Store Connect/TestFlight upload receipts on iOS. Simulator/source
+   checks cannot certify physical device flows or native acceptance.
+6. Measure same-build off/pre-extension and off/on Chromium, WebKit and
+   native cost before activation. Optimize proven owner defects one at a
+   time and lock in deterministic and isolated Lab/device budgets. Verify
+   loaded Web/native builds in admitted field cohorts for 1–7 days;
+   absent/disabled/incomplete/breached cohorts stay uncertified. Changes
+   to normative limits, collection authority/ABI or durable intent
+   require approval of the new delta. Existing latency pilot is not
+   enlarged by resource Plugin installation or enablement.
 
-The Living Spec targets are deliberately split at integration: source
-semantics and CPU/memory budgets (req-cm6m01/02/06), ownership and
-deterministic verification (req-cm6m03/05), capture/overhead
-(req-cm6m04/07), and client I/O/dictionary (req-cm6m08). Keep stable IDs;
-manually integrate the approved additions into their mapped target files
-before Vasco close, rather than folding all additions into one oversized
-Living Spec.
+The Living Spec targets split source semantics and CPU/memory budgets
+(req-cm6m01/02/06), ownership and deterministic verification
+(req-cm6m03/05), client capture (req-cm6m04), I/O and dictionary
+contributions (req-cm6m08), and optional Provider bindings/overhead
+(req-cm6m09/07). Keep stable IDs; manually integrate additions to
+their mapped files before Vasco close rather than folding them into an
+oversized Living Spec. Shared lifecycle/ABI is the Core change's
+normative contract, not a second client-defined kind.
 
 ## Delta
 
@@ -243,7 +305,8 @@ counting of shared charges, and mark a nonexclusive or partial group as
 incomplete. Never attribute processes merely by executable name or process
 birth time. Lab forced-GC heap and ordinary field heap are distinct metrics.
 
-Native production memory/CPU sources, separately labeled (I/O sources follow in req-cm6m08):
+Optional production memory/CPU sources (req-cm6m09 installed, enabled
+and admitted; I/O sources in req-cm6m08), separately labeled:
 
 | Platform | Memory sources | CPU and diagnostic sources |
 | --- | --- | --- |
@@ -270,16 +333,20 @@ incomplete.
 Unsupported selector, denied sample, stale identity or missing field
 returns unavailable/partial, never a fabricated zero.
 
-All native resource bridge handlers obey req-n9s002: trusted configured
+Only an enabled admitted native Provider may invoke resource measurement
+handlers. All native resource bridge handlers obey req-n9s002: trusted configured
 Matrix origin, main-frame-only, scoped Tauri capability, no opaque
 subframe or arbitrary page-selected process/read/clear authority. Bind
 to live authenticated admission and a local principal/dataset generation.
-Use supported public native APIs on iOS. Observe
-webViewWebContentProcessDidTerminate through Wry-compatible delegate
-forwarding without replacing existing navigation/IPC admission. Record
+Use supported public native APIs on iOS. Keep the existing Wry navigation,
+IPC and renderer-loss recovery independent of Plugins. While admitted, the
+optional iOS adapter observes webViewWebContentProcessDidTerminate through
+Wry-compatible delegate forwarding; disabling it removes only diagnostic
+observation, never the renderer-recovery path. Record
 coarse event time, closed context and most recent valid estimate with age;
 unknown when missing. Termination is not necessarily memory-related.
-Subscribe through public MetricKit: use MXMetricPayload/MXDiagnosticPayload
+Subscribe to public MetricKit only for the active admitted iOS Provider;
+unsubscribe on retirement, with no always-on app-launch subscriber: use MXMetricPayload/MXDiagnosticPayload
 on older supported OSes, MetricReport/DiagnosticReport on iOS 27+ where
 available. Upload sanitized scalar/count/histogram summaries of reports,
 not raw JSON, stack trees, paths or identifiers. Preserve OS reporting
@@ -287,7 +354,8 @@ interval and mixed-build/unknown status; daily app metrics do not prove
 per-page CPU or WebContent memory. macOS system-wide pressure and iOS
 headroom are advisory, not measured renderer footprint.
 
-For WebKit page recovery maintain one bounded sessionStorage epoch marker
+Only while the generic browser resource Provider is admitted, maintain one
+bounded sessionStorage diagnostic recovery epoch marker
 with coarse previous valid estimate/context, written at idle. Background/
 pagehide (including bfcache) marks suspended, never assumes clean exit;
 pageshow restores active without taking a new sample. Only explicit
@@ -295,9 +363,9 @@ sign-out or known app-controlled clean navigation/reload retires it.
 An unclean reload/navigation with prior active/suspended marker is a
 **candidate**, not proof of process kill; absent marker or unavailable
 storage is unknown. Do not force reload.
-For Blink, distinguish legacy approximate heap from separately negotiated
+For the optional Blink Provider, distinguish legacy approximate heap from separately negotiated
 agent-specific memory. Do not change isolation headers or force collection
-to acquire it. LoAF evidence reuses the existing admitted live LoAF owner and a bounded
+to acquire it. Additional resource LoAF detail reuses the existing admitted Core live LoAF owner and a bounded
 ring of summaries (never the finite page-lifetime buffered history as
 a sliding window). If that owner is not already installed/admitted, report
 LoAF unavailable on resource-only pages. No additional observer callback
@@ -365,7 +433,9 @@ not an OS high-water measurement.
 
 ### ADDED req-cm6m03: Recoverable caches are byte-and-owner bounded
 
-Maintain a classified resource inventory with owner, release transition,
+This is a Core product-correctness invariant, never contingent on resource
+Provider installation/health/admission. Maintain a classified resource
+inventory with owner, release transition,
 count and conservative payload weight: raw/derived transcript windows,
 ancestor/observed history, code/diff/document display caches, image/Blob
 and decoded-media leases, editors/mounted trees and tasks, subscriptions,
@@ -430,49 +500,64 @@ dropped-input optimization or forced reload.
 
 - Verified-by: manual:planned — deterministic repeated owner cycles, byte and entry limits, actual durable recovery and equivalent view/Undo/send behavior.
 
-### ADDED req-cm6m04: Continuous resource evidence is bounded and capability negotiated
+### ADDED req-cm6m04: Optional client resource evidence uses bounded Core delivery
 
-Use typed, live Service setting `telemetry.client_resource_scopes`: a
-unique subset of desktop-blink, desktop-webkit, mobile-webkit (tablet
-included), empty by default (off), all three for all. A closed, unique
-scope/source disable list `telemetry.client_resource_disabled_sources`
-(default empty, <=64 pairs) independently removes a source without
-removing its other cohorts. Existing configuration authority exposes
-scoped AI discovery/read/apply; AuthStatus projects current admitted
-scope/source capability. This kill switch does not enable or widen
-the latency pilot.
-Require live principal-bound `client_resource_v1` admission and explicit
-surface/source capability, not a cached status or implicit scope expansion.
-Offer at most one resource sample per eligible page per five minutes
-(small positive jitter), one sample/native read in flight. JS and SPI view
-lookup only idle and foreground; native measurements/report parsing may
-run off the UI thread on background-safe paths when the app is already
-awake and admitted, without waking a hidden/suspended page. Skip
-input/scroll/composition/streaming or stale main-thread callbacks. Reduce
-cadence under load as defined in req-cm6m07; record skips and unknown
-coverage. The existing
-interaction capture owner hosts the memory subqueue even when its latency
-capture is disabled; the stall owner is unchanged. Resource sampling consumes a
-spare existing idle turn, never replenishes or increases the approved
-two-collector/callback/flush quotas (req-qqtn73 as updated by chg-q9hvcn),
-and does not start a separate transport request in flight. Use separate
-latency/resource pending envelope families within the one owner, never
-mix them in a batch. Existing pending latency retry and dirty latency
-operations have priority even over a queued resource retry; resource
-backoff may not block them. Preserve immutable retry identity and the
-overall queue/body/age/flush limits. A resource 400/403/refusal, old
-Controller rollback or disabled scope purges only affected resource
-pending envelopes and disables those sources, never stops latency capture;
-latency refusal likewise does not disable separately admitted resources.
-Fence an already-sent result to its original admission epoch; no replay
-after disable. Defer/skip resources honestly if no spare turn. A resource-only admitted page
-uses the same bounded owner without latency instrumentation. No enumerative
-DOM/cache/storage scans or whole-payload serialization at sample time;
-only the supported low-frequency storage estimate in req-cm6m08. Obtain O(1) counters at owner
-transitions and measure native self asynchronously. No always-running
-idle animation loop; no work on hot paths beyond existing owner bookkeeping.
-Bound native warning/termination counters and clear on source lifetime
-change; do not force exit/upload. No retry loops or persistence of raw samples. A native-only bounded queue of sanitized MetricKit summaries/termination events may survive a page/process restart (see req-cm6m07), never an unauthenticated transport.
+Use the shared resource-evidence Provider host contract (chg-5h0k2d),
+not a new client control plane. Client admission permits
+only explicitly installed, enabled, compatible exact signed Provider
+bindings (req-cm6m09), intersected with owner-authorized closed scope
+(desktop-blink, desktop-webkit, mobile-webkit including tablet) and
+source restrictions (unique scope/source overrides, <=64 pairs total).
+One active exact Provider generation per client source/surface/lifetime.
+Default no source admitted. Scope/source switches can only narrow the
+signed capability and aggregate grant, never enable an uninstalled or
+incompatible Provider. Existing live AuthStatus/owner-controlled typed
+discovery projects current compatible capability and admission; use
+Core's Provider lifecycle and health states, not a parallel registry.
+Absent/disabled coverage is not_installed/disabled with no data or
+budget pass. Incompatible/unsupported/denied/unknown remain explicit.
+The resource enablement decision is separate from the latency pilot.
+
+Require live principal/dataset/page-bound client_resource_v1 admission
+through the Core extension point, exact Provider release and adapter
+ABI, and explicit surface/source capability. A cached status is not
+authority. All-off/absent has zero optional work (req-cm6m09/07); Core owner
+accounting, operation, latency and recovery are unchanged.
+Activate optional hooks only with a live Core grant; bind or retire at
+existing owner/lifetime boundaries, with no monkey-patch. Owner
+counters required for correctness remain Core; optional measurement-only
+counts are not maintained when off. On mid-lifetime admission use already
+known ownership evidence or newly observed transitions, no retrospective
+scan; incomplete coverage is explicit.
+
+Offer at most one overall resource opportunity per eligible page per
+five awake minutes (positive jitter), one sample/native read in flight
+across all active client Providers. The host, not the Provider, owns
+cadence, deadline, aggregate grants and idle turns. JS/SPI view lookup
+only idle and foreground, native off-thread background-safe work only
+when already awake and admitted. No hidden/suspended wake. Skip input/
+scroll/composition/streaming or stale callbacks; backoff under load
+(req-cm6m07), record skips/unknown. The existing interaction capture
+owner hosts the bounded resource subqueue only while resource admitted;
+the stall owner is unchanged. Resource uses spare existing idle turns,
+never increases the two-collector/callback/flush quotas (req-qqtn73 as
+updated by chg-q9hvcn), and does not start a separate transport request.
+Separate latency/resource pending families within the one Core owner;
+never mix in a batch. Latency pending retry and dirty operations take
+priority; resource backoff may not block them. Preserve immutable
+retry identity, overall queue/body/age/flush bounds. Provider source
+shutdown/refusal/old Controller rollback fences and removes only its
+pending resource data; latency refusal does not disable independent
+admitted resources. Fence already-sent results by original admission
+and exact release/generation; no replay after disable/retirement.
+Defer/skip when no spare turn. Resource-only admitted page uses the same
+bounded owner without latency instrumentation. No enumerative DOM/
+cache/storage scans or whole-payload serialization at sample time;
+only supported low-frequency estimates and O(1) owner counts. No
+always-running idle frame loop. No extra hot-path work beyond admitted
+bounded existing-operation bookkeeping. Optional native warning/report
+queue is bounded (req-cm6m07), absent when off. No raw sample persistence
+or unauthenticated transport.
 
 Emit only bounded typed aggregate observations: current/peak bucket
 counts, fenced interval sums, coverage attempts/skips/drops, closed
@@ -481,28 +566,33 @@ series. The versioned local-only client_resource_v1 lane admits Delta
 Histogram for sampled sizes/occupancy/durations/rates/fractions (including
 one-count histograms instead of raw gauges), and Delta monotonic Sum
 for nonnegative interval totals/counts; no cumulative/raw Gauge/summary
-points. Manifest fixes kind/unit and producer/transport-specific temporality and
-allowed attributes per instrument; reject mismatches, not coerce. Separate engine, platform, form factor
+points. Manifest fixes kind/unit, producer/transport temporality and allowed
+attributes; reject mismatches. Separate engine, platform, form factor
 (desktop/mobile/tablet/other), container (native/installed/tab), loaded
-Web build and supported native build. Byte-source enum: attributed_os_footprint,
+Web build and supported native build; retain exact bounded Provider release
+identity/adapter revision in the producer envelope, not a per-user or
+per-page series key. Byte-source enum: attributed_os_footprint,
 native_partial_footprint, native_self_footprint, native_webcontent_footprint,
 shared_gpu_footprint, shared_network_footprint, ios_headroom, blink_heap_estimate,
 blink_agent_memory_estimate, inactive_payload, active_payload,
 authored_payload, undo_payload, blob_payload, decoded_pixels_estimate.
 CPU source enum: native_self_cpu, native_webcontent_cpu, shared_gpu_cpu,
-shared_network_cpu, exclusive_group_cpu, native_partial_cpu; proxy sources
-loaf_duration, loaf_blocking, main_thread_stall. Only a verified exclusive
+shared_network_cpu, exclusive_group_cpu, native_partial_cpu; optional
+proxy sources loaf_duration, loaf_blocking. Core main-thread stall
+evidence remains read-only, not a Provider grant/disable key. Only a verified exclusive
 set qualifies for the attributed/exclusive sources; lower bounds use the
 partial source and can only establish breaches, never certify a pass.
 OS reports and native warnings/terminations (native_os_report,
 native_os_event) and page recovery (page_recovery_event) are separate
 from interval samples. I/O collector-source enum:
 ws_io, http_resource_timing, sw_cache, local_storage, idb_storage,
-storage_estimate, opfs_storage, native_disk_io, network_context. These and the memory/CPU/proxy/event sources above are
-exact matrix.resource.source and scope/source disable-list keys (not
-arbitrary metric names), together with owner_counts and observer_cost.
-Coverage/control evidence for admitted scopes uses resource_control; it
-cannot be disabled independently of the scope. Owner count kind enum: tails, pages,
+storage_estimate, opfs_storage, native_disk_io, browser_network_context,
+native_network_context. These and the memory/CPU/proxy/event sources above are
+exact matrix.resource.source and client grant source keys (not arbitrary
+metric names), together with owner_counts and observer_cost. Coverage/
+control metadata comes from Core grant/health state; admitted resource
+coverage uses resource_control, no sampling just to show absence. Owner
+count kind enum: tails, pages,
 editors, attachments, blob_urls, observers, listeners, timers, sockets,
 workers, pending_tasks, mounted_dom_nodes, transcript_rows. Derive counts
 at existing owner boundaries; mounted DOM counts are known-owner counts
@@ -526,9 +616,9 @@ Web+native build, phase and bounded exogenous workload. Other context is
 a bounded marginal count per named dimension, not a cross-product or
 additional histogram fan-out. If a query needs an unavailable joint
 distribution, report unavailable, never synthesize it from marginals.
-Keep <=64 active primary series per page per aggregate window, including
-coverage/breach series. I/O and context detail are bounded separate
-scalar marginal cells (req-cm6m08), never cross-products of context.
+Keep <=64 active primary series **in total across client Providers** per
+page per aggregate window including coverage/breach series. I/O and
+context detail use bounded marginal cells (req-cm6m08), no cross-products.
 Keep <=64 pending detail cells and <=64 series per emitted resource
 envelope. Reserve capacity for coverage/breach, rotate other primary
 and detail source groups within the remaining cap. An opportunity
@@ -556,22 +646,24 @@ report totals; ordinary duration <=86400; fractions <=1; core-percent
 with explicit coverage, never a silently clamped pass. No process IDs,
 session IDs, URLs, content, per-object memory or raw native diagnostics
 cross this boundary. Use existing authenticated page epoch/sequence and
-immutable retry dedup; no persistent profiling identity. Controller admission uses a separate
-`client_resource_v1` instrument/label/unit allowlist (bytes `By`, counts/fractions `1`, CPU and
-duration seconds `s`, core-percent `%`), with resource-specific bounds
-without weakening the latency decoder; old
-Controllers do not admit it. Persist resource points in a separate
+immutable retry dedup; no persistent profiling identity. Core Controller
+admission uses a separate `client_resource_v1` release/capability and
+instrument/label/unit allowlist (By, 1, s, %) without weakening the
+latency decoder. Old Controllers do not admit it. Persist resource points in a separate
 Hawk-local size/time-rotated store or partition: 30 days, 1 MiB segments,
 8 MiB total; daily resource aggregate reports 90 days, 8 MiB total,
 1 MiB max/report. Keep separate bounded query scan/response budgets so
 resource evidence cannot consume latency's 16 MiB store, eviction budget, point
-window or scan deadline. Reports use the existing bounded Clio diagnostic
-surface (separate Client Resources section/query), not raw per-page queries.
+window or scan deadline. Reports use the unified Core Trace/Perf
+projection in the separate client-resource query lane, not raw page
+queries. Preserve producer revision, original monotonic covered
+duration/UTC basis, interval/coverage, exact buckets and verdicts; absence/disabled are lifecycle coverage, not metric
+zeros. Do not re-bin or synthesize a missing producer field.
 No external metric egress. Keep the existing overall transport body,
 age, retry and page-wide queue/flush bounds. Chunk summaries on the same
 idle turns: <=2 KiB per native summary, each resource request <=8 KiB
-body and total wire <=4 KiB per awake minute averaged over >=5min,
-including retries/envelope. Never exceed the existing 24 KiB hard
+body and **combined** wire <=4 KiB per awake minute averaged over >=5min
+across all Providers, including retries/envelope. Never exceed the existing 24 KiB hard
 transport body cap; no catch-up burst. Account coverage for each
 source, including missing/unobserved tails.
 
@@ -584,9 +676,9 @@ three-valid-reading medians whose middle sample timestamps are at least
 source/build/exogenous-workload cohort and >=12 valid readings, >=80%
 eligible opportunities sampled over that span; Controller admits aggregate
 verdicts only with >=80% observed delivery and complete, non-conflicting
-evidence. End the growth window on hidden/offline/admission/epoch/source
-or exogenous cohort change; do not count invisible intervals or reset
-because retained memory grew. Insufficient span/coverage is
+evidence. End the growth window on hidden/offline/admission/epoch/source,
+exact Provider release/adapter or exogenous cohort change; exclude
+invisible intervals and never reset because retained memory grew. Insufficient span/coverage is
 unknown/observed. Only send fixed growth class (within/breach/unknown)
 and coverage, not exact raw values.
 
@@ -596,10 +688,9 @@ consecutive valid eligible readings exceed its steady hard footprint
 ceiling; reset the streak/latch on non-breach, missing/skip or cohort
 change. A verified macOS native_webcontent_footprint alone or nonoverlapping
 self+WebContent lower-bound sum (native_partial_footprint) exceeding
-Desktop thresholds proves a
-breach/2x escalation even with unavailable shared helpers; a partial
-measurement never certifies a whole-client pass. Similarly, a reliable growth breach or a measured peak above its
-hard peak ceiling triggers triage. iOS app memory-warning and WebContent
+Desktop thresholds proves a breach/2x escalation even with unavailable
+shared helpers; partial never certifies a whole-client pass. Reliable
+growth or measured peak above its hard ceiling triggers triage. iOS app memory-warning and WebContent
 termination are separate events (not necessarily OOM); macOS global
 pressure alone is advisory. Approximate live Blink heap is advisory:
 a page-local three-reading consecutive streak >512 MiB, observed sample
@@ -610,8 +701,8 @@ footprint ceiling (Desktop >1,536 MiB; mobile >768 MiB; native self
 allowed idle flush, no hot-path network request.
 Aggregated percentile claims require valid complete cohorts and >=20 samples,
 not pooled engines or incomplete evidence. Do not turn a missing tail into
-a pass. Expose coverage, current/peak, trend, source limits and budget status
-in existing Info and the unified Trace/Perf UI and bounded MCP diagnostics,
+a pass. Expose source limits, coverage/current/peak/trend/budget verdict
+and installation/activation/health in Info, unified Trace/Perf and bounded MCP,
 not a second client dashboard. Correlate client/server/host populations by
 common time window, loaded build, platform and closed workload context;
 no page/session/connection identity in metric series and no reconstruction
@@ -621,7 +712,7 @@ of an exact connection from time overlap. Unknown is visible; no automatic reloa
 
 ### ADDED req-cm6m05: Memory verification prevents regression without flaky CI
 
-Block `just check-compact` through deterministic CI tests of byte/entry
+Core correctness is not optional. Block `just check-compact` through deterministic CI tests of byte/entry
 admission, eviction/lifetime ownership, late completion, balanced observer/
 editor/socket/URL release and exact durable recovery. Drive at least 100
 repeat cycles against fixed synthetic payload owners, with no growth in
@@ -659,8 +750,8 @@ Require physical iPhone/iPad and Desktop WebKit device workload acceptance
 in an isolated synthetic app/page lifetime (not signed-in production),
 including continuity and native pressure/termination observation. Simulator,
 Chromium and WebKitGTK shared-logic tests do not certify those devices.
-Field capture has the existing same-build quiet paired A/B overhead gate
-and live rollback; not valid merely because its cadence is low. Release
+Optional Provider field capture has the same-build quiet paired A/B
+overhead gate, all-disabled parity and live exact-release rollback; not valid merely because its cadence is low. Release
 only the affected components, Controller admission before Web emission;
 preserve exact complete gate/integration and native receipt boundaries.
 
@@ -671,7 +762,8 @@ preserve exact complete gate/integration and native receipt boundaries.
 CPU cost is cumulative **user + system CPU seconds** / monotonic elapsed
 wall seconds × 100; 100% is one logical core, may exceed 100% on multicore.
 Convert OS units explicitly. Pair only same process birth, generation,
-source/build and complete interval; reject negative/reset counters, sleep,
+source/build/exact Provider release and admission generation, complete
+interval; reject negative/reset counters, sleep,
 process replacement or mixed phase as unknown for phase-specific verdicts.
 Sample endpoint deltas, not instantaneous ps percentages or unrelated
 system load. Sum only unique attributable processes; never add native
@@ -706,7 +798,7 @@ the existing PERF-LAB/DEV/PROD contracts: no conversion of stalls or
 LoAF into OS CPU. Shared PWA/Safari without an attributable renderer
 gets proxy/device-flow verdict only, not a CPU pass.
 
-Field cumulative deltas may span streaming. Phase-pure verdicts require
+Admitted optional Provider cumulative deltas may span streaming. Phase-pure verdicts require
 continuously same phase, known coverage and >=60s interval, from
 off-main-thread native safe endpoints using already verified identity
 (with no UI-thread lookup during streaming), or admitted idle endpoints.
@@ -726,7 +818,12 @@ continuous foreground intervals from OS reporting period.
 
 ### ADDED req-cm6m07: Observation overhead is itself a release budget
 
-No added sampling/serialization/DOM traversal/bridge call on input,
+When absent/disabled the optional Provider path is not invoked. The
+Core host offers no resource opportunity, no optional hooks/counters,
+observers, native subscribers, retention or flush work. Prove the
+all-disabled behavior/cost against the pre-extension baseline; existing
+Core correctness/self-healing and responsiveness accounting remains.
+When admitted, no sampling/serialization/DOM traversal/bridge call on input,
 scroll, IME, streaming or navigation hot paths. Only bounded O(1)
 counts and existing-operation timestamp/byte-length accounting in
 already-executing owners may be needed; where a duration needs a clock
@@ -743,25 +840,29 @@ interval (5,10,20,40 minutes max); reset gradually after two quiet
 eligible opportunities. Explicitly label backoff/skips, no catch-up burst.
 Unsupported expensive memory APIs or unbounded DOM/LoAF capture stay off.
 
-Deterministic counts: one sample/read in flight, <=20 opportunity records
-per source and fixed enums, no more than existing idle callbacks/flushes,
+Across **all** client Providers: one sample/read in flight, <=20
+opportunity records per source and fixed enums, no more than existing idle callbacks/flushes,
 no production DOM traversal. The existing admitted LoAF owner may keep
 at most 32 newest bounded scalar summaries with dropped counter;
 resource reads at idle, no stale buffered reread, no raw entries or
 new observer on independent resource-only pages. At most 32 sanitized
-native report/event summaries and 64 KiB total in a native-local queue,
+native report/event summaries and 64 KiB total in an admitted
+native-Provider-local queue (none while absent/disabled),
 max age seven days, partition by admitted scope/build and opaque local
 principal/dataset generation issued only on live trusted main-frame
 admission; on overflow retain
 explicit dropped counts, no duplicate replay or orphaned raw report.
 Bind delivery to live authorized page/principal, clear on sign-out/
-dataset change or disabled scope; queued offline/old principal data
+dataset, exact Provider release/adapter change, disable or uninstall;
+queued offline/old principal data
 cannot cross into another principal. An OS report spanning an unknown
 or changed principal/admission interval is not attributed to the newly
 signed-in owner: omit it from principal-scoped upload and mark report
 coverage unavailable. Do not store raw lifecycle identity in telemetry. No raw diagnostics persist/upload.
 Reuse immutable submission and dedup receipts; bounded retry, no new
-background wake. A killed lifetime leaves an unknown tail.
+background wake. A killed/retired lifetime leaves an unknown tail; historical already
+admitted aggregates retain their old Provider revision until normal
+retention, never replay a retired generation.
 
 | Same-build observer cost (on minus off) | Target | Hard acceptance |
 | --- | ---: | ---: |
@@ -772,7 +873,10 @@ background wake. A killed lifetime leaves an unknown tail.
 | Additional synchronous localStorage writes on typing/scroll/stream paths | 0 | 0 |
 | Added long tasks >=50 ms, lost input/scroll anchors, blank/flicker, native UI/main-thread sampling during interaction | 0 | 0 |
 
-Prove paired same-build off/off control and off/on with >=5 paired trials and existing
+Prove all-disabled vs pre-extension parity (no resource sample/clock/
+callback/import/subscriber/queue/transport calls and baseline product
+state/effects), paired same-build off/off control and off/on with >=5
+paired trials, each source alone and worst combined allowed profile, and existing
 quiet-window browser gates on Chromium and WebKitGTK; include native
 macOS/iOS on physical devices, test sampling success, backoff/hidden,
 pressure and OS report availability separately, measure observer overhead
@@ -786,13 +890,15 @@ raise or cherry-picked rerun. Deterministic hard invariants (slice >=4ms,
 added long task, lost input/anchor, flicker, interaction sampling, added
 sync write) fail any trial. Invalid/noisy receipts rerun.
 Keep product resource verdict and observer overhead verdict distinct.
-No field activation before both valid existing timing A/B and resource
-overhead acceptance on its admitted platform/source; disable only the
+No field enablement before valid existing timing A/B and resource
+overhead acceptance on the platform/source and combined profile; disable only the
 offending source/scope if it fails, report coverage. Measure actual app experience, not only observer callback timing.
+Enforce declared per-Provider cost bounds intersected with the stricter
+combined page/shell caps above; a Plugin cannot multiply or loosen them.
 Include observer transport and native report-queue persistence in I/O
 accounting; no added probe request, no write of a raw sample series.
-At most one bounded <=256-byte sessionStorage epoch marker update per
-idle/lifecycle opportunity, no localStorage traffic from the observer.
+Diagnostic sessionStorage marker only for an admitted browser Provider: <=256
+bytes, at most one update per idle/lifecycle opportunity, no localStorage traffic from the observer.
 Native sanitized queue persistence <=64 KiB plus bounded envelope per
 accepted batch, at most one flush per five awake minutes, except no
 forced write on suspend/termination; unknown tail remains honest.
@@ -801,28 +907,31 @@ forced write on suspend/termination; unknown tail remains honest.
 
 ### ADDED req-cm6m08: Client I/O evidence uses passive ownership boundaries and common names
 
-**WebSocket and HTTP.** Measure application messages (not TCP/WebSocket
+**WebSocket and HTTP (optional generic browser Provider).** Beyond Core
+operational evidence, measure application messages (not TCP/WebSocket
 fragmentation or control frames the browser cannot observe), directions,
 known payload byte lengths and closed message categories at existing
 send/receive serialization/parse boundaries. Use only already known
 encoded bytes or binary byteLength; text UTF-16 weight if exact UTF-8
 length is unavailable. Separate measurements by closed byte kind:
 encoded_exact, logical_utf16, logical_known, estimated, unknown. Never
-combine exact encoded bytes with a UTF-16 proxy for a traffic verdict. No new encode, parse, clone,
-per-message allocation, packet capture or payload retention for metrics.
+combine exact encoded bytes with a UTF-16 proxy for a traffic verdict.
+No extra encode/parse/clone, per-message allocation or payload retention.
 Use fixed protocol category enum: lifecycle/control, heartbeat, bootstrap,
 session metadata, transcript/update, delivery/sync, tool/task, other;
-map only from already decoded known types, unknown to other. Observe
-existing application ping/pong/probe RTT, reconnect count, cause
-(offline, transport error, close, timeout, explicit reconnect, unknown),
-duration and bootstrap admitted bytes/time/completion; partial/failed
-bootstrap separate. No new probe, retry, reconnect or traffic for
-measurement. Sample existing pending send depth/known byte weight and
-WebSocket.bufferedAmount at safe idle turns; never count a sampled
-maximum as an actual peak or cap/drop a durable send to meet telemetry.
+map only from already decoded known types, unknown to other. Existing
+Core application-probe RTT, reconnect count/cause/duration, delivery/
+bootstrap readiness/failure evidence remains independently available
+and is a read-only projection, not a resource Plugin producer. The
+optional Provider adds resource payload counts/byte weights and
+actual scoped bootstrap size/time distribution where not already
+provided by Core, with partial/failed bootstrap separate. No duplicate
+Core instrument, probe, retry or traffic. Sample existing pending depth/
+known byte weight and WebSocket.bufferedAmount at idle; never escalate a
+sampled max to an actual peak or cap/drop durable sends for telemetry.
 
-Reuse the existing passive Resource Timing PerformanceObserver owner
-(bandwidth.ts); do not add another observer. Live resource admission
+Admitted generic browser Provider: reuse the passive Resource Timing
+PerformanceObserver owner (bandwidth.ts), never add another observer. Live resource admission
 and trusted principal/dataset generation gate its resource branch,
 independent of existing bandwidth behavior. At a safe callback boundary
 classify at most 32 entries into a bounded scalar ring (<=32 summaries,
@@ -851,8 +960,9 @@ clientId and an opaque live principal/dataset generation, with SW epoch
 and monotone sequence for exact-once delta dedup. Only bind/harvest via
 already occurring owner/control exchanges, never a new SW wake or
 per-fetch page message solely for telemetry. Return only that matching
-page generation's counters once; no other tab or newly signed-in page
-can read them. Sign-out/rebind fences old generation; lost termination,
+page/Provider generation's counters once; no other tab/principal can
+read them. Sign-out/rebind/disable/expiry fences old generation without
+waking a dormant worker; lost termination,
 eviction or retry evidence is partial/unknown, not zero. No persisted raw
 SW counts or global counters replayed across principals. If safe existing
 attribution/harvest is unavailable, source is explicitly unavailable.
@@ -860,28 +970,30 @@ CacheStorage size from existing manifest/size metadata or supported
 storage estimate usageDetails.caches (origin-shared advisory, never
 summed per page), not body reads/cache walks.
 
-**Browser storage.** Measure localStorage writes/count, logical UTF-16 key/value bytes
+**Browser storage (optional generic browser Provider).** Measure localStorage writes/count, logical UTF-16 key/value bytes
 and synchronous duration around actual Matrix-owned set/remove operations
-through a scoped shared wrapper, not Storage.prototype monkey-patching.
+through an admitted optional hook on the scoped shared owner, not
+Storage.prototype monkey-patching. Disabled/absent selects the original
+operation, with no optional timing/count/serialization.
 No value/key contents or extra serialization; declared migrated callers
 only, other callers explicitly partial/unavailable, never inferred zero. Measure IndexedDB transaction count, known logical
 read/write bytes (unknown if no cheap existing length), admission wait
-and native terminal complete/abort/error latency by mode (readonly/readwrite/other) and closed owner class
-(draft, outbox/queue, replica, document, preferences/cache, other).
-Outcome/failure enum complete, aborted, blocked/open_failed,
-request_failed, quota, unavailable, unknown; no arbitrary exception text. Do not use IDB request success as commit evidence, add an
+and terminal latency by mode (readonly/readwrite/other) and owner
+(draft, outbox_queue, replica, document, preferences_cache, other).
+Outcome enum complete, aborted, blocked, open_failed, request_failed,
+quota, unavailable, unknown. Do not use IDB request success as commit evidence, add an
 await within a transaction, retry a committed mutation, weaken the
 strict outbox barrier or introduce a new connection/lease. Use the
-existing state-sync-idb owner terminal path (req-rp93va, req-2gefm1,
-req-4hwrbe, req-z9prpc); failures mapped to closed categories, no raw
-exception. Distinguish browser owner bytes from OS physical I/O.
+state-sync-idb terminal path (req-rp93va, req-2gefm1, req-4hwrbe,
+req-z9prpc); no raw exception or confusion with physical OS I/O.
 Offer storage.estimate() at most once per 30 awake minutes in an
 already admitted idle slice, one read in flight; usage/quota are disk
 estimates, not RAM. OPFS if used: existing owned read/write operation
 counts, known bytes and completion/error, no new OPFS store, scans,
 benchmark or background writes. Report unsupported/not-used explicitly.
 
-**Native/platform.** Extend the same macOS rusage V4 snapshot for
+**Native/platform (optional native Providers).** Extend the admitted
+macOS adapter's same rusage V4 snapshot for
 verified app and WebContent identities with ri_diskio_bytesread/
 ri_diskio_byteswritten (OS-accounted cumulative bytes, not logical
 IDB or HTTP bytes); separate shared GPU/Networking and unavailable
@@ -933,11 +1045,12 @@ The shared checked-in dictionary is
 `contracts/resource-telemetry-instruments.json`: common standard rows
 once, disjoint client/server custom rows, one coordinated integration
 writer (server-resource owner after both approved tables), no duplicate
-registry. Standard rows share quantity/kind/unit, with allowed
+registry and no independent client emission/transport. Standard rows
+share quantity/kind/unit, with allowed
 producer/transport temporality explicit (never interpret cumulative
 server values as client deltas). Client resource lane emits actual
 standard process.cpu.time, process.disk.io, process.network.io only as
-matching fenced delta Sums
+matching fenced delta Sums for an admitted native Provider
 where OS measurement supports them. The canonical Apple footprint
 source maps to a client-specific delta Histogram (not a raw standard
 gauge). Derived/self/WebContent/lower-bound/proxy populations stay
@@ -952,7 +1065,7 @@ rows use OS report interval/build scope, not page sampling intervals.
 
 | Exact prefix | Delta monotonic Sum (unit) | Delta Histogram (unit) |
 | --- | --- | --- |
-| matrix.client.ws. | payload.bytes (By), messages (1), reconnect.cause.count (1) | backlog.bytes (By), backlog.messages (1), bootstrap.bytes (By), rtt (s), bootstrap.duration (s) |
+| matrix.client.ws. | payload.bytes (By), messages (1) | backlog.bytes (By), backlog.messages (1), bootstrap.bytes (By), bootstrap.duration (s) |
 | matrix.client.http. | — | transfer.bytes, encoded_body.bytes (By), phase.duration (s) |
 | matrix.client.cache. | requests (1) | storage.bytes (By) |
 | matrix.client.storage.local.write. | bytes (By), count (1) | duration (s) |
@@ -971,15 +1084,18 @@ rows use OS report interval/build scope, not page sampling intervals.
 Use native-report size/latency histograms only with supplied matching
 values/buckets; report statistic (e.g. peak versus average) remains
 distinct. Do not invent exact extrema or redistribute incompatible OS
-buckets to pass a percentile. Only one canonical projection per signal.
+buckets to pass a percentile. One canonical projection per signal.
 
-Legacy `cowboy.client.websocket.reconnects` ({event}) and
-`cowboy.client.websocket.reconnect.duration` (s) remain their one
-existing producer/source; expose in resource queries by compatible
-read-only projection. Do not emit duplicate reconnect count/duration
-under new names, add only the closed cause breakdown, never sum it
-with the legacy total. If legacy evidence is unavailable, show unknown;
-instrument migration needs a separately reviewed versioned change.
+Core `cowboy.client.websocket.reconnects` ({event}, existing reason
+dimension), `cowboy.client.websocket.reconnect.duration` (s), admitted
+probe RTT log (`websocket_probe_succeeded.duration_ms`) and connection/
+delivery/stall/bootstrap evidence stay with their original owners
+whether or not a Provider is present. The existing probe-duration call
+has no admitted histogram in web/src/otel.ts; do not invent one. Resource/Trace/Perf queries
+consume compatible read-only projections; no new reconnect cause,
+count, duration or RTT producer. Do not sum a projection with its
+original. If a legacy source lacks a field, mark unavailable rather
+than adding a required Core metric here. Migration needs its own review.
 For native disk interval bytes where public iOS rusage bytes unavailable,
 emit only supported actual block operation counts (direction separate),
 not guessed bytes. MetricKit disk.logical_write.bytes is logical writes,
@@ -991,15 +1107,16 @@ unsupported), no invented scalar fraction.
 Common resource attributes: service.name, service.version, os.type
 and closed matrix.component (client/controller/machine/worker/host),
 matrix.resource.source and matrix.resource.coverage (complete/partial/
-unsupported/unknown), plus shared standard cpu.mode and I/O direction
-where applicable. Client-only attributes use the matrix.client. prefix:
+unsupported/unknown for observations; Core Provider absence/disable
+coverage separate), plus standard cpu.mode and I/O direction where
+applicable. Client-only attributes use the matrix.client. prefix:
 surface, container, engine, build, native_build, workload (closed enums
 in req-cm6m04), byte_kind (defined above where estimates may coexist),
 statistic (current/observed_peak/os_peak/report_average), process_role
 (shell/webcontent/gpu_shared/network_shared for actual process counters).
-Coverage event kinds are opportunity/observed/skipped/unsupported/
-dropped/refused/acked/unknown_tail/breach/growth/context; closed reasons
-include busy/backoff/hidden/offline/disabled/unsupported/identity_changed/
+Client coverage events: opportunity/observed/skipped/unsupported/
+dropped/refused/acked/unknown_tail/breach/growth/context; reasons
+busy/backoff/hidden/offline/disabled/unsupported/identity_changed/
 overflow/expired/transport/lifetime_ended/unknown. Context counts carry
 only the named closed dimension/value, not identity. No per-process PID
 or per-session user metric label.
@@ -1009,8 +1126,8 @@ aggregate instruments with a fixed canonical source/metric enum.
 Primary I/O series are per instrument/source and primary cohort, not
 per detail combination. Bounded detail cells: WS payload bytes and
 message counts jointly direction x 8 known categories (<=32 cells);
-reconnect cause count (<=6), HTTP request class/protocol/phase as
-separate marginals only (phase total/dns/connect/tls/request/ttfb/response;
+HTTP request class/protocol/phase as separate marginals only
+(phase total/dns/connect/tls/request/ttfb/response;
 no class x phase x protocol product), SW/HTTP cache outcome marginals,
 IDB mode/owner/outcome separately. Keep two small successful IDB duration
 cohorts for the field triage budget (readonly/readwrite, known <=4 KiB),
@@ -1018,15 +1135,12 @@ no cross-product with owner/outcome. Rotate WS byte-kind populations
 separately inside the detail cap; never multiply the 32 cells by every
 context dimension. Emit closed counters/phase histograms with explicit
 detail dimension, never invent joint distributions or add marginals to
-primary totals. One detail group per harvest, rotated with bounded
-accumulators, <=64
-pending detail cells across groups and <=64 series per envelope;
+primary totals. Rotate one detail group per harvest within <=64 pending
+detail cells across groups and <=64 series/envelope;
 coverage of omitted groups is explicit. Worst-case wire-size and
 fair rotation tests must prove the <=8KiB body / <=4KiB per awake
-minute observer cap, never silently overflow the latency lane. Retain
-one name/type/unit/label registry across client/Server; if the other
-task changes a shared name, coordinate before integration, never ship
-two meanings under one name. This change does not publish host telemetry.
+minute observer cap without displacing latency. Keep the one shared
+registry; coordinate any shared naming delta. No host telemetry here.
 
 **Initial I/O budgets and workload.** These are proposed resource
 engineering ceilings, not guarantees on arbitrary networks/storage.
@@ -1059,8 +1173,8 @@ cadences; size/stress cohorts separate. Explicit send/save/durable
 transactions always take precedence; never throttle, coalesce across
 commit barrier, drop authored data or skip work just to meet a budget.
 Lab nonzero pending send after a known online ready fixture settles
-fails/attribution, not a discard. Field quiescent-idle intervals require
-continuously visible, admitted, online+socketReady, zero active agents/
+fails/attribution, not a discard. Optional field quiescent idle requires
+visible, enabled/admitted, online+socketReady, zero active agents/
 bootstrap/reconnect/user-edit/stream for >=5 awake minutes; distinguish
 from idle-with-background-work. Independently for each metric, three
 consecutive valid intervals (normalized awake minutes) above 64 KiB
@@ -1079,11 +1193,126 @@ and p95 >50ms trigger advisory persistence triage.
 Unknown mode/size/coverage resets; failures are separately counted,
 never replayed. Network RTT/HTTP/MetricKit/disk I/O on uncontrolled
 devices are advisory cohorts with coverage and trend, not arbitrary
-latency guarantees. Report all
-valid I/O sources and gaps in Info/Clio alongside memory, CPU and
-observer cost; no separate unbounded series or external client export.
+latency guarantees. Report I/O and lifecycle/coverage gaps with memory,
+CPU and observer cost in unified Trace/Perf/Info; no external export.
 
 - Verified-by: manual:planned — deterministic message/storage/transaction/SW owner accounting with absence/coverage, no payload retention, native API compatibility and quiet paired CPU/I/O overhead acceptance.
+
+### ADDED req-cm6m09: Client resource observation is an optional signed Provider binding
+
+Use the one shared typed resource-evidence Provider interface/lifecycle
+from chg-5h0k2d (Core owner). This client package supplies separate
+signed Plugin families under plugins/* with exact version/component
+dependencies, supported platforms, closed source/capability/instrument
+references, adapter ABI compatibility, declared cost limits and
+explicit selection/enable/health. The client package uses the data-only typed-host-adapter variant of
+the common Plugin contract as binding policy; no downloadable page script,
+general Plugin runtime or native dynamic library. A resource source is
+not a TelemetryBackend or Agent Provider. Core is the installation/signature/Catalog/compatibility authority; no second client installer,
+unverified embedded fallback or implicit enrollment.
+
+| Optional client Plugin family | Admitted client sources | Adapter boundary |
+| --- | --- | --- |
+| resource-client-web | owned payload/owner counts, WebKit recovery candidates, logical WS/HTTP/cache/localStorage/IDB/OPFS/storage estimates and browser network context beyond Core | shared browser adapter at existing owner boundaries, lazy optional module |
+| resource-client-blink | optional Blink heap/agent memory and additional bounded LoAF detail | compatible Blink adapter, consume existing Core LoAF owner only; no separate observer if Core owner absent |
+| resource-client-macos | shell/verified owned WebContent footprint, CPU and OS I/O, available native context/shared coverage | directly distributed notarized native adapter, capability-checked SPI restricted to that build |
+| resource-client-ios | public self footprint/headroom/CPU/I/O, termination diagnostics, MetricKit and native context | public iOS/iPadOS statically linked adapter, no WebContent PID/private SPI |
+
+These proposed first-party package IDs and client adapter ABI are bound
+to the agreed Core contract. Exact supported client surfaces/container/
+engine/native platform/build/adapter closure is not a fabricated Machine
+inventory. None is a mandatory built-in active Provider.
+Generic Web and Blink may be selected independently on compatible
+surfaces, as may either native package. Each exact source has one owner;
+shared native context is not also emitted by the browser counterpart.
+Core operational telemetry (including existing frontend responsiveness,
+connection/reconnect/delivery, liveness/backpressure/recovery and typed
+failure signals) and correctness bounds need none. Client contracts
+never change Controller/worker runtime authority or install a Machine
+Plugin on a browser. Keep the existing user-triggered legacy Info
+inspection separate from optional continuous observation.
+
+The Web host contains only typed hooks, lifecycle dispatch and the
+shared delivery surface. Provider-specific adapter implementation lives in versioned
+Plugin-owned components/packages, not initial Core JS execution. Web adapter code is loaded lazily only from an immutable
+artifact already bound to the trusted Web build/approved adapter ABI;
+the signed Plugin selects capabilities/limits, never a URL or code to
+execute. A shared capability may use an existing Core owner without
+adding a new capture loop. Browser page APIs require trusted host
+primitives; a signed manifest is not permission for arbitrary JS/DOM,
+storage, network or process access. If a new measurement requires a
+new host primitive or incompatible adapter code, ship a compatible
+exact Web release first; do not pretend a data-only upgrade installs it.
+
+Apple adapter code stays inside the exact signed app: thin Wry/Tauri
+loader has no general extension runtime and iOS diagnostics must use
+app-contained reviewed code. The declared capability and behavior must
+be part of the native release/review, not hidden remote feature code. Compile separate platform adapters as
+dormant closed capability modules, without automatic initialization,
+listeners, timers, sampling, MetricKit subscription, queue or bridge
+work; disclose dormant code size/footprint in acceptance. Enable through
+the same signed Provider agreement and trusted
+main-frame host binding, not by a different native preference or an
+app launch. macOS SPI symbols/selection are excluded from iOS/App
+Store artifacts. The trade-off: new adapter APIs/code need a compatible
+native release; compatible signed Plugin installation, configuration,
+enable, disable, upgrade/rollback and uninstall do not require another
+Core/native release. Never download code to work around this limit.
+
+Core stages/verifies the exact signed package and component/ABI
+readiness under the existing lifecycle. Install-time validation may
+check artifact and capability metadata, never sample the client.
+Controller resolves installed compatible capability before a live admission; project a closed Provider binding to the eligible
+loaded Web/native build only through the shared host interface. Native
+bridge validates a trusted Core-issued live grant and loaded adapter; a
+page-supplied enable flag, release string or PID is not authority. If the
+shared proof is unsupported, source unavailable rather than a second
+native authentication/transport path. Descriptor cannot broaden Core authority,
+scope, sampling budget, retention or destination. Missing/old ABI,
+uninstalled, disabled or unsupported source has explicit coverage
+state; health checks on the absent/disabled path are selection/readiness
+metadata only, never OS sample. Only active compatible Provider sources
+get an aggregate grant and attach owner hooks. Activation is revocable
+and fenced by release, capability, live principal/dataset, page/native
+lifetime and admission generation/expiry. Offline or cached status
+cannot renew a grant; Controller rejects retired generations before
+late upload. On disable/uninstall/upgrade/rollback/sign-out/incompatible
+reload/authority loss, revoke first, detach hooks, release optional
+listener/delegate/subscription/buffer/queue ownership and cancel/join
+sampling. If a read cannot stop immediately, fence its late completion
+and keep replacement admission closed until settled; unresolved health,
+not overlap or stopping the user's app. Never change durable authored
+data, delivery or recovery. Already
+admitted historical aggregates remain revision-scoped and expire by
+normal retention, no retired-generation replay. No extra sampler,
+scheduler, network sink, credential or Plugin-selected PID/path/URL.
+
+Each package declares its fixed source set, minimum sample interval
+(>=5min; slower where specified), maximum bounded cells/in-flight work
+and measured CPU/memory/slice/wire cost allowances, subject to the
+combined caps in req-cm6m04/07. Core clamps simultaneous grants to its aggregate hard caps and current
+policy; reduce/rotate sources if declarations would exceed them; a signed release cannot raise limits or bypass the idle owner.
+Admission failure/health backoff degrades coverage, not Core operation.
+Source capability and release/adapter proof are testable via the common
+typed discovery/health projection; the unified Trace/Perf shell
+renders not_installed/disabled/incompatible/unsupported without value
+or budget verdict. No resource sampling, clock, transport, added
+persistence or module load when all Providers absent or disabled.
+
+Require deterministic install/enable/disable/update/rollback/uninstall
+and stale-generation/uncertain-stop tests, old/new Controller/Web/native combinations,
+per-source and all-off zero-sampling invariants (including legacy
+latency/connection/recovery), exact signature/component/ABI validation
+and receipts per req-5r8c2a/b/c/e/g. Enable an already-compatible
+signed Provider on the same Core build; prove no release/restart was
+needed. Build/release acceptance preserves native conformance and
+physical device receipts (req-n9s003/06/07). Core extension interface,
+Catalog kind/SDK compatibility and shared UI/query are the companion
+Core change's responsibility; no independent redefinition here.
+
+- Verified-by: manual:planned — signed Plugin lifecycle/compatibility,
+  all-off/pure-Core parity, activation generation fence, exact Web and
+  native adapter receipt tests, per-provider/combined A/B/device evidence.
 
 ## Design review disposition
 
@@ -1109,11 +1338,13 @@ and native report units; principal-fenced SW/Resource Timing ownership;
 fixed typing cadence and unchanged persistence barrier; and exact
 field idle/IO streak eligibility. Shared registry writer and Clio
 presentation ownership separately coordinated. No second confirmation
-loop. This is a revised draft,
-not Owner approval or a second review verdict.
+loop. These dispositions apply to the superseded mandatory-architecture
+draft. The new optional signed-Provider boundary requires the one
+owner-requested Neon High re-review after interface agreement. No prior
+review is acceptance of this revision.
 
 ## Verification
 
 - Verified-by: check:check-compact
 - Verified-by: manual:planned — same-build disabled/enabled Chromium and WebKitGTK quiet A/B; physical mobiles and macOS native/Browser footprints separately.
-- Verified-by: manual:planned — check live memory/CPU/I/O coverage, resource counters and breach/growth alerts for loaded Web/native builds over ordinary usage; no claim of full coverage without evidence.
+- Verified-by: manual:planned — signed Provider install/enable/disable/update/rollback/uninstall receipts on compatible builds, all-off baseline parity, live admitted memory/CPU/I/O coverage and alerts for loaded Web/native builds; no claim of full coverage without evidence.
