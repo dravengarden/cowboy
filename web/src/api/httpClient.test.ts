@@ -1,9 +1,11 @@
-import { test } from "bun:test";
+import { spyOn, test } from "bun:test";
 import assert from "node:assert/strict";
 import { apiFetchJson, apiParseJson, createHttpClient } from "./httpClient";
-import type { UiTelemetryFields } from "../uiTelemetry";
+import { UiTelemetryClient, type UiTelemetryFields } from "../uiTelemetry";
 import { latestBundleRecoveryUrl } from "../moduleRecovery";
 import { hibernateSession } from "../sessionHibernate";
+import { updateMachineMaintenanceRaw } from "./sessionApi";
+import { issueMachineEnrollmentRaw, readMachineEnrollmentResponse } from "./machineApi";
 
 test("records_typed_http_failures_by_kind", async () => {
   let response: Response | Error = new Response("bad", { status: 503 });
@@ -125,4 +127,49 @@ test("product_body_and_status_only_consumers_record_one_terminal_outcome", async
   assert.equal(records.length, 4);
   assert.equal(records[3]?.completed, false);
   assert.equal(records[3]?.fields.kind, "http");
+
+  // Exercise the actual product adapters, not a transport substituted for
+  // their body/status completion choice. No real request is sent.
+  const wireReplies = [
+    new Response("{unreadable"),
+    new Response("", { status: 200 }),
+    new Response('{"enabled":true}'),
+    new Response('{"token":"fixture","machine_id":"fixture","display_name":"Fixture","expires_in_seconds":60}'),
+  ];
+  const wire = spyOn(globalThis, "fetch").mockImplementation(async () => wireReplies.shift()!);
+  const reported = spyOn(UiTelemetryClient.prototype, "record").mockImplementation(() => {});
+  try {
+    const malformed = await updateMachineMaintenanceRaw("fixture", { enabled: true });
+    await assert.rejects(apiFetchJson(malformed));
+    const empty = await issueMachineEnrollmentRaw({});
+    const emptyOutcome = await readMachineEnrollmentResponse(empty).then(
+      () => "accepted",
+      (cause: unknown) => cause instanceof Error ? cause.message : "unknown error",
+    );
+    const beforeGood = reported.mock.calls.length;
+    const maintenance = await updateMachineMaintenanceRaw("fixture", { enabled: true });
+    const afterMaintenanceHeaders = reported.mock.calls.length;
+    assert.deepEqual(await apiFetchJson(maintenance), { enabled: true });
+    const enrollment = await readMachineEnrollmentResponse(await issueMachineEnrollmentRaw({}));
+    assert.equal(enrollment?.token, "fixture");
+    assert.deepEqual({
+      outcomes: reported.mock.calls.map(([, , code, , fields]) => [code, fields?.kind]),
+      emptyOutcome,
+      beforeGood,
+      afterMaintenanceHeaders,
+    }, {
+      outcomes: [
+        ["network.http_failed", "parse"],
+        ["network.http_failed", "parse"],
+        ["network.http_completed", "completed"],
+        ["network.http_completed", "completed"],
+      ],
+      emptyOutcome: "Enrollment token missing",
+      beforeGood: 2,
+      afterMaintenanceHeaders: 2,
+    });
+  } finally {
+    reported.mockRestore();
+    wire.mockRestore();
+  }
 });

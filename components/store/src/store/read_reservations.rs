@@ -168,9 +168,34 @@ impl Store {
             primary: self,
         }
     }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn close_control_reads_for_test(&self) {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            panic!("file-backed SQLite fixture required");
+        };
+        db.reservations
+            .as_ref()
+            .expect("file-backed read reservations")
+            .control
+            .pool
+            .close()
+            .await;
+    }
 }
 
 impl ControlReads<'_> {
+    pub async fn browser_device_key(
+        &self,
+        cookie: &str,
+        token_hash: &str,
+        now_ms: i64,
+    ) -> Result<Option<String>> {
+        self.0
+            .run(self.0.store.browser_device_key(cookie, token_hash, now_ms))
+            .await
+    }
+
     pub async fn user_by_id(&self, id: &str) -> Result<Option<ProductUser>> {
         self.0.run(self.0.store.user_by_id(id)).await
     }

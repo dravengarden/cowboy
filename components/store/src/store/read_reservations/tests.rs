@@ -10,6 +10,8 @@ use std::time::Duration;
 
 const USER: &str = "0123456789abcdef0123456789abcdef";
 const SESSION: &str = "reserve-fixture";
+const BINDING_COOKIE: &str = "cowboy_user";
+const BINDING_KEY: &str = "fixture-browser-key";
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -106,6 +108,16 @@ impl Fixture {
             id_token_ciphertext: None,
         };
         store.insert_user_session(&cookie).await.unwrap();
+        store
+            .bind_browser_device(
+                BINDING_COOKIE,
+                &cookie.token_hash,
+                BINDING_KEY,
+                cookie.created_at_ms,
+                cookie.expires_at_ms,
+            )
+            .await
+            .unwrap();
         let token = ProductApiToken {
             id: "abcdef0123456789abcdef0123456789".into(),
             user_id: USER.into(),
@@ -151,6 +163,36 @@ impl Fixture {
 
     async fn read_control(&self) {
         let read = self.store.control_reads();
+        let before_expiry = self.cookie.created_at_ms;
+        assert_eq!(
+            read.browser_device_key(BINDING_COOKIE, &self.cookie.token_hash, before_expiry)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(BINDING_KEY)
+        );
+        for (cookie, hash, now) in [
+            (
+                "cowboy_admin",
+                self.cookie.token_hash.as_str(),
+                before_expiry,
+            ),
+            (
+                BINDING_COOKIE,
+                self.token.token_hash.as_str(),
+                before_expiry,
+            ),
+            (
+                BINDING_COOKIE,
+                self.cookie.token_hash.as_str(),
+                self.cookie.expires_at_ms,
+            ),
+        ] {
+            assert_eq!(
+                read.browser_device_key(cookie, hash, now).await.unwrap(),
+                None
+            );
+        }
         assert_eq!(
             read.user_by_id(USER).await.unwrap().as_ref(),
             Some(&self.user)
@@ -333,6 +375,18 @@ async fn sqlite_read_reservation_open_recycle_and_independent_admission() {
         assert!(
             tokio::time::timeout(
                 Duration::from_millis(80),
+                f.store.browser_device_key(
+                    BINDING_COOKIE,
+                    &f.cookie.token_hash,
+                    f.cookie.created_at_ms
+                ),
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(80),
                 f.store.load_restore_tail(SESSION, 1)
             )
             .await
@@ -371,13 +425,10 @@ async fn sqlite_read_reservation_open_recycle_and_independent_admission() {
     held.release().await;
 }
 
-#[tokio::test]
-async fn sqlite_read_reservation_freshness_and_failure_are_not_fallbacks() {
-    let f = Fixture::open().await;
+async fn commit_disable_and_remove_references(f: &Fixture, now: i64) {
     let mut tx = sql::immediate(f.pool(), "fixture::uncommitted")
         .await
         .unwrap();
-    let now = chrono::Utc::now().timestamp_millis();
     sql::query("UPDATE users SET disabled_at_ms=?1 WHERE id=?2")
         .bind(now)
         .bind(USER)
@@ -390,10 +441,30 @@ async fn sqlite_read_reservation_freshness_and_failure_are_not_fallbacks() {
         .execute(&mut *tx)
         .await
         .unwrap();
+    sql::query("DELETE FROM browser_device_bindings WHERE cookie_name=?1 AND token_hash=?2")
+        .bind(BINDING_COOKIE)
+        .bind(&f.cookie.token_hash)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     f.read_control().await;
     f.read_content().await;
     sql::commit(tx).await.unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_read_reservation_freshness_and_failure_are_not_fallbacks() {
+    let f = Fixture::open().await;
+    let now = chrono::Utc::now().timestamp_millis();
+    commit_disable_and_remove_references(&f, now).await;
     let reads = f.store.control_reads();
+    assert_eq!(
+        reads
+            .browser_device_key(BINDING_COOKIE, &f.cookie.token_hash, now)
+            .await
+            .unwrap(),
+        None
+    );
     assert_eq!(
         reads
             .user_by_id(USER)
@@ -520,5 +591,14 @@ async fn sqlite_read_reservation_memory_and_explicit_read_only_keep_one_handle()
     assert_eq!(
         reader.control_reads().user_by_id(USER).await.unwrap(),
         Some(f.user)
+    );
+    assert_eq!(
+        reader
+            .control_reads()
+            .browser_device_key(BINDING_COOKIE, &f.cookie.token_hash, f.cookie.created_at_ms)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(BINDING_KEY)
     );
 }

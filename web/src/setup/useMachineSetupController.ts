@@ -1,6 +1,10 @@
-import { apiParseJson, apiFetchText, apiAcceptStatus } from "../api/httpClient";
+import { apiFetchText, apiAcceptStatus } from "../api/httpClient";
 import { useEffect, useState } from "react";
-import { issueMachineEnrollmentRaw, revokeMachineEnrollmentRaw } from "../api/machineApi";
+import {
+  issueMachineEnrollmentRaw,
+  readMachineEnrollmentResponse,
+  revokeMachineEnrollmentRaw,
+} from "../api/machineApi";
 import { useProductAuth } from "../auth/ProductAuthGate";
 import { useStoreSelector } from "../store";
 import { needsMachineSetup } from "./machineReady";
@@ -56,19 +60,7 @@ export function useMachineSetupController() {
       },
       body: JSON.stringify(name ? { display_name: name } : {}),
     })
-      .then(async (response) => {
-        const text = await apiFetchText(response, true);
-        if (!response.ok) throw new Error(text || response.statusText);
-        if (!text) apiAcceptStatus(response);
-        return text
-          ? (apiParseJson(response,text) as {
-              token: string;
-              machine_id: string;
-              display_name: string;
-              expires_in_seconds: number;
-            })
-          : null;
-      })
+      .then(readMachineEnrollmentResponse)
       .then((body) => {
         if (!body?.token) throw new Error("Enrollment token missing");
         setIssued({
