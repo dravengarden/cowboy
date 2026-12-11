@@ -71,3 +71,19 @@ test("only memory.mjs imports the memory client package in a Provider runtime", 
     }
   }
 });
+
+test("standard Claude launches always disable native automatic memory", () => {
+  // Zion is the only long-term memory. The launcher must force the switch
+  // after the inherited environment, independent of whether Zion opens.
+  const source = readFileSync(
+    new URL("../plugins/claude-code/runtime/launch.mjs", import.meta.url),
+    "utf8",
+  );
+  const block = source.match(/const environment = \{\n\s+\.\.\.process\.env,\n([\s\S]*?)\n\s+\};/);
+  assert.ok(block, "launcher environment block not found");
+  assert.match(block[1], /^\s+CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",$/m);
+  assert.doesNotMatch(block[1], /\.\.\.process\.env/);
+  const rest = source.slice(block.index + block[0].length);
+  assert.doesNotMatch(rest, /CLAUDE_CODE_DISABLE_AUTO_MEMORY/);
+  assert.doesNotMatch(source.slice(0, block.index), /CLAUDE_CODE_DISABLE_AUTO_MEMORY/);
+});
