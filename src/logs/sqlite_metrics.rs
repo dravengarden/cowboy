@@ -1561,7 +1561,7 @@ mod tests {
                                     freelist: primary.then_some(2),
                                     max_sampler_lag_ns: primary.then_some(400_000_000),
                                     max_runtime_queue_depth: primary.then_some(23),
-                                    max_reader_return_ns: (!primary).then_some(2000_000_000),
+                                    max_reader_return_ns: (!primary).then_some(2_000_000_000),
                                 },
                                 ..Default::default()
                             },
