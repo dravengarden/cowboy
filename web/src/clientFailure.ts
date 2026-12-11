@@ -17,6 +17,7 @@ export type ClientAction =
   | "clipboard"
   | "service_worker"
   | "native_bridge"
+  | "session"
   | "socket";
 export type ActionPhase =
   | "dispatch"

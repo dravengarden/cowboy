@@ -1,3 +1,4 @@
+import { clientCause, recordActionFailure } from "../clientFailure";
 import type React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SettingsProductFocus } from "../appSettings";
@@ -115,7 +116,7 @@ export function useAppDialogAndSplitterState(args: {
     }
     movedToTrash(session, trashItems({ sessions: [session.id] }), {
       onPinnedRefusal: () => setPendingDelete(sessionForPermanentDeleteFallback(session)),
-    });
+    }).catch((error) => recordActionFailure("delete", "ack", clientCause(error)));
   };
   const newSessionFolderRef = useRef<string | null>(null);
   const [pendingInfo, setPendingInfo] = useState<SessionMeta | null>(null);

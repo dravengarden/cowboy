@@ -143,6 +143,7 @@ fn bounded_path(fields: &Value, keys: &[&str]) -> String {
                 ],
                 "action" => &[
                     "send",
+                    "session",
                     "queue",
                     "steer",
                     "clear",
