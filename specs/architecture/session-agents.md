@@ -142,9 +142,12 @@ advance too.
 
 **Rule A.** The source agent must be fully stopped: its worker tree exit
 confirmed, every account stop or quiesce for it settled, and no admission
-held. The Machine journals the exit proof with the advance, and the
-Controller stores it with the retired agent. A retired agent is therefore
-permanently stopped.
+held. On a Direct Machine a settled exit receipt for the source's account
+is authoritative. Without one, the exit proof also covers predecessor-era
+workers (req-dx7e2a), and an adopted named worker settles its receipt as
+req-dx7e2b describes. The Machine journals the exit proof with the advance,
+and the Controller stores it with the retired agent. A retired agent is
+therefore permanently stopped.
 
 The Machine refuses an aborted operation, answers an exact replay with the
 same receipt, and answers pre-effect refusals distinctly. A committed
@@ -153,6 +156,10 @@ only the quiescence entries created by stops of the source agent.
 
 The Controller holds an asynchronous per-session advance reservation and
 persists the planned and stop-requested phases before writing the command.
+`AdvanceSessionAgent` requires the Direct era fence protocol; query and
+abort keep protocol 73. The Controller plans a new advance, and moves a
+planned advance to stop-requested, only on a Machine at that protocol or
+later; otherwise the plan stays abortable.
 It persists the Machine receipt on arrival. It aborts only from the planned
 phase or through a durable Machine abort tombstone, never from a read-only
 query, and otherwise commits forward after disconnect or either side's
@@ -170,6 +177,102 @@ session whose active agent is not 1.
 - Verified-by: test:components/machine/src/machine_broker/session_agents.rs::advance_after_an_in_place_auth_transition_matches_the_current_agent
 - Verified-by: test:src/remote_runtime/session_agent_advance.rs::advance_recovers_after_disconnect_and_either_restart
 - Verified-by: test:components/store/src/store/session_agents.rs::advance_commit_is_atomic_on_both_backends
+- Verified-by: test:components/wire/src/machine_command_protocol.rs::advance_requires_the_direct_era_fence_protocol_while_query_and_abort_stay_at_73
+- Verified-by: test:src/remote_runtime/session_agent_advance.rs::advance_is_neither_planned_nor_resumed_below_the_direct_era_fence_protocol
+
+### req-dx7e2a: Direct worker absence proof covers predecessor-era workers
+
+On a Direct Machine, Rule A exit proof for a source agent that has no
+settled worker-exit receipt for its account must also cover workers that an
+earlier broker started without a launch-owner record. This applies to
+default-account and never-launched named-account sources alike. A settled
+receipt for the agent's account stays authoritative.
+
+**The fence.** Brokers keep a durable socket-custody record. A broker
+starts with the fence raised in memory and decides custody before it
+attaches durable state. Custody is broken, which raises a durable
+predecessor-era fence, when any of these holds:
+
+- the broker inherits its socket from systemd;
+- the record is missing or unreadable, or a boot identity is unknown;
+- on the same boot, the record no longer identifies the socket at the path.
+
+A known boot change clears the fence only when the socket path is absent or
+still holds the recorded socket; any other socket or a failed stat is
+broken. The broker persists the fence before it replaces the socket.
+Custody I/O failure never stops the broker; it keeps the fence raised in
+memory.
+
+**The proof.** While the fence is raised, an advance needs an at-advance
+proof, taken under the session lifecycle gate and the Direct PID lock:
+
+- The broker selects candidates among live processes of its uid by command
+  name, against worker binary names truncated to the platform's name
+  length.
+- No candidate other than this incarnation's owned PID may have arguments
+  naming this Machine's worker socket and the session.
+- An unreadable command name of a live process, unreadable arguments of a
+  candidate that is still alive, or a platform without enumeration is not
+  proof.
+- A scan that finds no unowned worker for any session clears the fence
+  durably.
+- A fresh launch, its PID, its exit, an exited or absent owner record, the
+  absence of a recorded process group, and adoption of a reconnecting peer
+  never clear the fence or satisfy the proof.
+
+**Compatibility.** Launch-owner and worker-exit record formats stay
+unchanged, so the previous Machine release can run on the same store.
+Returning from it raises a new fence.
+
+Source: `components/machine/src/machine_broker/session_agents.rs`,
+`components/machine/src/machine_broker.rs`.
+
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::rollback_gap_refuses_advance_until_current_direct_owner_exits
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::direct_custody_break_raises_a_durable_era_fence
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::boot_change_clears_the_fence_only_for_an_absent_or_recorded_socket
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::inherited_listener_breaks_custody_and_fence_starts_raised
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::era_proof_filters_by_command_name_and_fails_closed_only_on_live_unreadable_candidates
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::settled_exit_receipt_stays_authoritative_and_unreceipted_sources_need_the_era_proof
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::machine_wide_era_proof_clears_the_fence_across_restart
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::custody_write_failure_starts_the_broker_with_a_raised_fence
+
+### req-dx7e2b: An adopted contained Direct worker's exit settles its exact launch receipt
+
+When a broker adopts a reconnecting Direct worker, it binds exit
+settlement to the session's current unsettled worker-exit receipt only
+when all of these hold:
+
+- the receipt is for a named account and carries containment;
+- that account equals the current agent's account when one is recorded, or
+  otherwise agrees with any declaration the broker holds;
+- the peer process is a member of exactly that receipt's containment group
+  (same directory and inode on the recorded boot).
+
+A later registration of the same process may fill a binding that an
+earlier one skipped, but never replaces a binding. After the worker's
+process group is gone, the broker settles the receipt for that exact launch
+only through passive containment-empty confirmation. It never signals
+during that confirmation, and process-group absence alone is never subtree
+proof.
+
+- If confirmation fails for any reason, the broker releases the leader's
+  PID ownership but leaves the receipt unsettled. Replacement and advance
+  stay fenced until the group is confirmed empty or an explicit containment
+  stop records the exit.
+- Once the exact launch is settled, the launch owner is marked exited if it
+  still matches the adopted epoch and PID.
+- Adoption without a qualifying receipt, account or membership binds no
+  settlement.
+- A receipt that names a different launch is never written.
+
+Source: `components/machine/src/machine_broker/session_agents.rs`,
+`components/machine/src/machine_plugins/account_stop/worker_exit.rs`.
+
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::adopted_named_direct_exit_settles_exact_containment_receipt
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::adopted_named_direct_exit_with_live_descendant_stays_fenced_until_containment_stop
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::adopted_named_direct_without_matching_membership_binds_no_settlement
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::adopted_binding_checks_recorded_and_unrecorded_agent_accounts
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::reconnect_after_skipped_binding_fills_the_settlement_slot
 
 ### req-sg1a08: Placement survives an agent advance
 
