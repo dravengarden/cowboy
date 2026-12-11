@@ -1,9 +1,8 @@
 # Client resource budgets and optional signed resource Providers
 
-> Coordinated post-Core-review working revision, not for approval.
-> All prior approval digests are superseded by the Core re-review
-> corrections. Bind the final shared Core checkpoint before presenting
-> the next exact approval candidate; no additional review or code.
+> Optional signed-Provider proposal after both coordinated design
+> dispositions. All prior approval digests are superseded; only this
+> complete current package is the approval candidate.
 
 ## Context
 
@@ -184,29 +183,28 @@ Clio bounded query/storage/federation rather than host collection.
 Core extension point, signed resource Provider kind/selection/lifecycle,
 shared interface/catalog and projection/query/UI are owned by chg-5h0k2d
 (sess-j4hwyt44). Server resource source Providers are owned by chg-tcfw39
-(sess-9w3615m6). Verified the shared Core draft at
-63730772ab072ad39b272bea8201cc83032db142 (req-fp7009/10/11 and the
-req-5r8c2a/2c delta; subsequent req-fp7012 at
-5e424b9a50c176270a6765437048496f6190a3fd supplies the shared report
-custody boundary without changing client capture/admission). Use resource_evidence_provider payload v1, proposed outer release
-schema 9 / Plugin SDK 1.27, embedded_client driver and shared
-resource_evidence_batch_v1 admission context. Subsequent completed
-Core re-review call-gmyff837 and the lead's disposition supersede
-earlier client placement and transport assumptions: embedded_client
-is Service-scoped exact signed Catalog selection, not Machine
-installation/staging/platform admission. Core adds typed same-origin
-POST /api/observability/resource-batch (JSON, not raw OTLP), independently
-owner-accepted cost receipt namespace/key, and separate default-off
-Core diagnostic timing/clock switches. Exact final Core checkpoint
-must be bound before approval. Client-specific client_resource_v1
-aggregate lane/local store/reader are new work here, not existing.
-Core owns exact selector, cost authority, lease, lifecycle and generic
-relay. Client packages are data-only signed contracts in plugins/*,
-with code in exact Web/native build closures; no downloaded/evaluated
-code, Machine or per-client installer. Consume the shared
-Clio requirements (chg-pvqg8d); no new Clio query/collector. This
-package owns client-specific sources, budgets, correctness/lifetimes
-and verification, not peer files or a second interface.
+(sess-9w3615m6). Verified the final review-resolved Core draft
+chg-5h0k2d at f0cb632447d473ca3a3aae3450fb427b6cb1bc72, proposed
+digest sha256:fc1e6476665732223d1f3e5f05c2d6cbd2435fa7b857547ee64c8b3e49b8983d.
+Use its req-fp7002/3/5/9/10/11/12 and modified req-5r8c2a/c/d/e/g
+and req-v10011 where applicable, not an earlier placement assumption:
+resource_evidence_provider payload v1, proposed release schema 9 /
+Plugin SDK 1.27, embedded_client exact Service Catalog selection,
+shared independent receipt authority, typed resource-batch JSON
+admission and immutable report custody. The Machine resource floor
+75/inventory/plugin_schema2 and host-only fact placement apply to
+isolated_host, not embedded_client selection or client connectivity.
+Client-specific client_resource_v1 aggregate lane/store/reader are
+proposed here, not existing. Core timing/clock diagnostics are
+separate. Core owns selector, receipt, lease, lifecycle and relay;
+client packages are signed data-only contracts in plugins/* with
+code in exact Web/native build closures, no arbitrary downloaded
+code or Machine/per-client installer. Consume the shared Clio
+requirements (chg-pvqg8d); no Clio change here. This package owns
+client sources, budgets, correctness/lifetimes and verification, not
+peer files or a second interface. Neither companion draft/digest
+is an approval or authority for code/activation.
+
 
 Repository evidence at the superseded client base: req-5r8c2a/b/c/e/g and
 components/plugin-sdk/src/lib.rs define a single exact immutable signed
@@ -305,8 +303,9 @@ scheduler/flush quota, durable user state or arbitrary OS scope.
    to normative limits, collection authority/ABI or durable intent
    require approval of the new delta. Existing latency pilot is not
    enlarged by client Catalog selection/enablement. Enhanced first/return
-   timing and clock alignment are separately cost-accepted default-off
-   Core diagnostics, not resource Provider capabilities.
+   timing and clock alignment use independent default-off Core switches
+   telemetry.perf_trace_timing_enabled / telemetry.perf_clock_alignment_enabled
+   with matching accepted core_perf_cost_v1; not resource capabilities.
 
 The Living Spec targets split source semantics and CPU/memory budgets
 (req-cm6m01/02/06), ownership and deterministic verification
@@ -545,9 +544,8 @@ Use the shared resource_evidence_provider v1 host contract
 telemetry.resource_evidence_enabled=false and
 telemetry.resource_evidence_admitted=[] use the existing owner
 revision-checked configuration.service/service_set. At most 64 unique
-explicit <plugin-id>@sha256:<64-lowercase-hex-generation>/<target-key>/
-<capability-id> selectors, at most eight generations across Core
-producers; no wildcard. Initial client target keys are client:desktop-blink,
+explicit `<plugin-id>@sha256:<64-lowercase-hex-generation>/<target-key>/<capability-id>`
+selectors, <=8 generations across producers; no wildcard. Initial client target keys are client:desktop-blink,
 client:desktop-webkit, client:mobile-webkit (tablet included). A signed
 capability is a closed set of sources/metric IDs (req-cm6m09), not one
 selector per metric/source or a parallel disable list. Scope/source
@@ -564,13 +562,12 @@ One active owner for each source in an observing page/native lifetime.
 Use shared acquisition states not_installed, disabled, unsupported
 (incompatible ABI/platform/build reason), awaiting_acceptance,
 ownership_conflict, active, paused_cost, draining, unavailable.
-Only authoritative absence of exact Service selection is not_installed;
-unverified/incompatible Catalog or unavailable selection evidence is
-unavailable/unsupported, not Machine inventory inference. Separate acquisition,
-measurement coverage, query scan/availability and budget verdict.
-Absent/disabled is neither numeric zero nor pass. Latency and separate
-Core default-off cost-accepted enhanced timing/clock diagnostics are
-independent; neither enables the other or resource sampling.
+Only authoritative no-selection is not_installed; unverified/incompatible
+Catalog unavailable/unsupported. Separate acquisition, observation,
+scan/availability and verdict, no Machine inventory inference.
+Absent/disabled is neither zero nor pass. Existing latency and
+default-off Core timing/clock switches with core_perf_cost_v1 are
+independent; none implicitly enables resource capture or spends its caps.
 
 Client ResourceGrant is bound to live connection/principal/dataset/
 page and native lifetime, exact generation, descriptor/capability,
@@ -598,10 +595,9 @@ suspended callback must revalidate before any work on resume. Active
 lease expiry may use one bounded lifecycle deadline owned by the
 existing host, not a measurement timer.
 
-All-off/absent settled has zero optional work (req-cm6m09/07).
-Existing Core ownership/operation/latency/recovery unchanged. Attach
-optional hooks only under grant at actual owner transitions, no
-monkey-patches or retrospective scans. On mid-lifetime admission,
+All-off settled zero optional work; Core ownership/operation/latency/
+recovery unchanged (req-cm6m09/07). Attach grant-bound hooks only at
+actual owner transitions, no monkey-patches or retrospective scans. On mid-lifetime admission,
 known owner counts or newly observed transitions only; partial if
 baseline missing.
 
@@ -644,10 +640,9 @@ relabel bytes after renewal/revocation/lifetime change. Unknown send
 tail remains unknown. When neither family is admitted retire the
 owner's optional work. No page-exit sends.
 
-No enumerative DOM/cache/storage scans, whole-payload serialization
-at capture or idle frame loop. Only bounded admitted existing-owner
-counts, supported low-frequency estimates and native summaries;
-no raw sample/report persistence or unauthenticated transport.
+No DOM/cache/storage enumeration, whole-payload serialization at
+capture or idle frame loop. Bounded admitted owner counts/estimates/
+native summaries only; no raw sample persistence or unauthenticated relay.
 
 Emit only bounded typed aggregate observations: current/peak bucket
 counts, fenced interval sums, coverage attempts/skips/drops, closed
@@ -700,10 +695,9 @@ uptime (<10min,10–59min,1–6h,>=6h), foreground/background/mixed/unknown,
 low-power on/off/unknown, thermal nominal/fair/serious/critical/unknown
 where public sources provide it, network path/interface and constraints
 (req-cm6m08), and workload phase idle/streaming/typing/mixed/unknown. Context is closed, no device fingerprint, session IDs or paths.
-Growth reset key stays source/build/Provider enrollment and exogenous
-session-count/visible-mode;
-open-transcript count is an observation (never retained-cache reset),
-uptime/power/temperature and measured retained counts do not erase growth.
+Growth reset key: source/build/Provider enrollment, exogenous session
+count/visible mode. Observed open-transcript/retained counts, uptime/
+power/temperature never reset growth.
 Use primary histogram cohort source/engine/platform/form factor/container/
 Web+native build, phase and bounded exogenous workload. Other context is
 a bounded marginal count per named dimension, not a cross-product or
@@ -754,13 +748,16 @@ cross this boundary. Use existing authenticated page epoch/sequence and
 immutable retry dedup; no persistent profiling identity. Core Controller
 admission uses new Core `POST /api/observability/resource-batch`,
 authenticated same-origin, uncompressed application/json, whole
-`resource_evidence_batch_v1` envelope <=8 KiB. One exact live grant/
-generation/capability and approved typed client_resource_v1 Delta
-Sum/Histogram aggregates/coverage, exact instrument/label/unit
-allowlist (By, 1, s, %). Validate grant/schema/limits before dedup/
-queue. Existing raw OTLP ingress (including /api/telemetry/v1/{signal}
-and /api/otlp where present) unchanged. Select route in existing serial
-idle slot; no second owner or legacy fallback. Implement the new bounded
+`resource_evidence_batch_v1` <=8 KiB: schema tag, opaque grant ref
+<=64B (no URL/label), one exact generation/capability, descriptor/
+dictionary/producer revisions, immutable batch/interval/coverage,
+one typed client_resource_v1 Delta monotonic Sum/Histogram payload
+(By,1,s,%). Actual ProductRequest/current grant is authority.
+Reject wrong media/encoding/version/fields or invalid/over-cap input
+before reserve/dedup/queue. Bounded receipt is admission, not retention;
+identical retry only live original grant, conflicting/revoked refused.
+Existing raw OTLP ingress unchanged; select route in existing serial
+idle slot, no second owner or legacy fallback. Implement the new bounded
 client-owned Hawk-local aggregate store/reader: 30 days, 1 MiB segments,
 8 MiB total. Compute daily client rollups through the existing bounded
 local report helper only under exact admitted Provider report authority
@@ -771,14 +768,12 @@ owns schedule, computation, coverage and rule revisions; Core owns
 immutable private report custody/receipts, with separate client-report
 partition 90 days, 8 MiB total, <=1 MiB/report (stricter shared cap wins).
 No duplicate writer, weaker overwrite or unknown replay; skip unavailable
-report authority/source with coverage. Historical authorized
-reports remain readable off/deselected; no on-read computation or
-disabled scheduled rollup. Separate client-resource query/retention
-budgets cannot consume latency's 16 MiB store, eviction, point window
-or scan deadline. Unified Core Trace/Perf projects retained aggregates,
-not raw page queries. Preserve producer revision, original monotonic covered
-duration/UTC basis, interval/coverage, exact buckets and verdicts; absence/disabled are lifecycle coverage, not metric
-zeros. Do not re-bin or synthesize a missing producer field.
+report authority/source with coverage. Historical authorized reports readable off/deselected, no on-read
+computation or disabled scheduled rollup. Separate resource query/
+retention cannot consume latency's 16 MiB store, eviction/window/
+deadline. Unified Trace/Perf projects retained aggregates, not raw pages. Preserve producer revision, original monotonic coverage/UTC basis,
+interval/buckets/verdicts; absence/disabled not metric zeros. No re-bin
+or synthesis of missing fields.
 No external egress; preserve existing overall transport/queue bounds. Chunk summaries on the same
 idle turns: <=2 KiB per native summary, each resource request <=8 KiB
 uncompressed whole JSON envelope and **combined** wire <=4 KiB per awake minute averaged over >=5min
@@ -1035,14 +1030,19 @@ added long task, lost input/anchor, flicker, interaction sampling, added
 sync write) fail any trial. Invalid/noisy receipts rerun.
 Keep product resource verdict and observer overhead verdict distinct.
 No field enablement before valid existing timing A/B and independent
-resource cost receipts for exact descriptor/driver artifact/ABI,
-complete loaded Web/native build(s), platform/cohort/capability set,
-workload/budget revision and valid tracks. Use Core's independent
-immutable Catalog owner-accepted receipt namespace, distinct trusted
-acceptance verification key from publisher keys; signed publication
-or self-reported pass is not acceptance. Combined-set receipts append
-independently, no re-signing unaffected packages/cyclic generation hash.
-Individual receipts do not prove combined cost. Pause only affected optional scope on
+resource cost receipts for canonical measurement-contract digest
+(exclude only advisory receipt refs), exact driver artifact/ABI,
+complete loaded Web/native builds, platform/cohort/capability set,
+schema/dictionary/workload/budget revisions and valid tracks.
+Use Core req-5r8c2d immutable resource-acceptance-v1/<sha256-hex>.json
+Catalog records, canonical digest/namespaced signature under separately
+host-wired --resource-cost-acceptance-key distinct from publisher keys;
+no native-client key or package-supplied path. Shared bounds <=16KiB/
+receipt, <=512 records/8MiB and current accepted typed lookup.
+Missing trust/receipt -> awaiting_acceptance, publication/self-report
+not acceptance. Combined exact sorted contract/driver/build/cap-set
+receipts append independently, no re-sign unchanged package or cyclic
+generation hash. Individual receipts do not prove combined cost. Pause only affected optional scope on
 failure, report coverage. Measure actual UX, not callback timing alone.
 Enforce declared cost intersected with stricter combined page/shell
 caps; no budget multiplication or unaccepted automatic resume.
@@ -1368,11 +1368,11 @@ and permitted client target/capability; master off preserves selected
 identity as disabled. Publication/staging or latest-ready is never
 selection/enablement; no implicit fallback, no Machine connection,
 stage/probe/platform inventory, Machine CLI or per-client installer
-is a prerequisite. Lease immutable selected package/receipt bytes
-through current grant; exact signed release schema/SDK/component
-and declared client platform/engine/container/native driver/ABI/build
-must match. No fake Machine PlatformTarget for iOS/macOS client
-contracts; shared isolated_host placement remains server-only.
+is a prerequisite. Pin immutable selected package/receipt bytes while selected and
+active/draining; revoke/settle before replacement. Data-only release
+supported_platforms=[], no Machine runtime artifacts or host_bundle_digest;
+exact schema/SDK/component and client target/driver/ABI/build match.
+No Machine resource-floor or isolated_host placement prerequisite.
 Metadata compatibility validation does not sample a client. Conflicting
 overlapping source selections fail closed. Deselection/upgrade retires
 grants using the same Core signed selection/receipt lifecycle.
@@ -1429,11 +1429,12 @@ build **and** adapter artifact/ABI and measured accepted cost binding.
 An unrelated new Web/native build is not automatically accepted merely
 because adapter bytes match. Require independently owner-accepted
 exact new-build cost receipt and compatible signed descriptor. A
-descriptor may predeclare multiple accepted exact builds; loaded
-build cohorts remain separate under that generation and one owner
-per page/source. Otherwise new/old unmatched build is unsupported/
-awaiting_acceptance; a compatible data-only new generation can add accepted
-bindings, needs new exact selection/permit after old settles. No implicit
+descriptor may predeclare multiple builds; a later accepted exact-build
+receipt may bind an otherwise compatible descriptor without re-signing.
+Changed descriptor restrictions need new signed generation/selection.
+Loaded build cohorts stay separate, one owner per source/page; unmatched
+build unsupported/awaiting_acceptance. Revoke/settle old generation
+before replacement. No implicit
 receipt inheritance, forced page reload, or blocking normal Core
 release just to maintain optional field continuity.
 
@@ -1464,9 +1465,9 @@ scenarios in the exact native conformance/physical build.
 
 **Lease lifecycle and cost.** Live Core grant/cadence/relay rules in
 req-cm6m04. Grant binds exact selected Catalog release/capability/source/build/
-independent cost receipt,
-connection/principal/dataset/page/native lifetime and current policy,
-<=5min local monotonic anchor. Verify at sample/callback and relay;
+independent cost receipt, connection/principal/dataset/page/native
+lifetime and current policy, <=5min monotonic anchor. Recheck current
+accepted Catalog receipt/trust at renewal; removal/trust change revokes. Verify at sample/callback and relay;
 no cached/offline renewal. Revoke first on disable/deselect/upgrade/
 rollback/sign-out/incompatible reload/authority loss; detach optional
 hooks/delegate/subscriber, retire queues and cancel/join one in-flight
@@ -1554,7 +1555,8 @@ corrections adopt direct exact Service Catalog selection for
 embedded_client, new typed JSON resource-batch route/client aggregate
 lane, independent accepted cost receipt namespace/key and separately
 gated Core diagnostics. No additional client review or implementation.
-Bind final Core checkpoint before approval. No prior digest or review
+Shared interface bound to final Core checkpoint
+f0cb632447d473ca3a3aae3450fb427b6cb1bc72. No prior digest or review
 receipt is owner approval/implementation acceptance.
 
 ## Verification
