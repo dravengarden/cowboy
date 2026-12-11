@@ -147,3 +147,51 @@ continuations. It grants nothing and is not a cross-dataset snapshot.
 
 - Verified-by: `test:src/durable_state.rs::a_complete_and_a_partial_report_round_trip`
 - Verified-by: `test:src/durable_state.rs::unknown_fields_other_schemas_and_hostile_counts_are_refused`
+
+### req-v8rdhq: SQLite reserves bounded committed-read admission
+
+A file-backed Controller Store reserves two separate one-connection
+read-only pools (control and foreground content) out of its existing
+twelve connection limit (ten main, one each reserved). Both are the same
+WAL database, not caches or replicas. Reader options cannot create the
+database, perform a write or run writer-only setup PRAGMAs, including on
+physical connection replacement. No writer, transaction upgrade,
+migration, background scan or unrelated caller consumes these pools.
+Existing Store APIs use the main pool; explicit finite read-only ports
+select the reserve only for Product HTTP/WS initial and continuation
+credential/user/freshness reads (cookie/token/device), Machine WebSocket
+connect inventory and exact handshake/liveness epoch checks (under their
+existing fences), and focused Session HTTP bootstrap/lookup content reads
+(tail hydration, anchor and exact-owner acknowledgement SELECTs). Keep
+control and content independent and preserve the Session single-flight;
+a previously owned background flight remains joined. No SQL predicates,
+credential/visibility/recheck rules or result semantics change. A missing
+legacy backfill marker still requires writer admission. Reads use normal
+committed SQLite statement snapshots and require neither a main handle
+nor a WAL write lock to open/acquire. Never see uncommitted writes,
+retain cross-request snapshots or supply alternate authority. A lane
+failure fails closed without fallback. Ordinary memory/explicit read-only Stores retain their
+single connection; PostgreSQL unchanged; total budget and timeouts do not
+increase. The smaller main-pool capacity can shift main queue waits and
+timeouts and must be measured, not hidden.
+
+All pools have independent local observer identities and lifetimes;
+main-only legacy saturation and per-lane observation/acquisition evidence
+obey req-y10001 and req-y10002. Whole-Store shutdown closes all. Shared
+detail/retention bounds stay in force. No schema change, named Provider
+account transaction SQL/fence change, worker generation, Machine or wire
+change.
+
+Source: `components/store/src/store/sqlite.rs`,
+`components/store/src/store/sqlite/startup.rs`,
+`components/store/src/store/read_only.rs`,
+`components/store/src/store/transcript_anchors.rs`,
+`components/store/src/store/task_notifications.rs`,
+`components/store/src/store/session_metadata.rs`,
+`components/server-auth/src/server/product_continuation.rs`,
+`components/server-auth/src/server/product_auth_api.rs`,
+`components/server-runtime/src/server/session_api/bootstrap.rs`,
+`src/core/session_residency.rs`, `src/logs/sqlite_metrics.rs`.
+
+- Verified-by: manual:planned real WAL saturated-writer and connection-recreation fixture, caller-lane and read-only cap tests, credential/revocation and per-pool observation regressions; replace with exact test anchors before close.
+- Verified-by: `check:check-compact`

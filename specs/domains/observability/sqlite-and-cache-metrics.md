@@ -17,10 +17,18 @@ The bounded used-connection observation marker preserves the largest
 completed hold candidate available to each five-minute drain interval
 before daily detail admission, with origin, fingerprint, sanitized summary
 and SQL/idle/action breakdown. The local overview projects up to three of
-these retained interval exemplars inside the requested observed-time
-window, not holders beyond its boundary or a proved global maximum.
-Dropping detail or missing observations still marks coverage incomplete;
-the existing outlier, fingerprint and retention caps do not reopen.
+these retained main-pool interval exemplars inside the requested
+observed-time window, not holders beyond its boundary or a proved global
+maximum. File-backed Store read reservations (req-v8rdhq) have stable,
+separate namespace markers (database stem plus `::control_read` and
+`::content_read`), each reporting its own sampled/observed seconds,
+maximum used handles, saturation pool-seconds and missing intervals.
+The legacy saturation total refers to the main pool alone for historical
+comparisons. Only the main pool samples database/WAL sizes and freelist.
+Missing expected markers, hook failures, dropped details or incomplete
+scans remain incomplete coverage; historical windows do not claim
+observations for lanes that did not yet exist. Shared outlier, fingerprint
+and retention caps do not reopen.
 
 Source: `components/sqlite-observe/src/hooks.rs`, `components/sqlite-observe/src/holder.rs`,
 `components/sqlite-observe/src/action.rs`, `src/logs/sqlite_metrics.rs`.
@@ -31,6 +39,7 @@ Source: `components/sqlite-observe/src/hooks.rs`, `components/sqlite-observe/src
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_labeled_begin_reaches_holder`
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_action_guard_unwind_and_no_leak`
 - Verified-by: `test:src/logs/sqlite_metrics.rs::sqlite_observe_peak_holder_survives_daily_detail_exhaustion`
+- Verified-by: manual:planned separate-pool coverage, legacy main saturation and whole-Store observation lifetime tests; replace with exact anchors before close.
 
 ### req-y10002: Busy handling and separate process counters
 
@@ -40,12 +49,19 @@ Handler timeouts are pool observations; driver BUSY without handler timeout
 and BUSY_SNAPSHOT are process-wide observations, not drained by each pool.
 Unknown classification must not double count a timeout.
 
-Slow acquisition warnings from the main Store's prepared queries and pool
+Slow acquisition warnings from the Store's prepared queries and pool
 transaction boundaries carry their source file and line, including when no
-logical origin label has been assigned. Attribution contains no SQL values
-and does not change pool or transaction policy.
+logical origin label has been assigned. Attribute acquisition waits and
+terminal `PoolTimedOut` observations separately from SQLite lock/busy
+timeouts, with the known main/control-read/content-read lane or explicit
+unknown attribution; no SQL values. Observer-only attribution does not
+change transaction policy. Moving two existing handle slots from the main
+pool to reserved reads can change which queue a remaining writer waits on;
+the before/after receipt must compare those main-pool costs and error
+classes, not interpret a falling busy-error count as proof of success.
 
-Source: `components/sqlite-observe/src/{hooks,timeout,origin}.rs`.
+Source: `components/sqlite-observe/src/{hooks,timeout,origin}.rs`,
+`components/store/src/store/observed_sql.rs`, `src/logs/sqlite_metrics.rs`.
 
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_count_based_schedule`
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_matches_bundled_default_retry_count`
@@ -54,6 +70,7 @@ Source: `components/sqlite-observe/src/{hooks,timeout,origin}.rs`.
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_process_counters_are_not_drained_with_pools`
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_slow_acquire_carries_source_callsite`
 - Verified-by: `test:components/store/src/store/observed_sql.rs::sqlite_observe_query_construction_retains_callsite_across_binds`
+- Verified-by: manual:planned lane-aware PoolTimedOut and acquisition attribution tests; replace with exact anchors before close.
 
 ### req-y10003: Histogram aggregation without duplicate populations
 
