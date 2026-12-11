@@ -89,6 +89,15 @@ mod tests {
         );
         assert_eq!(
             store
+                .control_reads()
+                .browser_device_key("cowboy_user", "token", 499)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("key-a")
+        );
+        assert_eq!(
+            store
                 .browser_device_key("cowboy_admin", "token", 499)
                 .await
                 .unwrap(),
@@ -110,6 +119,14 @@ mod tests {
         );
         assert_eq!(
             store
+                .browser_device_key("cowboy_user", "token", 500)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .control_reads()
                 .browser_device_key("cowboy_user", "token", 500)
                 .await
                 .unwrap(),
