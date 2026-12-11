@@ -57,6 +57,8 @@ export interface ToolRunRow {
   groupCount?: number | undefined;
   groupOutcome?: string | undefined;
   groupTone?: ToolGroupTone;
+  /** Last chronological member of a same-tool group (its Mobile rail ends). */
+  groupEnd?: boolean | undefined;
 }
 
 function groupOutcome(tools: readonly Tool[]): Pick<ToolRunRow, "groupOutcome" | "groupTone"> {
@@ -111,7 +113,11 @@ export function toolRunRows(group: readonly RenderItem[]): ToolRunRow[] {
     else {
       const heading = { groupCount: pending.length, ...groupOutcome(pending) };
       for (const [index, item] of pending.entries()) {
-        rows.push({ item, sameToolGroup: true, ...(index === 0 ? heading : {}) });
+        rows.push({
+          item, sameToolGroup: true,
+          ...(index === 0 ? heading : {}),
+          ...(index === pending.length - 1 ? { groupEnd: true } : {}),
+        });
       }
     }
     pending = [];
