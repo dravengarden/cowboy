@@ -678,22 +678,24 @@ const PG_PURGE_GUARDS_SQL: &str = "\
 /// prefixes for surviving descendants, revalidating retention protection at
 /// deletion time, and separating display GC from auth-only edge retention.
 pub(in crate::store) async fn purge_deleted_pg(
+    store: &crate::store::Store,
     storage: &PostgresStorage,
     retention_days: i64,
 ) -> Result<u64> {
     let now_ms = Utc::now().timestamp_millis();
     let days = i32::try_from(retention_days).unwrap_or(3);
-    let mut tx = sql::begin(&storage.pool).await?;
     let select_sql = format!(
         "SELECT id FROM sessions WHERE deleted_at IS NOT NULL \
          AND COALESCE(purge_after_at, deleted_at + make_interval(days => $1::int)) < now() \
          {PG_PURGE_GUARDS_SQL} FOR UPDATE"
     );
-    let purging: Vec<String> = sql::query_scalar(&select_sql)
-        .bind(days)
-        .fetch_all(&mut *tx)
-        .await
-        .context("select expired soft-deleted sessions")?;
+    let (mut tx, purging) = Box::pin(crate::store::eval_sources::pre_delete::begin_purge_pg(
+        store,
+        &storage.pool,
+        &select_sql,
+        days,
+    ))
+    .await?;
 
     let to_archive: Vec<(String, i64)> = if purging.is_empty() {
         Vec::new()

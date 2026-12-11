@@ -1,5 +1,6 @@
 use clap::Parser;
 use cowboy_cli::cli::Cli;
+use cowboy_server_runtime::server::persistence_lifetime::FatalPersistenceTeardown;
 
 #[cfg(all(not(target_env = "msvc"), not(target_family = "wasm")))]
 #[global_allocator]
@@ -26,8 +27,6 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn finish_invocation(result: anyhow::Result<()>) -> anyhow::Result<()> {
-    use cowboy_server::server::persistence_lifetime::FatalPersistenceTeardown;
-
     if let Err(error) = &result
         && let Some(fatal) = error.downcast_ref::<FatalPersistenceTeardown>()
     {
@@ -42,7 +41,6 @@ fn finish_invocation(result: anyhow::Result<()>) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cowboy_server::server::persistence_lifetime::FatalPersistenceTeardown;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
