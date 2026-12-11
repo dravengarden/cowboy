@@ -45,11 +45,46 @@ function interval(values: number[]): [number, number] {
   return [quantile(medians, 0.025), quantile(medians, 0.975)];
 }
 
-async function keyboard(page: FixturePage): Promise<number> {
-  await page.evaluate(`(() => {
-    const field = document.querySelector("[data-desktop-region='prompt.composer'] [contenteditable='true'], [data-desktop-region='prompt.composer'] textarea");
+const PROMPT_FIELD =
+  "[data-desktop-region='prompt.composer'] [contenteditable='true'], [data-desktop-region='prompt.composer'] textarea";
+
+async function focusPromptForTyping(page: FixturePage): Promise<void> {
+  const normal = await page.evaluate<boolean>(`(() => {
+    const field = document.querySelector(${JSON.stringify(PROMPT_FIELD)});
     if (!field) throw new Error("Prompt did not mount");
     field.focus({ preventScroll: true });
+    return document.activeElement?.matches("[data-vim-command-sink][data-vim-mode='normal']") === true;
+  })()`);
+  // Focusing a Vim Normal editor now lands on its command sink, not the
+  // editing DOM. Enter Insert with the same trusted i a user would press,
+  // outside the sampled typing keys. Do not disable Vim to pass the fixture.
+  if (normal) {
+    const key = { key: "i", code: "KeyI", windowsVirtualKeyCode: 73, nativeVirtualKeyCode: 73 };
+    await page.send("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      ...key,
+      text: "i",
+      unmodifiedText: "i",
+    });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+  }
+  for (let attempt = 0; attempt < 20; attempt++) {
+    if (
+      await page.evaluate<boolean>(
+        `document.activeElement?.matches(${JSON.stringify(PROMPT_FIELD)}) === true`,
+      )
+    )
+      return;
+    await Bun.sleep(25);
+  }
+  throw new Error("Prompt did not enter its editable typing surface");
+}
+
+async function keyboard(page: FixturePage): Promise<number> {
+  await focusPromptForTyping(page);
+  await page.evaluate(`(() => {
+    const field = document.activeElement;
+    if (!field?.matches(${JSON.stringify(PROMPT_FIELD)})) throw new Error("Prompt lost focus before typing");
     globalThis.fixtureInputAbort?.abort();
     globalThis.fixtureInputAbort = new AbortController();
     globalThis.fixtureInputDelays = [];
