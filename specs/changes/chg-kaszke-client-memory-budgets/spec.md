@@ -160,7 +160,10 @@ instrumentation separately. Its brief uses OTel process.*, system.*,
 network.*, db.*, and matrix.* app-level naming. Keep one shared semantic
 dictionary and closed common attributes; do not edit its in-flight files
 or duplicate its server metrics. Resolve shared naming/units before either
-implementation emits a common instrument (req-cm6m08).
+implementation emits a common instrument (req-cm6m08). The unified
+Trace/Perf UI and federation session owns presentation/query integration;
+Matrix owns client and server app producers, Columbus host exporters,
+Clio bounded query/storage/federation rather than host collection.
 
 ## Decision & Invariants
 
@@ -345,8 +348,9 @@ Living Spec to the relevant Vasco areas on integration; split the living
 requirements into focused resource-source, ownership and evidence modules
 without changing normative IDs if needed for repository bloat limits; preserve the
 existing latency contract. PERF-LAB-10's DOM <=5% growth uses the same
-fixed-state memory fixture/result, not a second contradictory threshold. Field non-GC heap and partial footprint are advisory
-signals only, never proof of the post-GC or whole-footprint release budget.
+fixed-state memory fixture/result, not a second contradictory threshold. Field non-GC heap and incomplete group measurements cannot certify
+the post-GC or whole-footprint release budget; trustworthy measured
+lower bounds can prove a breach (req-cm6m04).
 Keep observed peaks distinct from unobserved peaks; a sample maximum is
 not an OS high-water measurement.
 
@@ -455,27 +459,43 @@ pending envelopes and disables those sources, never stops latency capture;
 latency refusal likewise does not disable separately admitted resources.
 Fence an already-sent result to its original admission epoch; no replay
 after disable. Defer/skip resources honestly if no spare turn. A resource-only admitted page
-uses the same bounded owner without latency instrumentation. No DOM/storage scans or
-serialize whole payloads at sample time; obtain O(1) counters at owner
+uses the same bounded owner without latency instrumentation. No enumerative
+DOM/cache/storage scans or whole-payload serialization at sample time;
+only the supported low-frequency storage estimate in req-cm6m08. Obtain O(1) counters at owner
 transitions and measure native self asynchronously. No always-running
 idle animation loop; no work on hot paths beyond existing owner bookkeeping.
 Bound native warning/termination counters and clear on source lifetime
 change; do not force exit/upload. No retry loops or persistence of raw samples. A native-only bounded queue of sanitized MetricKit summaries/termination events may survive a page/process restart (see req-cm6m07), never an unauthenticated transport.
 
-Emit only closed bounded current/peak bucket counts, observation attempts,
-unsupported/skipped/dropped/transport coverage, closed breach/streak
-counters and a same-workload growth classification through a versioned
-local-only aggregate. Separate engine, platform, form factor
+Emit only bounded typed aggregate observations: current/peak bucket
+counts, fenced interval sums, coverage attempts/skips/drops, closed
+breach/streak counters and same-workload growth class. No raw per-sample
+series. The versioned local-only client_resource_v1 lane admits Delta
+Histogram for sampled sizes/occupancy/durations/rates/fractions (including
+one-count histograms instead of raw gauges), and Delta monotonic Sum
+for nonnegative interval totals/counts; no cumulative/raw Gauge/summary
+points. Manifest fixes kind/unit and producer/transport-specific temporality and
+allowed attributes per instrument; reject mismatches, not coerce. Separate engine, platform, form factor
 (desktop/mobile/tablet/other), container (native/installed/tab), loaded
 Web build and supported native build. Byte-source enum: attributed_os_footprint,
-native_self_footprint, native_webcontent_footprint, shared_gpu_footprint,
-shared_network_footprint, ios_headroom, blink_heap_estimate,
+native_partial_footprint, native_self_footprint, native_webcontent_footprint,
+shared_gpu_footprint, shared_network_footprint, ios_headroom, blink_heap_estimate,
 blink_agent_memory_estimate, inactive_payload, active_payload,
 authored_payload, undo_payload, blob_payload, decoded_pixels_estimate.
 CPU source enum: native_self_cpu, native_webcontent_cpu, shared_gpu_cpu,
-shared_network_cpu, exclusive_group_cpu; proxy sources loaf_duration,
-loaf_blocking, main_thread_stall. MetricKit report source and event groups
-are separate from interval samples. Owner count kind enum: tails, pages,
+shared_network_cpu, exclusive_group_cpu, native_partial_cpu; proxy sources
+loaf_duration, loaf_blocking, main_thread_stall. Only a verified exclusive
+set qualifies for the attributed/exclusive sources; lower bounds use the
+partial source and can only establish breaches, never certify a pass.
+OS reports and native warnings/terminations (native_os_report,
+native_os_event) and page recovery (page_recovery_event) are separate
+from interval samples. I/O collector-source enum:
+ws_io, http_resource_timing, sw_cache, local_storage, idb_storage,
+storage_estimate, opfs_storage, native_disk_io, network_context. These and the memory/CPU/proxy/event sources above are
+exact matrix.resource.source and scope/source disable-list keys (not
+arbitrary metric names), together with owner_counts and observer_cost.
+Coverage/control evidence for admitted scopes uses resource_control; it
+cannot be disabled independently of the scope. Owner count kind enum: tails, pages,
 editors, attachments, blob_urls, observers, listeners, timers, sockets,
 workers, pending_tasks, mounted_dom_nodes, transcript_rows. Derive counts
 at existing owner boundaries; mounted DOM counts are known-owner counts
@@ -499,9 +519,16 @@ Web+native build, phase and bounded exogenous workload. Other context is
 a bounded marginal count per named dimension, not a cross-product or
 additional histogram fan-out. If a query needs an unavailable joint
 distribution, report unavailable, never synthesize it from marginals.
-Keep <=64 active primary series per page per aggregate window, with
-bounded marginal enums, explicit overflow/coverage and no eviction of
-latency evidence. Keep foreground/background CPU intervals and
+Keep <=64 active primary series per page per aggregate window, including
+coverage/breach series. I/O and context detail are bounded separate
+scalar marginal cells (req-cm6m08), never cross-products of context.
+Keep <=64 pending detail cells and <=64 series per emitted resource
+envelope. Reserve capacity for coverage/breach, rotate other primary
+and detail source groups within the remaining cap. An opportunity
+snapshots cheap owned counters at idle; chunk across existing idle
+turns, never grow queues or displace latency. Explicit omitted/overflow
+and per-source coverage; do not count an unscheduled group as a zero
+sample. Keep foreground/background CPU intervals and
 mixed/unknown state separate.
 Retained/cache byte weight and object count are *observed values*, never
 cohort/reset keys; a leaking cache must not reset its growth evidence.
@@ -561,7 +588,8 @@ source/epoch/cohort emit one closed steady-streak breach when three
 consecutive valid eligible readings exceed its steady hard footprint
 ceiling; reset the streak/latch on non-breach, missing/skip or cohort
 change. A verified macOS native_webcontent_footprint alone or nonoverlapping
-self+WebContent lower-bound sum exceeding Desktop thresholds proves a
+self+WebContent lower-bound sum (native_partial_footprint) exceeding
+Desktop thresholds proves a
 breach/2x escalation even with unavailable shared helpers; a partial
 measurement never certifies a whole-client pass. Similarly, a reliable growth breach or a measured peak above its
 hard peak ceiling triggers triage. iOS app memory-warning and WebContent
@@ -575,9 +603,12 @@ footprint ceiling (Desktop >1,536 MiB; mobile >768 MiB; native self
 allowed idle flush, no hot-path network request.
 Aggregated percentile claims require valid complete cohorts and >=20 samples,
 not pooled engines or incomplete evidence. Do not turn a missing tail into
-a pass. Expose coverage, current/peak, trend, source limits and budget
-status in the existing Info and Clio dashboard/MCP diagnostics. Unknown is
-visible; no automatic reload, worker action or secret collection.
+a pass. Expose coverage, current/peak, trend, source limits and budget status
+in existing Info and the unified Trace/Perf UI and bounded MCP diagnostics,
+not a second client dashboard. Correlate client/server/host populations by
+common time window, loaded build, platform and closed workload context;
+no page/session/connection identity in metric series and no reconstruction
+of an exact connection from time overlap. Unknown is visible; no automatic reload, worker action or secret collection.
 
 - Verified-by: manual:planned — deterministic fake clock and transport/admission tests; same-build bounded overhead and field cohort receipts.
 
@@ -676,7 +707,7 @@ Idle-gated intervals spanning a stream are mixed, not a streaming pass.
 Publish mixed/unknown distinctly; mixed CPU >2x the larger applicable
 idle/stream hard ceiling triggers advisory triage. Lab/device phase-pure
 streaming receipts remain mandatory. A verified macOS WebContent CPU
-or unique self+WebContent lower bound over the applicable Desktop
+or unique self+WebContent lower bound (native_partial_cpu) over the applicable Desktop
 hard ceiling is a breach (or 2x escalation), never a whole-client pass. Use fixed core-percent histogram
 edges 0.5,1,2,3,5,8,10,20,30,40,60,100,200,400 plus overflow.
 Three consecutive valid same-phase over-hard intervals (local streak;
@@ -768,7 +799,9 @@ fragmentation or control frames the browser cannot observe), directions,
 known payload byte lengths and closed message categories at existing
 send/receive serialization/parse boundaries. Use only already known
 encoded bytes or binary byteLength; text UTF-16 weight if exact UTF-8
-length is unavailable, labeled estimate. No new encode, parse, clone,
+length is unavailable. Separate measurements by closed byte kind:
+encoded_exact, logical_utf16, logical_known, estimated, unknown. Never
+combine exact encoded bytes with a UTF-16 proxy for a traffic verdict. No new encode, parse, clone,
 per-message allocation, packet capture or payload retention for metrics.
 Use fixed protocol category enum: lifecycle/control, heartbeat, bootstrap,
 session metadata, transcript/update, delivery/sync, tool/task, other;
@@ -781,32 +814,55 @@ measurement. Sample existing pending send depth/known byte weight and
 WebSocket.bufferedAmount at safe idle turns; never count a sampled
 maximum as an actual peak or cap/drop a durable send to meet telemetry.
 
-Reuse the passive PerformanceObserver Resource Timing owner; consume
-at most 32 entries per idle opportunity, bounded callback work, report
-buffer/coverage loss. Record transferSize, encodedBodySize, duration,
+Reuse the existing passive Resource Timing PerformanceObserver owner
+(bandwidth.ts); do not add another observer. Live resource admission
+and trusted principal/dataset generation gate its resource branch,
+independent of existing bandwidth behavior. At a safe callback boundary
+classify at most 32 entries into a bounded scalar ring (<=32 summaries,
+drop-oldest counter), storing no raw entry/URL. If interacting/busy or
+unadmitted, do no resource classification; count observable omitted
+entries or unknown loss. Drain at most 32 scalar summaries at idle,
+clear/fence on sign-out, source/epoch change. No synchronous timeline
+scan, no guessed buffer omission count. Record transferSize, encodedBodySize, duration,
 available DNS/connect/TLS/request/TTFB/response phases and
 nextHopProtocol in closed h1/h2/h3/other/unknown cohorts. Redaction,
 missing phase, connection reuse, unsupported timing or zero transfer
-are not proof of cache hit. SW involvement and cache hit/miss use
-explicit delivery evidence or existing SW lookup outcome counters;
-never infer hit solely from transferSize or workerStart. Match only
+are not proof of cache hit. Unknown/redacted byte fields are missing
+coverage, not measured zero. Browser HTTP cache evidence is explicit
+Resource Timing deliveryType=cache where supported, otherwise unknown;
+workerStart indicates involvement, not a SW CacheStorage hit. Treat
+HTTP and SW cache populations separately. Match only
 known bounded request classes (bootstrap, history, attachment, code/
 review, metadata, shell asset, other); no raw resource names, URL,
 query, header, IP, host or bodies retained. No extra HTTP fetch.
-Record browser cache/Service Worker (SW) hits, misses, stale/fallback/
-unknown separately at existing SW decisions. SW shared counters are
-one build/epoch-scoped owner, not replicated per page; attribute a
-page only with existing owner evidence, otherwise shared/incomplete.
+Record SW CacheStorage hit/miss/stale/fallback/unknown only at existing
+lookup decisions. SW is origin-wide and its memory may vanish when idle.
+Do not upload origin-wide totals as a user's page metrics. A running SW
+may keep bounded per-admitted-page delta counters (<=16 live local page
+bindings; evict/mark partial on overflow) keyed privately by its existing
+clientId and an opaque live principal/dataset generation, with SW epoch
+and monotone sequence for exact-once delta dedup. Only bind/harvest via
+already occurring owner/control exchanges, never a new SW wake or
+per-fetch page message solely for telemetry. Return only that matching
+page generation's counters once; no other tab or newly signed-in page
+can read them. Sign-out/rebind fences old generation; lost termination,
+eviction or retry evidence is partial/unknown, not zero. No persisted raw
+SW counts or global counters replayed across principals. If safe existing
+attribution/harvest is unavailable, source is explicitly unavailable.
 CacheStorage size from existing manifest/size metadata or supported
-storage estimate usageDetails.caches, not body reads or cache walks.
+storage estimate usageDetails.caches (origin-shared advisory, never
+summed per page), not body reads/cache walks.
 
-**Browser storage.** Measure localStorage writes/count, logical UTF-16
-key/value bytes and synchronous duration around the actual existing
-set/remove operation (not disk write bytes); no value/key contents or
-extra serialization. Measure IndexedDB transaction count, known logical
+**Browser storage.** Measure localStorage writes/count, logical UTF-16 key/value bytes
+and synchronous duration around actual Matrix-owned set/remove operations
+through a scoped shared wrapper, not Storage.prototype monkey-patching.
+No value/key contents or extra serialization; declared migrated callers
+only, other callers explicitly partial/unavailable, never inferred zero. Measure IndexedDB transaction count, known logical
 read/write bytes (unknown if no cheap existing length), admission wait
-and native terminal complete/abort/error latency by mode and bounded
-owner class. Do not use IDB request success as commit evidence, add an
+and native terminal complete/abort/error latency by mode (readonly/readwrite/other) and closed owner class
+(draft, outbox/queue, replica, document, preferences/cache, other).
+Outcome/failure enum complete, aborted, blocked/open_failed,
+request_failed, quota, unavailable, unknown; no arbitrary exception text. Do not use IDB request success as commit evidence, add an
 await within a transaction, retry a committed mutation, weaken the
 strict outbox barrier or introduce a new connection/lease. Use the
 existing state-sync-idb owner terminal path (req-rp93va, req-2gefm1,
@@ -824,7 +880,9 @@ ri_diskio_byteswritten (OS-accounted cumulative bytes, not logical
 IDB or HTTP bytes); separate shared GPU/Networking and unavailable
 sources. iOS own process public supported rusage disk counters only,
 no WebContent PID and no guessed conversion of block operations to
-bytes. Delta counters use req-cm6m06 identity/epoch/interval fences.
+bytes. Delta counters use req-cm6m06 identity/epoch/interval fences. Per-process
+network bytes are unavailable unless an already authorized OS source
+actually provides them; MetricKit and WS/HTTP are not such a source.
 MetricKit public versioned reports additionally admit available disk
 I/O, network transfer, CPU, memory, app responsiveness/hangs,
 animation/hitch ratio, app launch and cellular condition metric
@@ -832,19 +890,22 @@ groups (legacy MXDiskIOMetric, MXNetworkTransferMetric, MXCPUMetric,
 MXMemoryMetric, MXAppResponsivenessMetric, MXAnimationMetric,
 MXAppLaunchMetric, MXCellularConditionMetric or public successors).
 Do not treat daily app-scope, mixed-build metrics as per-WebContent/
-page/transport observations. Sanitize to bounded counts, durations,
+page/transport observations. Deduplicate fenced report intervals;
+conflicting/overlapping report totals remain partial, not summed. Sanitize to bounded counts, durations,
 byte/ratio buckets and coarse report-age/build scope only; no raw
 diagnostics or cell/network/device identities. Native public thermal,
 low-power and NWPathMonitor latest path snapshot uses closed interface
 type (wifi, wired, cellular, loopback, other, unknown), constrained/
 expensive yes/no/unknown. No active network probes, SSID, interface
-name, IP, location or persistent device fingerprint. Blink optional
+name, IP, location or persistent device fingerprint. Reuse a live native
+path owner or an admission-scoped bounded OS callback; no background
+wake, polling or unbounded path history. Blink optional
 navigator.connection effectiveType, saveData, coarse advisory RTT/
 downlink buckets at idle; not measured throughput or actual socket RTT.
 
 **Shared semantic dictionary.** Coordinate with the separate server
 resource telemetry owner before code emission. Use pinned OTel semantic
-conventions for real OS metrics and attributes with matching types/units:
+conventions (1.45) for real OS metrics and attributes with matching types/units:
 process.cpu.time (s, cpu.mode user/system), process.disk.io (By,
 disk.io.direction read/write), process.network.io (By, network.io.direction
 receive/transmit) only when actually OS measured; system.* reserved for
@@ -854,48 +915,108 @@ physical charge including compressed memory is a distinct
 matrix.process.memory.footprint (By), not silently pooled with RSS.
 Use process.cpu.utilization only for the semconv all-available-CPU
 normalized ratio (1), matrix.client.cpu.core_percent (%) for the
-one-core budget. http.client.request.duration (s) only for equivalent
-full HTTP durations, Resource Timing's distinct phases/body/transfer
-estimates under matrix.client.http.*. network.transport and
+one-core budget. Preserve an existing semconv http.client.request.duration
+(s) producer only for equivalent full HTTP durations; no new duplicate.
+Resource Timing total/phase/body/transfer observations stay under
+matrix.client.http.* as a separate browser population. network.transport and
 network.protocol.name/version only where semantically available;
 logical direction is matrix.direction (in/out), not OS io direction.
 
-App-level measurements have fixed matrix.client.* names, not aliases
-of process/system/db quantities:
+The shared checked-in dictionary is
+`contracts/resource-telemetry-instruments.json`: common standard rows
+once, disjoint client/server custom rows, one coordinated integration
+writer (server-resource owner after both approved tables), no duplicate
+registry. Standard rows share quantity/kind/unit, with allowed
+producer/transport temporality explicit (never interpret cumulative
+server values as client deltas). Client resource lane emits actual
+standard process.cpu.time, process.disk.io, process.network.io only as
+matching fenced delta Sums
+where OS measurement supports them. The canonical Apple footprint
+source maps to a client-specific delta Histogram (not a raw standard
+gauge). Derived/self/WebContent/lower-bound/proxy populations stay
+distinct by exact source enum. App-level projections have fixed
+matrix.client.* names, not aliases of process/system/db quantities:
 
 Each listed suffix is appended to the **exact prefix** in its row.
-Bytes are By, durations s, counts 1, core-percent %, fractions 1.
-Counter-like totals are nonnegative deltas over a fenced interval;
-instantaneous backlog/usage are sampled gauges, durations histograms.
-The local aggregate encoding remains bounded and explicitly typed.
+For the client lane the table fixes OTLP type and unit per suffix: By
+(bytes), s (seconds), 1 (count/fraction), % (core-percent). Histogram
+observation sums do not create additional counter producers. Report
+rows use OS report interval/build scope, not page sampling intervals.
 
-| Exact prefix | Byte suffixes | Count suffixes | Duration suffixes / other |
-| --- | --- | --- | --- |
-| matrix.client.ws. | payload.bytes, backlog.bytes, bootstrap.bytes | messages, backlog.messages, reconnect.count | rtt, reconnect.duration, bootstrap.duration |
-| matrix.client.http. | transfer.bytes, encoded_body.bytes | — | phase.duration |
-| matrix.client.cache. | storage.bytes | requests | — |
-| matrix.client.storage.local.write. | bytes | count | duration |
-| matrix.client.storage.idb. | bytes | transactions, failures | duration |
-| matrix.client.storage. | usage, quota | — | — |
-| matrix.client.storage.opfs. | bytes | operations, failures | duration |
-| matrix.client.memory. | payload.bytes | — | — |
-| matrix.client.resource. | — | count | — |
-| matrix.client.cpu. | — | — | core_percent (%) |
-| matrix.client.loaf. | — | — | duration, blocking |
-| matrix.client.native.report. | memory.bytes, disk.bytes, network.bytes | event.count | cpu.time, hang.duration, launch.duration, hitch.ratio, cellular.condition.ratio |
-| matrix.client.native.event. | — | count | — |
+| Exact prefix | Delta monotonic Sum (unit) | Delta Histogram (unit) |
+| --- | --- | --- |
+| matrix.client.ws. | payload.bytes (By), messages (1), reconnect.cause.count (1) | backlog.bytes (By), backlog.messages (1), bootstrap.bytes (By), rtt (s), bootstrap.duration (s) |
+| matrix.client.http. | — | transfer.bytes, encoded_body.bytes (By), phase.duration (s) |
+| matrix.client.cache. | requests (1) | storage.bytes (By) |
+| matrix.client.storage.local.write. | bytes (By), count (1) | duration (s) |
+| matrix.client.storage.idb. | bytes (By), transactions, failures (1) | duration (s) |
+| matrix.client.storage. | — | usage.bytes, quota.bytes (By) |
+| matrix.client.storage.opfs. | bytes (By), operations, failures (1) | duration (s) |
+| matrix.client.memory. | — | footprint.bytes, headroom.bytes, heap.bytes, payload.bytes (By) |
+| matrix.client.resource. | event.count (1; opportunity/coverage/breach/context counts) | count (1; sampled owner counts) |
+| matrix.client.observer. | transport.bytes, persistence.bytes (By) | slice.duration (s) |
+| matrix.client.cpu. | — | core_percent (%) |
+| matrix.client.loaf. | — | duration, blocking (s) |
+| matrix.client.native.disk. | block_operations (1) | — |
+| matrix.client.native.report. | disk.logical_write.bytes, network.bytes (By), cpu.time (s), event.count, cellular.signal_bar.observations (1) | memory.bytes (By), hang.duration, launch.duration (s), hitch.ratio (1) |
+| matrix.client.native.event. | count (1) | — |
+
+Use native-report size/latency histograms only with supplied matching
+values/buckets; report statistic (e.g. peak versus average) remains
+distinct. Do not invent exact extrema or redistribute incompatible OS
+buckets to pass a percentile. Only one canonical projection per signal.
+
+Legacy `cowboy.client.websocket.reconnects` ({event}) and
+`cowboy.client.websocket.reconnect.duration` (s) remain their one
+existing producer/source; expose in resource queries by compatible
+read-only projection. Do not emit duplicate reconnect count/duration
+under new names, add only the closed cause breakdown, never sum it
+with the legacy total. If legacy evidence is unavailable, show unknown;
+instrument migration needs a separately reviewed versioned change.
+For native disk interval bytes where public iOS rusage bytes unavailable,
+emit only supported actual block operation counts (direction separate),
+not guessed bytes. MetricKit disk.logical_write.bytes is logical writes,
+not OS physical writes; network.bytes distinguishes receive/transmit
+and wifi/cellular/other/unknown report groups. Cellular signal-bar
+histogram is a bounded count by reported 0–5 bar bucket (unknown if
+unsupported), no invented scalar fraction.
 
 Common resource attributes: service.name, service.version, os.type
 and closed matrix.component (client/controller/machine/worker/host),
 matrix.resource.source and matrix.resource.coverage (complete/partial/
 unsupported/unknown), plus shared standard cpu.mode and I/O direction
-where applicable. Client-only context uses matrix.client.surface,
-container, engine, build, native_build, workload and the closed
-enums in req-cm6m04. No per-process PID or per-session user metric label.
+where applicable. Client-only attributes use the matrix.client. prefix:
+surface, container, engine, build, native_build, workload (closed enums
+in req-cm6m04), byte_kind (defined above where estimates may coexist),
+statistic (current/observed_peak/os_peak/report_average), process_role
+(shell/webcontent/gpu_shared/network_shared for actual process counters).
+Coverage event kinds are opportunity/observed/skipped/unsupported/
+dropped/refused/acked/unknown_tail/breach/growth/context; closed reasons
+include busy/backoff/hidden/offline/disabled/unsupported/identity_changed/
+overflow/expired/transport/lifetime_ended/unknown. Context counts carry
+only the named closed dimension/value, not identity. No per-process PID
+or per-session user metric label.
 Use standard instruments only with matching aggregation semantics;
 bounded local histogram/count projections are typed matrix.client.*
-aggregate instruments with a fixed canonical source/metric enum,
-not a standard monotonic counter emitted as a histogram. Retain
+aggregate instruments with a fixed canonical source/metric enum.
+Primary I/O series are per instrument/source and primary cohort, not
+per detail combination. Bounded detail cells: WS payload bytes and
+message counts jointly direction x 8 known categories (<=32 cells);
+reconnect cause count (<=6), HTTP request class/protocol/phase as
+separate marginals only (phase total/dns/connect/tls/request/ttfb/response;
+no class x phase x protocol product), SW/HTTP cache outcome marginals,
+IDB mode/owner/outcome separately. Keep two small successful IDB duration
+cohorts for the field triage budget (readonly/readwrite, known <=4 KiB),
+no cross-product with owner/outcome. Rotate WS byte-kind populations
+separately inside the detail cap; never multiply the 32 cells by every
+context dimension. Emit closed counters/phase histograms with explicit
+detail dimension, never invent joint distributions or add marginals to
+primary totals. One detail group per harvest, rotated with bounded
+accumulators, <=64
+pending detail cells across groups and <=64 series per envelope;
+coverage of omitted groups is explicit. Worst-case wire-size and
+fair rotation tests must prove the <=8KiB body / <=4KiB per awake
+minute observer cap, never silently overflow the latency lane. Retain
 one name/type/unit/label registry across client/Server; if the other
 task changes a shared name, coordinate before integration, never ship
 two meanings under one name. This change does not publish host telemetry.
@@ -907,7 +1028,7 @@ engineering ceilings, not guarantees on arbitrary networks/storage.
 | --- | ---: | ---: |
 | Settled idle, 500 retained sessions, no active agents/user edits/bootstrap/reconnect: logical WS payload both ways per awake minute | 16 KiB | 64 KiB |
 | Same idle interval: application WS messages both ways/minute | 12 | 60 |
-| Typing fixture 2,048 UTF-16 char starting draft, 120 single-char edits over 60s, no send/save: localStorage logical write bytes/minute | 256 KiB | 1 MiB |
+| Typing fixture 2,048 UTF-16 char starting draft, 12 bursts of 10 single-char edits over 60s, no send/save: localStorage logical write bytes/minute | 256 KiB | 1 MiB |
 | Same typing fixture: logical localStorage write count/minute | 12 | 120 |
 | Same typing fixture: synchronous write p95 | 2 ms | 5 ms |
 | Quiet fixed 4 KiB IDB read/put transactions, measured to native terminal | p95 20 ms | p95 50 ms |
@@ -916,20 +1037,42 @@ engineering ceilings, not guarantees on arbitrary networks/storage.
 Rationale: no idle traffic churn, no write amplification on the typing
 path and small durable transactions should not block prompt feedback.
 Any sync write >=16ms in the quiet typing fixture is an additional
-hard fail; unexpected IDB failures fail the fixture. Measure exact or
-labeled conservative logical byte weights, not guessed wire/disk bytes.
+hard fail; unexpected IDB failures fail the fixture. WS byte verdicts
+require exact encoded logical bytes (external Lab accounting if needed);
+localStorage uses the defined logical UTF-16 weight and IDB known logical
+size, not guessed wire/disk bytes.
 Use >=5min settled idle, >=5 paired 60s typing trials and >=20
-transactions per mode/size cohort, fixed browser/version/device. Require
-targets for reference, no hard violation in valid trials; test stress
-with separate larger payload cohorts. Explicit send/save/durable
+transactions per mode/size cohort, fixed browser/version/device.
+Typing reference: burst starts every 5s, 10 edits at 100ms spacing,
+then 4.1s pause; stress separately 120 edits spaced 500ms. Preserve
+existing draft persistence debounce <=400ms (and lifecycle/durable
+flush barriers); no increasing the persistence-loss window to pass.
+Require targets for burst reference and hard ceilings for both
+cadences; size/stress cohorts separate. Explicit send/save/durable
 transactions always take precedence; never throttle, coalesce across
 commit barrier, drop authored data or skip work just to meet a budget.
-Persistent WS backlog (three valid idle observations >256 KiB or nonzero
-pending send after fixture settles) triggers attribution, not a discard.
-Network RTT/HTTP/MetricKit/disk I/O on real uncontrolled devices are
-advisory cohorts with coverage and trend, not arbitrary latency
-guarantees. For field budget breaches use closed local streak/count and
-known denominator rules; no pooled hidden/mixed intervals. Report all
+Lab nonzero pending send after a known online ready fixture settles
+fails/attribution, not a discard. Field quiescent-idle intervals require
+continuously visible, admitted, online+socketReady, zero active agents/
+bootstrap/reconnect/user-edit/stream for >=5 awake minutes; distinguish
+from idle-with-background-work. Independently for each metric, three
+consecutive valid intervals (normalized awake minutes) above 64 KiB
+exact encoded logical bytes/min or 60 application messages/min flag
+triage; missing/mixed coverage resets only that metric's streak (byte
+estimates advisory, not a message-count miss). Three consecutive valid
+quiescent ready samples of actual WebSocket.bufferedAmount >256 KiB
+flag transport backlog; offline/persisted outbox/pending delivery is not a
+resource failure. No forced delivery, loss or retry. Fixed-size
+typing byte/count and 4KiB IDB latency budgets are Lab fixture
+criteria, not arbitrary field ceilings. Field visible synchronous
+write >=16ms is an advisory sampled incident; three consecutive
+complete >=5min windows with >=20 valid successful IDB observations
+of the same mode (readonly or readwrite), known <=4 KiB logical bytes
+and p95 >50ms trigger advisory persistence triage.
+Unknown mode/size/coverage resets; failures are separately counted,
+never replayed. Network RTT/HTTP/MetricKit/disk I/O on uncontrolled
+devices are advisory cohorts with coverage and trend, not arbitrary
+latency guarantees. Report all
 valid I/O sources and gaps in Info/Clio alongside memory, CPU and
 observer cost; no separate unbounded series or external client export.
 
@@ -949,8 +1092,17 @@ This revision addresses principal-bound native bridge/queue, mixed CPU
 and partial WebContent breach evidence, transport-family isolation,
 bounded live LoAF/owner counts, independent scope/source control,
 cohort cardinality, unit/body bounds, A/B noise calibration, recovery
-markers and living-spec split. The expanded I/O review remains separate.
-This is a revised draft,
+markers and living-spec split. The first I/O review `call-n8f8dnpx` failed structured output and
+provided no retained findings (not acceptance). Completed narrowed
+retry `call-8fnjz9p4` found three high/two medium defects. Addressed:
+closed I/O source/key/cardinality and marginal policy, including
+separate exact/estimated bytes and verified partial groups; delta
+Histogram/Sum encoding, exact projection/legacy reconnect coexistence
+and native report units; principal-fenced SW/Resource Timing ownership;
+fixed typing cadence and unchanged persistence barrier; and exact
+field idle/IO streak eligibility. Shared registry writer and Clio
+presentation ownership separately coordinated. No second confirmation
+loop. This is a revised draft,
 not Owner approval or a second review verdict.
 
 ## Verification
