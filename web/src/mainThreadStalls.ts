@@ -4,7 +4,9 @@ import { startPerformanceDrain } from "./performanceDrain";
 // interaction pilot. Stall transport is independent so that a Controller
 // rolled back before main_thread_stall_v1 cannot refuse other operations.
 import type { PerformanceEngine, PerformancePlatform } from "./frontendPerformancePolicy";
-import type { OtlpTransport } from "./otelTransport";
+import { OtlpTransport } from "./otelTransport";
+import { PERFORMANCE_TRANSPORT_MAX_AGE_MS } from "./performanceIdle";
+import { newUuid } from "./uuid";
 import {
   createPerformanceMonitor,
   type BufferedPerformanceMonitor,
@@ -83,9 +85,25 @@ export function startMainThreadStallCapture({
   admitted,
   onRefused,
   monitor = createPerformanceMonitor(),
-  transport,
+  transport: suppliedTransport,
   scheduleCheck,
 }: StallCaptureOptions): MainThreadStallCapture {
+  // Keep the existing independent OTLP boundary and its rollback behavior.
+  const transport =
+    suppliedTransport ??
+    new OtlpTransport(
+      async (url, init) => {
+        const response = await globalThis.fetch(url, init);
+        if ((response.status === 400 || response.status === 403) && !init?.signal?.aborted) {
+          drain.stop();
+          onRefused();
+        }
+        return response;
+      },
+      Date.now,
+      newUuid,
+      PERFORMANCE_TRANSPORT_MAX_AGE_MS,
+    );
   const drain = startPerformanceDrain({
     monitor,
     operations: ["main_thread_stall"],
@@ -93,12 +111,8 @@ export function startMainThreadStallCapture({
     platform,
     engine,
     admitted,
-    ...(transport && { transport }),
+    transport,
     ...(scheduleCheck && { scheduleCheck }),
-    // Rollback may happen between the last live status and this request.
-    // Resume legacy stall reporting without disabling the other operations.
-    refused: (status) => status === 400 || status === 403,
-    onRefused,
     interactionBusy: isUiTelemetryBusy,
   });
   return {

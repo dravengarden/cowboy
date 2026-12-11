@@ -526,6 +526,35 @@ for (const expiration of ["age", "attempts"] as const) {
   });
 }
 
+test("an unexpected local serialization failure defers the collector and leaves missing ends honest", async () => {
+  const f = captureFixture();
+  try {
+    f.afterSerialize(() => {
+      throw new Error("fixture serialization failure");
+    });
+    f.offerStall();
+    f.offer();
+    await f.clock.advance(CHECK + 10_000);
+    assert.equal(f.serializations, 2);
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.clock.reservedTurns, 2);
+    f.afterSerialize(() => {});
+    f.offerStall();
+    f.offer();
+    await f.clock.advance(2 * CHECK + 10_000);
+    for (const operation of [STALL, UI] as const)
+      assert.deepEqual(summarizeDelivery(f.delivered, operation), {
+        ...complete(2),
+        delivered: 1,
+        missing: 1,
+      });
+    assert.equal(f.serializations, 4);
+    assert.equal(f.requests.length, 2);
+  } finally {
+    await f.close();
+  }
+});
+
 test("each owner holds only one ongoing flush, rechecks admission and seals on sign-out", async () => {
   const f = captureFixture();
   try {

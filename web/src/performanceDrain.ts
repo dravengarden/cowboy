@@ -1,8 +1,7 @@
 // Shared idle delivery owner, instantiated once per admitted collector.
 // Each collector keeps its own coverage sequence, idle quota and transport.
-import { OtlpTransport } from "./otelTransport";
+import type { OtlpTransport } from "./otelTransport";
 import {
-  PERFORMANCE_TRANSPORT_MAX_AGE_MS,
   PERFORMANCE_TURNS_PER_CHECK,
   periodicPerformanceCheck,
   schedulePerformanceIdle,
@@ -116,29 +115,11 @@ function operationDrainer(
 interface DrainOptions extends Omit<PerformanceIdentity, "build"> {
   monitor: BufferedPerformanceMonitor;
   operations: readonly PerformanceOperation[];
-  transport?: OtlpTransport;
+  transport: OtlpTransport;
   scheduleCheck?: (check: () => void) => () => void;
   admitted?: () => boolean;
   interactionBusy: () => boolean;
-  refused: (status: number) => boolean;
-  onRefused?: () => void;
   onStop?: () => void;
-}
-
-function performanceTransport(
-  refused: (status: number) => boolean,
-  onRefused: () => void,
-): OtlpTransport {
-  return new OtlpTransport(
-    async (url, init) => {
-      const response = await globalThis.fetch(url, init);
-      if (refused(response.status) && !init?.signal?.aborted) onRefused();
-      return response;
-    },
-    Date.now,
-    newUuid,
-    PERFORMANCE_TRANSPORT_MAX_AGE_MS,
-  );
 }
 
 export function startPerformanceDrain({
@@ -147,20 +128,12 @@ export function startPerformanceDrain({
   surface,
   platform,
   engine,
-  transport: suppliedTransport,
+  transport,
   scheduleCheck = periodicPerformanceCheck,
   admitted = () => true,
   interactionBusy,
-  refused,
-  onRefused,
   onStop,
 }: DrainOptions) {
-  const transport =
-    suppliedTransport ??
-    performanceTransport(refused, () => {
-      stop();
-      onRefused?.();
-    });
   const batches = operationDrainer(
     monitor,
     operations,
@@ -189,24 +162,30 @@ export function startPerformanceDrain({
     (engine !== "webkit" || !isStallActivityBusy());
 
   const collect = async (limit: number): Promise<void> => {
-    collecting = true;
-    try {
-      if (!canSend()) return;
-      // There is only one queued/in-flight envelope per collector. Retry
-      // (or expire) it before consuming any newer completed samples.
-      if (transport.pendingItems === 0) {
-        const operation = batches.next();
-        if (!operation || !canSend()) return;
-        batches.enqueue(operation, limit);
-      }
-      if (transport.pendingItems > 0 && canSend())
-        await transport.flush({ canSend, keepalive: false, priority: "low" });
-    } finally {
-      collecting = false;
-      // Backpressure waits for the next check or an eligible wake. Never
-      // burn the remainder of this check polling a retry's backoff timer.
-      if (transport.pendingItems === 0) schedule();
+    if (!canSend()) return;
+    // There is only one queued/in-flight envelope per collector. Retry
+    // (or expire) it before consuming any newer completed samples.
+    if (transport.pendingItems === 0) {
+      const operation = batches.next();
+      if (!operation || !canSend()) return;
+      batches.enqueue(operation, limit);
     }
+    if (transport.pendingItems > 0 && canSend())
+      await transport.flush({ canSend, keepalive: false, priority: "low" });
+  };
+  const collected = (): void => {
+    collecting = false;
+    // Backpressure waits for the next check or an eligible wake. Never
+    // burn the remainder of this check polling a retry's backoff timer.
+    if (transport.pendingItems === 0) schedule();
+  };
+  const collectionFailed = (): void => {
+    collecting = false;
+    // Normal retry/expiry belongs to the transport. An unexpected local
+    // exception defers collection to the next check, which can report
+    // missing ends through the cumulative coverage rather than spin.
+    turns = 0;
+    cancelIdle();
   };
 
   const schedule = (): void => {
@@ -223,8 +202,10 @@ export function startPerformanceDrain({
     const cancel = schedulePerformanceIdle((limit) => {
       if (idle !== cancel) return;
       idle = undefined;
-      if (limit > 0 && canSend()) void collect(limit).catch(() => {});
-      else schedule();
+      if (limit > 0 && canSend()) {
+        collecting = true;
+        void collect(limit).then(collected).catch(collectionFailed);
+      } else schedule();
     });
     idle = cancel;
   };

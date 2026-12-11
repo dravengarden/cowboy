@@ -1,7 +1,9 @@
 import { startUiResponseCapture } from "./uiResponseCapture";
 import type { PerformanceEngine, PerformancePlatform } from "./frontendPerformancePolicy";
 import { startFrontendPerformanceSignals } from "./frontendPerformanceSignals";
-import type { OtlpTransport } from "./otelTransport";
+import { OtlpTransport } from "./otelTransport";
+import { PERFORMANCE_TRANSPORT_MAX_AGE_MS } from "./performanceIdle";
+import { newUuid } from "./uuid";
 import { startPerformanceDrain } from "./performanceDrain";
 import {
   type BufferedPerformanceMonitor,
@@ -33,7 +35,7 @@ export function startPerformanceCapture({
   surface,
   platform,
   engine,
-  transport,
+  transport: suppliedTransport,
   onRefused,
   interactionBusy = isUiTelemetryBusy,
   scheduleCheck,
@@ -41,22 +43,36 @@ export function startPerformanceCapture({
   if (!monitor.enabled) {
     return { stop() {}, droppedSamples: 0 };
   }
+  const transport =
+    suppliedTransport ??
+    new OtlpTransport(
+      async (url, init) => {
+        const response = await globalThis.fetch(url, init);
+        if (response.status === 403 && !init?.signal?.aborted) {
+          drain.stop();
+          onRefused?.();
+        }
+        return response;
+      },
+      Date.now,
+      newUuid,
+      PERFORMANCE_TRANSPORT_MAX_AGE_MS,
+    );
   const stopUiResponse = uiResponse ? startUiResponseCapture(monitor, surface) : () => {};
   const stopSignals = startFrontendPerformanceSignals(monitor, surface, engine, uiResponse);
-  return startPerformanceDrain({
+  const drain = startPerformanceDrain({
     monitor,
     operations: OPERATIONS,
     surface,
     platform,
     engine,
     interactionBusy,
-    ...(transport && { transport }),
+    transport,
     ...(scheduleCheck && { scheduleCheck }),
-    ...(onRefused && { onRefused }),
-    refused: (status) => status === 403,
     onStop() {
       stopSignals();
       stopUiResponse();
     },
   });
+  return drain;
 }
