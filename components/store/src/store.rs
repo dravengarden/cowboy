@@ -1335,6 +1335,15 @@ impl Store {
         matches!(&self.backend, StorageBackend::Sqlite(db) if db.reservations.is_some())
     }
 
+    /// Stable backend label for health and diagnostics responses.
+    #[must_use]
+    pub fn backend_name(&self) -> &'static str {
+        match &self.backend {
+            StorageBackend::Postgres(_) => "postgres",
+            StorageBackend::Sqlite(_) => "sqlite",
+        }
+    }
+
     pub async fn attach_passkey_storage(
         &mut self,
         namespace: &crate::plugin_storage::PluginNamespace,
