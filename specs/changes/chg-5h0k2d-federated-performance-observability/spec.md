@@ -69,7 +69,7 @@ Queue submissions with notify were accepted for:
 | Owner/session | Boundary |
 | --- | --- |
 | `sess-q25qeb5x` / chg-kaszke | Optional client Resource Evidence Provider: Desktop/iOS/PWA/native driver, independent admission and capture/transport/report/query budgets, ownership/resource ceilings and gates. Prior reviewed draft `8c2b9d53d056c40e2027ade615dae152e69ac614` (req-cm6m02/04/06/07/08) supersedes earlier inventory, **still unapproved and now requires Plugin-boundary revision**. Consume only accepted semantic contract. |
-| `sess-9w3615m6` / chg-tcfw39 | Optional server Resource Evidence Provider: process/runtime/channel/DB and owned-unit instruments, resource budget/verdict/cohort/alert rules, Columbus host requirements (not implementation). Prior reviewed draft `3efbfd5ec76e9e7efc0e7c40c44c7886101d55f7` (req-sre001–009), unapproved and now requires Plugin-boundary revision. This change alone owns generic Clio **query/trace** requests. No Clio host collector or mandatory profile signal. The server owner's separate `sess-g3cmw59r` / chg-rms3km is only deferred generic OTLP Profiles assessment, not an implementation dependency. |
+| `sess-9w3615m6` / chg-tcfw39 | Optional server Resource Evidence Provider: process/runtime/channel/DB and owned-unit instruments, resource budget/verdict/cohort/alert rules, Columbus host requirements (not implementation). Post-optional-Provider-review candidate `4644df134bf23d8c22cfe7f990a0f6198dcd61c7` (req-sre001–009), still unapproved; see companion prerequisites below. This change alone owns generic Clio **query/trace** requests. No Clio host collector or mandatory profile signal. The server owner's separate `sess-g3cmw59r` / chg-rms3km is only deferred generic OTLP Profiles assessment, not an implementation dependency. |
 | `sess-8xtekz5t` / chg-mtg03g, chg-q9hvcn/chg-s8y7kc | SQLite scheduling and field-evidence reliability. Completed coordination confirms exact current coverage and histogram contracts below; additional prospective fields remain unsupported until accepted/shipped. |
 | `sess-ch2s8zn5` (created in Clio workspace; initial prompt `initial:sess-ch2s8zn5`, notify accepted) | Generic, versioned offline caller query/trace/metric-interval/aggregate interface: exact IDs and bounded windows, stable keys/continuations, per-source coverage and clock metadata, mergeable results; distinct output vs work caps, tests across rotation and stopped collector. Clio owner must approve its own new contracts. No consumer topology, auth, client ingest, skew algorithm, resource collection/profiling, forwarding or deployment. |
 
@@ -1765,6 +1765,17 @@ Clio request or protected-root drift in ordinary Plugin updates. Profile
 remains deferred/unsupported without safe accepted permission. These
 are companion review dispositions and explicit owner coordination,
 not a second Core review or tests already run.
+
+The server owner reports the post-review **unapproved** checkpoint
+`4644df134bf23d8c22cfe7f990a0f6198dcd61c7`, pinned `doc-mrbf8r1r`,
+with matching Vasco/Controller digest
+`sha256:93074de3bd54cb1374df02b059e377a46fd3ac73896844ae451c5c17fc10397b`.
+The tracked specification at that commit confirms the placement, scoped
+fact-session, exact local query and archive custody prerequisites, and
+standalone native workspace boundary. The sibling's approval, when granted,
+does not approve this shared Core change, host permission changes or any
+deployment. Field activation needs both approved contracts and all applicable
+placement, capability and cost receipts. Earlier server digests are superseded.
 
 ## Verification
 
