@@ -102,7 +102,13 @@ export interface BufferedPerformanceMonitor extends PerformanceMonitor {
   readonly pending: number;
   readonly revision: number;
   coverage(operation: PerformanceOperation): PerformanceCoverage;
-  drain(limit?: number): { samples: PerformanceSample[]; dropped: number };
+  pendingFor(operation: PerformanceOperation): number;
+  drain(
+    limit?: number,
+    operation?: PerformanceOperation,
+  ): { samples: PerformanceSample[]; dropped: number };
+  /** Reject new measurements in a signed-out provider lifetime. */
+  seal(): void;
 }
 
 export interface PerformanceCoverage {
@@ -117,29 +123,71 @@ const MAX_ACTIVE = 32;
 const MAX_PENDING_PER_OPERATION = 32;
 const operations = Object.keys(performanceOperations) as PerformanceOperation[];
 
-export function createPerformanceMonitor(now = () => performance.now()): BufferedPerformanceMonitor {
-  const active = new Map<PerformanceHandle, {
-    operation: PerformanceOperation;
-    surface: PerformanceSurface;
-    started: number;
-    source?: PerformanceSource;
-    stallContext?: StallContext;
-    uiResponse?: UiResponseLabels;
-    milestones: Partial<Record<PerformanceMilestone, number>>;
-  }>();
+/** Take one operation's oldest completed samples, preserving the order and
+ * independent capacity of every other operation. Only idle drains scan. */
+function takeSamples(
+  samples: PerformanceSample[],
+  limit: number,
+  operation?: PerformanceOperation,
+): PerformanceSample[] {
+  if (operation === undefined) return samples.splice(0, limit);
+  const batch: PerformanceSample[] = [];
+  let remaining = 0;
+  for (const sample of samples) {
+    if (sample.operation === operation && batch.length < limit) batch.push(sample);
+    else samples[remaining++] = sample;
+  }
+  samples.length = remaining;
+  return batch;
+}
+
+export function createPerformanceMonitor(
+  now = () => performance.now(),
+): BufferedPerformanceMonitor {
+  const active = new Map<
+    PerformanceHandle,
+    {
+      operation: PerformanceOperation;
+      surface: PerformanceSurface;
+      started: number;
+      source?: PerformanceSource;
+      stallContext?: StallContext;
+      uiResponse?: UiResponseLabels;
+      milestones: Partial<Record<PerformanceMilestone, number>>;
+    }
+  >();
   const samples: PerformanceSample[] = [];
-  const stats = Object.fromEntries(operations.map((operation) => [
-    operation, { begun: 0, ended: 0, droppedActive: 0, droppedBuffer: 0, pending: 0 },
-  ])) as Record<PerformanceOperation, PerformanceCoverage>;
+  const stats = Object.fromEntries(
+    operations.map((operation) => [
+      operation,
+      { begun: 0, ended: 0, droppedActive: 0, droppedBuffer: 0, pending: 0 },
+    ]),
+  ) as Record<PerformanceOperation, PerformanceCoverage>;
   const queueSizes = new Map<PerformanceOperation, number>();
   let revision = 0;
   let dropped = 0;
+  let sealed = false;
   return {
-    enabled: true,
-    get pending() { return samples.length; },
-    get revision() { return revision; },
-    coverage(operation) { return { ...stats[operation] }; },
+    get enabled() {
+      return !sealed;
+    },
+    seal() {
+      sealed = true;
+    },
+    get pending() {
+      return samples.length;
+    },
+    get revision() {
+      return revision;
+    },
+    coverage(operation) {
+      return { ...stats[operation] };
+    },
+    pendingFor(operation) {
+      return queueSizes.get(operation) ?? 0;
+    },
     begin(operation, surface) {
+      if (sealed) return null;
       revision++;
       const counters = stats[operation];
       counters.begun++;
@@ -155,7 +203,8 @@ export function createPerformanceMonitor(now = () => performance.now()): Buffere
     },
     mark(handle, milestone, measuredMs) {
       const entry = active.get(handle);
-      if (!entry || !Object.hasOwn(performanceOperations[entry.operation].milestones, milestone)) return;
+      if (!entry || !Object.hasOwn(performanceOperations[entry.operation].milestones, milestone))
+        return;
       entry.milestones[milestone] ??= measuredMs ?? now() - entry.started;
     },
     attributeSource(handle, source) {
@@ -206,8 +255,8 @@ export function createPerformanceMonitor(now = () => performance.now()): Buffere
       for (const counters of Object.values(stats)) counters.pending = 0;
       dropped = 0;
     },
-    drain(limit = samples.length) {
-      const batch = { samples: samples.splice(0, limit), dropped };
+    drain(limit = samples.length, operation) {
+      const batch = { samples: takeSamples(samples, limit, operation), dropped };
       for (const { operation } of batch.samples) {
         queueSizes.set(operation, (queueSizes.get(operation) ?? 1) - 1);
         stats[operation].pending--;

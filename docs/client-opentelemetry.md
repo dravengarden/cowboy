@@ -101,12 +101,26 @@ by trusted input, so attributing it to a recent unrelated event would be wrong.
 
 ### Capture, retention and authorized aggregates
 
-The collector uses a memory-only buffer, capped separately for each
-operation. It checks every five minutes and consumes up to 16 samples per
-idle callback, with at most four callbacks per check. It yields to an
-active scroll, IME, hidden document or offline browser. WebKit without native idle callbacks uses an on-time one-second quiet timer, rechecks the interaction gate and drains at most one sample per turn; this is a conservative fallback, not a browser idle deadline. It has a separate
-HTTP queue with no page-exit send. A retry retains the same bytes and
-transport identity. No DOM or storage reads happen on the measurement path.
+The stall and interaction collectors each use a memory-only buffer
+(32 active operations, 32 completed samples per operation). While admitted,
+each checks every 30 seconds and arms idle work only for buffered samples,
+changed coverage or a queued request. Each check allows at most four idle
+turns per collector, one callback and one collection/flush outstanding at a
+time. An idle slice coalesces a single fairly selected operation, with up to
+eight samples when a native idle deadline has at least 8 ms remaining
+(seven for the session-switch operation's maximum histogram fanout).
+Without native idle callbacks, WebKit uses an on-time one-second quiet timer
+and up to four samples per turn; this is not a browser-provided idle deadline.
+Both collectors yield to scrolling, IME, hidden/offline state and WebKit's
+recent activity gate. A short or late turn can use another bounded opportunity;
+visibility/reconnect can resume unused turns but cannot grant more. Across
+both collectors the page maximum is eight idle turns per check period, 64
+fallback or 128 native completed samples per minute and two queued/ongoing
+flushes. There is no page-exit send. Retry the same immutable bytes and
+transport identity before draining more data; the 15-minute transport age,
+five-attempt limit and 24 KiB request cap are independent of the check period.
+No DOM or storage reads, timer scheduling, serialization or network work are
+added to the measurement path.
 
 The Controller admits a single operation per OTLP request. Closed labels
 include surface, platform, engine, milestone, outcome and session-switch
