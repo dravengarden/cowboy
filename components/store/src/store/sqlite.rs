@@ -1598,6 +1598,7 @@ impl SqliteStorage {
         // exhaust the main pool but cannot consume either reserve.
         let (name, parameters) = url.split_once('?').unwrap_or((url, ""));
         let in_memory = matches!(name, "sqlite::memory:" | "sqlite://:memory:")
+            || options.get_filename() == std::path::Path::new(":memory:")
             || url::form_urlencoded::parse(parameters.as_bytes())
                 .any(|(key, value)| key == "mode" && value == "memory");
         let max_connections = if in_memory { 1 } else { 10 };

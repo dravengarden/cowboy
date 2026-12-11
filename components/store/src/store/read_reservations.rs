@@ -5,7 +5,7 @@
 use super::transcript_anchors::AnchoredRow;
 use super::{
     MachineRecord, ProductApiToken, ProductDevice, ProductUser, ProductUserSession, RestoreTail,
-    StorageBackend, Store,
+    SqliteStorage, StorageBackend, Store,
 };
 use anyhow::Context as _;
 use anyhow::Result;
@@ -52,14 +52,20 @@ impl<'a> ReadView<'a> {
             PoolLane::ContentRead => &reservations.content,
             _ => unreachable!("read port must select a read lane"),
         };
-        let mut view = store.clone();
-        let StorageBackend::Sqlite(db) = &mut view.backend else {
-            unreachable!()
+        // Construct only the selected view, not a transient clone of all
+        // three pools. Keep its own observer lifetime and the original
+        // separate passkey binding.
+        let view = Store {
+            backend: StorageBackend::Sqlite(SqliteStorage {
+                pool: reader.pool.clone(),
+                reservations: None,
+                artifacts: db.artifacts.clone(),
+                database_path: None,
+                _observe_lifeline: Some(reader.lifeline.clone()),
+            }),
+            passkey_storage: Arc::clone(&store.passkey_storage),
+            observed_storage_metrics: Arc::clone(&store.observed_storage_metrics),
         };
-        db.pool = reader.pool.clone();
-        db._observe_lifeline = Some(reader.lifeline.clone());
-        db.reservations = None;
-        db.database_path = None;
         Self {
             store: Cow::Owned(view),
             lane,

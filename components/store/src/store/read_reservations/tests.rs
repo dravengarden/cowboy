@@ -19,6 +19,50 @@ struct Fixture {
     token: ProductApiToken,
     device: ProductDevice,
 }
+async fn seed_machine_and_content(store: &Store, now: i64) {
+    let enrollment = store
+        .create_machine_enrollment("reserved-machine", "Reserved Machine", 60)
+        .await
+        .unwrap();
+    let encryption_public = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from([7u8; 32])).as_bytes(),
+    );
+    store
+        .consume_machine_enrollment(&enrollment, "ssh-ed25519 QUJD", &encryption_public)
+        .await
+        .unwrap();
+    store
+        .machine_connected(
+            "reserved-machine",
+            "ssh-ed25519 QUJD",
+            "reserved-epoch",
+            "linux",
+            "x86_64",
+            "outbound_wss",
+            &serde_json::json!([]),
+        )
+        .await
+        .unwrap();
+    let mut meta = session(SESSION);
+    meta.owner_user_id = Some(USER.into());
+    store.insert_session(&meta).await.unwrap();
+    store.upsert_event_batch(&[Envelope {
+        session_id: SESSION.into(), seq: 1, cmid: None,
+        event: Event::Update { update: serde_json::json!({
+            "sessionUpdate":"cowboy_subagent","sessionId":"child","state":"running","revision":1
+        }) },
+    }], &HashMap::from([(SESSION.into(), 1)])).await.unwrap();
+    assert_eq!(
+        store.backfill_subagent_anchors(SESSION).await.unwrap(),
+        Some(1)
+    );
+    store
+        .acknowledge_task(USER, SESSION, "task", "marker", now)
+        .await
+        .unwrap();
+}
+
 impl Fixture {
     async fn open() -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -94,47 +138,7 @@ impl Fixture {
             revoked_at_ms: None,
         };
         store.insert_user_device(&device, &refresh).await.unwrap();
-        let enrollment = store
-            .create_machine_enrollment("reserved-machine", "Reserved Machine", 60)
-            .await
-            .unwrap();
-        let encryption_public = base64::Engine::encode(
-            &base64::engine::general_purpose::STANDARD,
-            x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from([7u8; 32])).as_bytes(),
-        );
-        store
-            .consume_machine_enrollment(&enrollment, "ssh-ed25519 QUJD", &encryption_public)
-            .await
-            .unwrap();
-        store
-            .machine_connected(
-                "reserved-machine",
-                "ssh-ed25519 QUJD",
-                "reserved-epoch",
-                "linux",
-                "x86_64",
-                "outbound_wss",
-                &serde_json::json!([]),
-            )
-            .await
-            .unwrap();
-        let mut meta = session(SESSION);
-        meta.owner_user_id = Some(USER.into());
-        store.insert_session(&meta).await.unwrap();
-        store.upsert_event_batch(&[Envelope {
-            session_id: SESSION.into(), seq: 1, cmid: None,
-            event: Event::Update { update: serde_json::json!({
-                "sessionUpdate":"cowboy_subagent","sessionId":"child","state":"running","revision":1
-            }) },
-        }], &HashMap::from([(SESSION.into(), 1)])).await.unwrap();
-        assert_eq!(
-            store.backfill_subagent_anchors(SESSION).await.unwrap(),
-            Some(1)
-        );
-        store
-            .acknowledge_task(USER, SESSION, "task", "marker", now)
-            .await
-            .unwrap();
+        seed_machine_and_content(&store, now).await;
         Self {
             dir,
             store,
@@ -168,8 +172,11 @@ impl Fixture {
         let policy = read.user_passkey_policy(USER).await.unwrap().unwrap();
         assert!(!policy.enabled);
         assert_eq!(
-            read.list_user_devices_for_user(USER).await.unwrap(),
-            [self.device.clone()]
+            read.list_user_devices_for_user(USER)
+                .await
+                .unwrap()
+                .as_slice(),
+            std::slice::from_ref(&self.device)
         );
         assert!(
             read.list_machines()

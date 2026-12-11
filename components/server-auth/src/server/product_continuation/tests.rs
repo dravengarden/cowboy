@@ -241,6 +241,38 @@ async fn only_verified_explicit_local_mode_can_capture_local_continuation() {
     assert!(ProductContinuation::capture(local, None, &HeaderMap::new()).is_err());
 }
 
+async fn reservation_device_headers(h: &Harness, uri: &Uri) -> HeaderMap {
+    let key = crate::client_auth::new_signing_key().unwrap();
+    let public = crate::client_auth::public_key_to_base64(&key);
+    let device = "d".repeat(32);
+    crate::server::persist_fixture_device(&h.store, &h.user.id, &device, &public).await;
+    let (token, _) = h
+        .devices
+        .issue(&device, &h.user.id, &public, auth_now_ms())
+        .unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        format!("Bearer {token}").parse().unwrap(),
+    );
+    for (name, value) in crate::client_auth::signed_proof_headers(
+        &key,
+        &device,
+        &token,
+        "GET",
+        uri.path_and_query().unwrap().as_str(),
+        auth_now_ms(),
+    )
+    .unwrap()
+    {
+        headers.insert(
+            header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+            value.parse().unwrap(),
+        );
+    }
+    headers
+}
+
 #[tokio::test]
 async fn sqlite_reserved_product_credentials_progress_and_revalidate_under_writer_contention() {
     use crate::store::fixtures::SqliteMainContention;
@@ -254,37 +286,7 @@ async fn sqlite_reserved_product_credentials_progress_and_revalidate_under_write
         let headers = match kind {
             "cookie" => h.cookie().await,
             "token" => h.token().await,
-            _ => {
-                let key = crate::client_auth::new_signing_key().unwrap();
-                let public = crate::client_auth::public_key_to_base64(&key);
-                let device = "d".repeat(32);
-                crate::server::persist_fixture_device(&h.store, &h.user.id, &device, &public).await;
-                let (token, _) = h
-                    .devices
-                    .issue(&device, &h.user.id, &public, auth_now_ms())
-                    .unwrap();
-                let mut headers = HeaderMap::new();
-                headers.insert(
-                    header::AUTHORIZATION,
-                    format!("Bearer {token}").parse().unwrap(),
-                );
-                for (name, value) in crate::client_auth::signed_proof_headers(
-                    &key,
-                    &device,
-                    &token,
-                    "GET",
-                    uri.path_and_query().unwrap().as_str(),
-                    auth_now_ms(),
-                )
-                .unwrap()
-                {
-                    headers.insert(
-                        header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
-                        value.parse().unwrap(),
-                    );
-                }
-                headers
-            }
+            _ => reservation_device_headers(&h, &uri).await,
         };
         let mut held = SqliteMainContention::hold(&h.store).await;
         let (verified, captured) = tokio::time::timeout(Duration::from_secs(3), async {
