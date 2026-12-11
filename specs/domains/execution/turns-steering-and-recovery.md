@@ -87,3 +87,152 @@ Source: `src/remote_runtime/turn_end.rs`, `src/core/runtime_reconciliation.rs`,
 - Verified-by: `test:src/core/runtime_reconciliation_tests.rs::idle_worker_cannot_silently_settle_a_restored_busy_turn`
 - Verified-by: `test:src/core/runtime_reconciliation_tests.rs::persisted_completion_only_settles_its_own_restored_turn`
 - Verified-by: `test:src/acp_session_conformance_tests.rs::partial_stream_failure_keeps_native_session_without_replaying_completed_work`
+
+### req-v8hqq5: Advertise only implemented ACP client capabilities
+
+Native CLI retains file, terminal, model and conversation ownership; ACP v1
+client initialization omits fs/terminal capabilities, and advertises the
+implemented typed compaction, notices, form/URL elicitation and subagent
+surfaces. ACP v2 uses its negotiated supported capability set (req-e10007).
+Keep typed updates instead of inferring lifecycle from fallback prose; native
+child updates stay scoped to their child and fold into one bounded parent
+row. Standard ACP tool name wins over older Provider metadata for tool
+presentation and the ScheduleWakeup bridge.
+
+For Codex-family session/new, resume and fork, carry a bounded 15-second
+MCP startup wait within the startup watchdog. The pinned adapter also
+awaits enabled safe configured and injected MCP names, excluding explicitly
+disabled, colliding or invalid names; managed startup does not widen its
+tool set. Session/load or other families do not receive that unused key.
+A failed MCP startup is visible, not silent success. Do not assert that
+native MCP waits are supported by every adapter.
+
+Source: `src/acp.rs`, `src/acp_v2.rs`,
+`plugins/codex/runtime/launch.mjs`, `plugins/codex/runtime/memory.mjs`,
+the signed codex-acp delta.
+
+- Verified-by: `test:src/acp.rs::initialize_advertises_typed_compaction_notices_elicitation_and_subagents`
+- Verified-by: `test:src/acp.rs::the_standard_tool_name_wins_over_the_claude_meta_name`
+- Verified-by: `test:src/acp.rs::codex_thread_openers_wait_a_bounded_time_for_mcp_startup`
+- Verified-by: `test:plugins/codex/runtime/launch.test.mjs::ordinary startup awaits enabled configured and injected servers`
+
+### req-t8gvbq: Elicitation uses the shared permission channel
+
+Form and URL `elicitation/create` become a scoped permission request with
+`_cowboy.elicitation`, accept/decline choices and native request identity.
+Current Web renders form fields and sends accepted content only to the
+pending request; legacy clients retain the two choices. Record only the
+elicitation outcome in transcript resolution, not its answer content.
+Preserve supported plain-text option previews and auto-resolution timing.
+A matching `elicitation/complete` resolves a still-pending URL request
+exactly once; after response or cancellation do not resolve it again.
+
+Source: `src/acp.rs`, `src/acp_client_requests.rs`,
+`src/acp_v1_connection.rs`, `web/src/ElicitationFields.tsx`.
+
+- Verified-by: `test:src/acp.rs::a_form_elicitation_is_presented_and_answered_as_a_permission`
+- Verified-by: `test:src/acp.rs::a_url_elicitation_offers_done_and_accepts_without_content`
+- Verified-by: `test:src/acp.rs::elicitation_payloads_keep_option_previews_and_codex_auto_resolution`
+- Verified-by: `test:src/acp_session_conformance_tests.rs::an_agent_completed_url_elicitation_is_accepted_and_resolved_once`
+
+### req-bmzax7: Prompt suggestions are live advice, never submitted work
+
+A predicted next prompt is an optional live `session_info_update`
+`_meta.promptSuggestions` update. Parse the first non-blank bounded
+suggestion; an empty list, new user turn or dismissal clears it. Offer it
+only for an empty composer (Desktop ghost text accepts via Tab). Accepting
+fills the editor, never sends; typing wins. Do not store or restore it as
+conversation or queue state. No imitation of another client identity to
+enable a feature.
+
+Codex's pinned adapter declares its own optional suggestions switch and
+does not predict in managed calls; delegated Codex creation sets that switch
+off only when the exact package supports it (no invalid configuration sent
+to old releases). The ordinary native title mechanism is separate; do not
+imply that every other Provider publishes a suggestion.
+
+Source: `web/src/promptSuggestions.ts`,
+`web/src/composer/promptSuggestionExtension.ts`,
+`components/server-runtime/src/server/session_api/delegation_creation.rs`,
+`third_party/codex-acp/patches/0008-cowboy-prompt-suggestions.patch`.
+
+- Verified-by: `test:web/src/promptSuggestions.test.ts::prompt suggestion updates parse the first non-blank text and an empty list clears`
+- Verified-by: `test:web/src/promptSuggestions.test.ts::a held suggestion is replaced, cleared by the adapter, a new turn, or a dismissal`
+- Verified-by: `test:web/src/promptSuggestions.test.ts::the editor ghost shows only in an empty document and typing ends it`
+- Verified-by: `test:components/server-runtime/src/server/session_api/delegation_creation.rs::delegation_and_agent_spawn_codex_preferences_require_the_pinned_package_flag`
+
+### req-wjm7f3: Queue scheduling is independent of delivery preference and Stop
+
+Persist manual Pause per session and preserve it across restart. Pause stops
+automatic queue drain, not the running native turn, and does not rewrite
+previously admitted delivery modes. Delivery preference is revisioned in
+the Controller, shared by Queue/Settings and independent of the pending
+rows. Explicit send of an admitted item may make progress while paused
+when idle and otherwise eligible; it neither resumes the queue nor jumps
+past an unresolved safety hold. Manual send and reconnect/resource waiting
+retain stable intent; a newer worker/turn must not replace a captured
+current-turn target.
+
+Next turn (including Queue first) is durable queue admission; Steer and
+capability-gated Next checkpoint target the captured current turn.
+Checkpoint support is negotiated, not inferred from the Provider name;
+runtime acceptance is not model consumption. An unsupported/changed turn
+is refused, never silently converted to interrupt. Web's independent Stop
+does not send the draft. No implicit resume, bulk fallback or skipped
+earlier obligation.
+
+Source: `src/core/hub_queue.rs`, `src/core/hub_queue/submit.rs`,
+`components/server-runtime/src/server/send_delivery.rs`,
+`web/src/deliveryPolicy.ts`.
+
+- Verified-by: `test:src/core/core_tests.rs::queue_pause_survives_restore_and_is_removed_with_the_session`
+- Verified-by: `test:src/core/core_tests.rs::paused_empty_queue_holds_submit_but_explicit_send_once_does_not_resume`
+- Verified-by: `test:src/core/hub_queue/drain_policy_tests.rs::pause_holds_the_auto_drain_but_not_a_manual_send`
+- Verified-by: `test:components/server-runtime/src/server/send_delivery.rs::rollout_drain_current_turn_delivery_options_gate_retained_workers`
+
+### req-p4ebaq: Pause-before-send and exact draft settlement
+
+The current "Queue & pause drain" / "Send & pause" choice first waits for
+authoritative Pause confirmation, then durably enqueues the captured
+prompt, without stopping the active turn. Offline, refused or timed-out
+Pause must not enqueue or clear content. Capture session, editor/draft
+revision, text, attachments and operation identity at activation; asynchronous
+acknowledgement cannot erase later typing, a different target or a different
+buffer. Keep the editor on failure; after durable transfer only settle the
+captured source. Dismissal does not submit. An uncertain receipt is an
+observation/reconciliation path, never automatic duplicate send. Keep IME
+and held-key ownership before native/menu handlers.
+
+Source: `web/src/store/queueActions.ts`,
+`web/src/composer/ComposerOverlays.tsx`,
+`web/src/desktop/prompt/usePromptSendController.ts`.
+
+- Verified-by: `test:web/src/durableDelivery.integration.test.ts::failed durable mutation keeps the source editor authoritative`
+- Verified-by: `test:web/src/desktop/prompt/promptToolbarPolish.test.ts::click and Mod+Enter share the Desktop delivery choice; scheduled buffers remain save-only`
+- Verified-by: `manual:Run just desktop-browser-gate with the pinned browser fixture for delivery and keyboard behavior (parameterized recipe).`
+- Verified-by: `manual:Send & pause conformance fixture must show Pause before one enqueue; withheld Pause acknowledgement gives no enqueue and keeps the source editor.`
+
+### req-jw29ch: An unknown Interrupt retains its durable drain fence on rollback
+
+Web no longer offers Interrupt & send, but the target-bound legacy
+Controller effect and receipt readers remain. Admission requires the exact
+worker/turn, stable operation and supported protocol/delivery controls; write
+the durable delivery hold before cancellation, wait for matching turn
+settlement, then send one replacement while preserving manual Pause and
+other queued items. An ambiguous cancellation or settlement remains
+unknown and holds automatic drain across restart. Release requires matching
+operation and connected idle worker, and never replays the replacement.
+No generic Resume clears this safety hold.
+
+A rollback after use must retain the persistent `session_delivery_hold`
+reader/dispatch guard (a descendant revert with the bridge, not a binary
+ignoring the record); do not erase the hold to make rollback possible.
+Receipt lookup and recovery are distinct from sending.
+
+Source: `components/server-runtime/src/server/send_delivery.rs`,
+`src/core/hub_queue.rs`, `src/core.rs`.
+
+- Verified-by: `test:src/core/core_tests.rs::interrupt_hold_blocks_drain_and_only_its_owner_can_replace_once`
+- Verified-by: `test:src/core/core_tests.rs::interrupt_hold_survives_restore_and_session_deletion_removes_it`
+- Verified-by: `test:src/core/core_tests.rs::repeated_interrupt_admission_cannot_cancel_or_drain_again`
+- Verified-by: `test:components/server-runtime/src/server/send_delivery.rs::rollout_drain_current_turn_hold_release_still_requires_idle_worker`

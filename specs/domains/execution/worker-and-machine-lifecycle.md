@@ -16,6 +16,11 @@ fences prompts until its replacement is ready.
 - Persist rollback intent and target pin together before stopping the old
   worker; reconcile interrupted reload against the surviving identity.
 - Reject stale selection, incompatible carry and a prompt winning the race.
+- Reconciliation keeps the original account and auth home; a failed
+  authentication generation is not a worker release failure. Credential
+  refresh or same-account sign-in may admit compatible newer credentials only
+  on the selected Machine with current readiness proof; preserve the native
+  session rather than start a blank thread. Never fall back to another account.
 
 Source: `src/core/hub_provider_pins.rs`.
 
@@ -23,6 +28,7 @@ Source: `src/core/hub_provider_pins.rs`.
 - Verified-by: `test:src/core/core_tests.rs::named_release_changes_cannot_repin_or_reload_an_old_login`
 - Verified-by: `test:src/core/core_tests.rs::provider_reload_reconciles_interrupted_reset_without_migrating_native_identity`
 - Verified-by: `test:src/core/core_tests.rs::provider_reload_rejects_a_prompt_that_won_the_race`
+- Verified-by: `test:components/server-runtime/src/server/machine_provider_tests.rs::auth_refresh_recovery_requires_newer_ready_credentials_on_the_selected_machine`
 
 ### req-e10002: Placement determines execution ownership
 
@@ -110,3 +116,74 @@ Source: `src/supervisor.rs`,
 - Verified-by: `test:components/machine/src/machine_broker/crashed_drain.rs::full_crashed_drain_fences_prompts_and_emits_retired_notice_on_disconnect`
 - Verified-by: `test:components/machine/src/machine_broker/crashed_drain.rs::drain_refuses_legacy_worker_legacy_controller_and_unacked_uncertain_effect`
 - Verified-by: `test:components/machine/src/machine_broker/crashed_drain.rs::lost_ack_replays_pending_drain_on_same_epoch_reconnect_and_rejects_stale_connection_ack`
+
+### req-q4fgdy: Remote runtime and target maintain truthful independent authority
+
+For the approved OVH split deployment, the native runtime owns its
+Provider API connections, clock, conversation and credentials; project
+tools, paths and processes belong to the authenticated bound target.
+Provider public egress uses the approved native uplink; cross-host tool
+transport uses only the infrastructure owner's approved route.
+A missing route/target is unavailable (not permission to run the command
+on the runtime Machine); preserve exact operation identity and uncertain
+mutation results. Agents do not repair network policy or select alternate
+paths. Runtime and target workspace identity are not inferred from names.
+
+Present accurate cwd, OS and shell and the runtime's actual calendar
+context; do not mix private transport diagnostics or infrastructure-only
+metadata into ordinary tool responses. User/repository/command/MCP data
+retain their meaning; no falsification or filtering of actual execution
+content. The deployment's runtime timezone is UTC; a process environment
+setting alone does not prove time or routing correctness. Recheck actual
+runtime API and target transport on IPv4/IPv6 and native initialization,
+ordinary execution, reconnect and unknown-result handling after upgrades.
+Evidence is bounded to the accepted runtime/target pair, not a guarantee
+about Provider eligibility or arbitrary output. Infrastructure-specific
+transport configuration remains outside Matrix.
+
+Source: `docs/execution-environments.md#ovh-remote-audit-2026-10-11`,
+`src/worker_execution/`, `plugins/claude-code/runtime/context-mod.js`.
+
+- Verified-by: `test:src/worker_execution/tests.rs::lost_mutation_replies_mark_the_effect_uncertain_durably`
+- Verified-by: `test:components/machine/src/worker_execution_tests.rs::reconnect_preserves_effect_identity_and_fences_replies`
+- Verified-by: `manual:Record owner-approved deployment audit of runtime egress and authenticated target binding, actual process/timezone observations, and clean native-protocol acceptance; not a production test in this draft.`
+
+### req-2e2834: Native background activity is an independent retention pin
+
+Native task lifetime outlives a turn response when the provider reports
+background work; preserve confirmed task identity and stop only that
+scope. Do not hibernate a worker while active native tasks or uncertain
+activity pins remain. Direct-native activity notifications are admitted
+only for the matching actual launch contract. Unknown activity holds the
+pin; explicit idle cannot clear another source's background ownership,
+foreground-only activity is not a fake background row, and optional,
+bounded task rows maintain exact membership even at the same count.
+Acceptance of a mode's code is not authorization to enable that mode on
+another host.
+
+Source: `src/acp_direct_native.rs`, `src/acp_background_tasks.rs`.
+
+- Verified-by: `test:src/acp_direct_native.rs::direct_native_notifications_are_ignored_for_other_launches`
+- Verified-by: `test:src/acp_direct_native.rs::direct_native_idle_does_not_clear_another_background_source`
+- Verified-by: `test:src/acp_direct_native.rs::direct_native_exact_counts_fold_into_the_legacy_level_and_unknown_is_fail_closed`
+- Verified-by: `test:src/acp_direct_native.rs::direct_native_task_projection_bounds_rows_and_fields_without_clearing_unknown_pins`
+- Verified-by: `test:src/acp_direct_native.rs::direct_native_delayed_notification_keeps_hibernation_blocked_after_new_turn`
+
+### req-7n6f2k: Observed serialized account admission cannot downgrade silently
+
+In addition to per-account Machine admission (req-a8k2pn), the Controller
+durably remembers serialized scope requirements it has observed for the
+Machine. Missing inventory, older protocol or unconfirmed admission for
+a required scope is not permission to use Concurrent behavior. An explicit
+authorized maintenance decision is needed to remove that requirement.
+Stop/retry does not allow an old worker reservation to spawn under a
+superseded fence. No general serialization or direct-native enablement is
+implied for accounts without a requirement.
+
+Source: `components/store/src/store/serialized_requirements.rs`,
+`components/machine/src/account_admission.rs`,
+`components/wire/src/machine_protocol/account_admission.rs`.
+
+- Verified-by: `test:components/store/src/store/serialized_requirements.rs::account_admission_sqlite_latch`
+- Verified-by: `check:test-postgres`
+- Verified-by: `test:components/machine/src/account_admission/tests.rs::account_admission_replacement_keeps_operation_and_fences_old_owner`

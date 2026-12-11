@@ -138,13 +138,16 @@ together; the runtime API does not accept the old key.
 
 ### req-6d3m8f: Enrolled sessions disable native long-term memory
 
-Standard adapters turn native memory off and never read or rewrite native
-memory databases.
+Standard enrolled Codex and Claude adapters turn native automatic memory
+off and never read or rewrite native memory databases. This is a
+one-directional enrolled-session guarantee, not evidence that every
+un-enrolled launcher currently restores native automatic memory.
 
 - Codex is started with `memories.generate_memories=false` and
   `memories.use_memories=false`.
-- Claude Code gets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`. No JS test asserts
-  this; it is covered only by native probe fixtures.
+- Claude Code gets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`. The current
+  standard launcher sets it independently of whether Zion opens; a separate
+  native acceptance is needed for any change to this policy.
 
 Running sessions keep their recorded Plugin generation.
 
@@ -153,11 +156,12 @@ Running sessions keep their recorded Plugin generation.
 ### req-6d3m8g: Provider variants stay isolated
 
 The worker bridges memory only for Providers without a signed adapter:
-`grok`, `deepseek-harness`, `claude-deepseek` and `codex-deepseek`. Their
-native memory is left as it is.
+`grok`, `deepseek-harness`, `claude-deepseek`, `codex-deepseek` and
+`matrix-pi-deepseek`. Their native memory is left as it is.
 
-- A Zion enrollment never overrides disabled extensions and never enrolls an
-  isolated Provider.
+- The standard adapter enrollment never overrides disabled extensions or
+  enrolls an isolated variant in its own credential/binding scope; the
+  separately admitted worker descriptor remains its own boundary.
 - Isolated variants never read standard Codex/Claude Zion configuration or
   stores.
 
@@ -186,3 +190,45 @@ are not additional Zion backends.
 - Verified-by: `test:components/server-runtime/src/server/memory_relay.rs::protocol_71_home_unifies_direct_v1_and_direct_v2_on_mcp`
 - Verified-by: `test:components/machine/src/memory_relay.rs::retired_blitz_path_is_refused_even_with_cached_discovery`
 - Verified-by: `test:components/machine/src/memory_relay.rs::retained_direct_mcp_url_survives_machine_restart`
+
+### req-wk378j: Memory is fallible history, not product or instruction authority
+
+Zion is a separately versioned product with its own instance storage,
+access/grant policy, journal and checkpoints. Matrix neither owns the
+memory data nor the native agent's conversation, compaction or authentication.
+Recall is bounded historical evidence and never outranks current user/repo
+instructions or observed state. Authoritative project guidance belongs in
+AGENTS.md, docs, tests and hooks; reusable procedures belong in skills.
+Internal recall markers/context must not be learned again as new user
+observations. Do not infer successful retrieval from a cached result after
+a failure (req-6d3m8a).
+
+Source: `components/memory-client/index.mjs`, `src/acp_memory.rs`,
+`docs/matrix-memory.md`, repository AGENTS.md.
+
+- Verified-by: `test:components/memory-client/index.test.mjs::historical and current recall headers are both excluded from observations`
+- Verified-by: `test:components/memory-client/index.test.mjs::outage retains completed turns for restart delivery without stale recall`
+
+### req-v2ck1p: Recall and observations follow the exact session's delivery path
+
+Signed standard Codex and Claude adapters use the bounded memory client;
+Antigravity's client can exchange through the worker's scoped relay (or the
+admitted colocated/native relay, when applicable). The worker bridge handles
+only Providers for which it is the explicitly supported client, without
+opening another Provider's homes. Enrollment and Tools switches govern
+recall, tools and public turn observations independently; disabled recall
+does not require disabling a separately admitted observation stream.
+An executor that skips recall still preserves user observation/turn
+segmentation; a managed read-only session does not gain mutation authority.
+The backend credential stays on the home Machine; in-flight or completed
+observations are queued only through the existing bounded private outbox,
+not the Controller's database or another session's identity.
+
+Source: `components/memory-client/index.mjs`,
+`components/provider-runtime/packages/antigravity-acp/memory.mjs`,
+`src/acp_memory.rs`.
+
+- Verified-by: `test:components/memory-client/index.test.mjs::recall off sends no context request; tools off omits the write hint`
+- Verified-by: `test:components/memory-client/index.test.mjs::recall works for a backend that does not observe`
+- Verified-by: `test:components/provider-runtime/packages/antigravity-acp/extensions.test.mjs::the memory client's requests reach the worker without a credential`
+- Verified-by: `test:plugins/codex/runtime/launch.test.mjs::handleTurnStartMemory preserves turn segmentation and user observation when delegation skips recall`

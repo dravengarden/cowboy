@@ -58,6 +58,11 @@ Source: `src/logs/sqlite_metrics.rs`, `src/logs/storage/aggregate.rs`,
 ### req-y10004: Provider request evidence uses source semantics
 
 For request diagnostics:
+- Codex records use a positive source timestamp, then observed timestamp,
+  then synthesized monotonic receive-order time. Synthetic timestamps do not
+  cause valid later-arriving records to be discarded as stale. Distinguish
+  request retry and completion; auxiliary/unpaired activity does not advance
+  the parent start clock.
 - Responses input includes cache reads; writes do not increase the input
   total. Messages input excludes reads and writes.
 - Zero-defaulted native cache fields may be unknown measurements; preserve
@@ -74,6 +79,8 @@ Source: `src/logs/wait_cache.rs`.
 - Verified-by: `test:src/logs/wait_cache.rs::partial_cache_write_split_only_counts_unattributed_remainder`
 - Verified-by: `test:src/logs/wait_cache.rs::provider_and_gateway_provider_preserve_all_seven_first_party_providers`
 - Verified-by: `test:src/logs/wait_cache.rs::gateway_provider_maps_deepseek_harness_and_keeps_other_producers`
+- Verified-by: `test:src/worker/request_observation/tests.rs::codex_missing_timestamps_preserve_arrival_order_across_drains`
+- Verified-by: `test:src/worker/request_observation/tests.rs::codex_captured_observed_timestamp_and_retry`
 
 ### req-y10005: Parent start clock and late correction
 

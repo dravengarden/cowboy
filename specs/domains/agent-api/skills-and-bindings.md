@@ -26,12 +26,19 @@ partial session override preserves unrelated settings; null restores
 defaults. Agents cannot increase their per-turn limit or shed inherited
 restrictions by defaults or continuation.
 
+Keep optional legacy `CallsPolicy.review` and per-session partial review
+fields round-trip compatible. Saving unrelated Tools fields must preserve
+legacy review preferences (including for unmigrated users); do not use
+absence of the retired review editor to erase stored policy.
+
 Source: `components/server-runtime/src/server/agent_tools.rs`,
 `components/server-agent-api/src/server/agent_api/control.rs`.
 
 - Verified-by: `test:components/server-runtime/src/server/agent_tools.rs::sessions_override_only_what_they_name_and_policy_limits_hold`
 - Verified-by: `test:components/server-agent-api/src/server/agent_api/control_tests.rs::an_agent_may_lower_but_never_raise_its_calls_per_turn_limit`
 - Verified-by: `test:components/server-agent-api/src/server/agent_api/control_tests.rs::agents_cannot_shed_tools_through_defaults_or_continuations`
+- Verified-by: `test:components/server-runtime/src/server/agent_tools.rs::a_stale_client_still_saves_through_the_legacy_field`
+- Verified-by: `test:components/server-runtime/src/server/agent_tools.rs::continuation_keeps_memory_and_review_choices_without_widening_call_targets`
 
 ### req-g10009: Immutable built-in skills, live configuration
 
@@ -42,9 +49,17 @@ descriptor and body digest derive from the exact embedded bytes.
 
 - Discovery returns private cache metadata (TTL five minutes).
 - Load pairs the immutable body with a separate live config revision;
-  unmigrated review configuration retains legacy-tools routing.
+  unmigrated review configuration retains legacy-tools routing. Saving only
+  delegation config must not migrate review; the explicit review group
+  controls cutover. Read-only perf and upgrade workflow defaults are never
+  persisted as writable skill preferences; storage/decode failure cannot
+  silently select legacy policy.
 - A prompt requests one skill load, retaining explicit user instructions
   over defaults. Encoded load and prompt budget is 14,336 bytes.
+- Ordinary new sessions receive no automatic retired Sol workflow guidance;
+  explicit owner skill invocation or repository instruction chooses the
+  workflow while core MCP capabilities remain available. Historical recorded
+  outcomes and receipt readers keep their bounded transition contract.
 
 Source: `src/cowboy_skills_catalog.rs`, `src/cowboy_skills_catalog/`,
 `components/server-agent-api/src/server/agent_api/skills_reads.rs`.
@@ -52,6 +67,8 @@ Source: `src/cowboy_skills_catalog.rs`, `src/cowboy_skills_catalog/`,
 - Verified-by: `test:src/cowboy_skills_catalog.rs::static_digests_and_resource_identity_are_exact`
 - Verified-by: `test:src/cowboy_skills_catalog.rs::analytical_skills_fit_their_raw_and_encoded_load_budgets`
 - Verified-by: `test:src/cowboy_skills_catalog.rs::prompts_use_a_single_load_and_preserve_an_explicit_request`
+- Verified-by: `test:components/store/src/store/preferences/skills.rs::upgrade_is_read_only_and_never_persisted`
+- Verified-by: `test:components/store/src/store/preferences/skills.rs::sqlite_skills_preferences_contract`
 
 ### req-g1000a: User MCP binding is an explicit placement-bound grant
 
@@ -99,3 +116,22 @@ Source: `src/agent_mcp.rs`, `src/agent_mcp/discovery.rs`,
 - Verified-by: `test:src/agent_mcp/tests.rs::stateless_discovery_and_historical_initialize_use_one_surface`
 - Verified-by: `test:src/agent_mcp/tests.rs::malformed_requests_reply_and_notifications_stay_silent`
 - Verified-by: `test:components/server-runtime/src/server/capability_exposure/tests.rs::fixed_refusals_use_native_family_and_mode`
+
+### req-md6j3y: Native-first defaults are not new capability grants
+
+Default compensation is minimal: commands and subagents enabled for the
+exact Antigravity remote lane, disabled elsewhere; Swarm, workflows,
+code reads/extras and post-edit checks default off. A supported explicit
+Service/session configuration can narrow or opt into the available
+capabilities, never widen a hard runtime fence. Disabled capabilities are
+absent in normal discovery and refused consistently at dispatch.
+Run-mode selectors preserve Provider variants; colocated binding is native.
+Do not turn a proposed shadow diagnostics setting or host rollout
+exception into a general new default.
+
+Source: `components/server-runtime/src/server/capability_exposure.rs`,
+`src/config/schema.rs`.
+
+- Verified-by: `test:components/server-runtime/src/server/capability_exposure/tests.rs::default_matrix_matches_exact_provider_and_run_mode`
+- Verified-by: `test:components/server-runtime/src/server/capability_exposure/tests.rs::commands_cannot_widen_beyond_antigravity_remote`
+- Verified-by: `test:components/server-runtime/src/server/capability_exposure/tests.rs::hard_invariants_override_all_four_creation_switches_only`

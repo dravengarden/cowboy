@@ -123,3 +123,33 @@ Source: `components/server-runtime/src/server/swarms/reconcile.rs`,
 `components/store/src/store/swarms/`.
 
 - Verified-by: `test:components/store/src/store/swarms/tests.rs::sqlite_swarms_conformance`
+
+### req-rdx9ea: Watch recovery uses the original prompt and durable turn facts
+
+Resolve watched prompt progress from current Hub evidence first; when that
+is insufficient, wait for the bounded write-behind barrier and consult
+Store echo/dispatch/turn evidence, including full final text and tool-call
+count beyond the retained tail. A transient Store failure delays observation,
+not fabricates Unknown or Finished. Restart re-arms known queued/running
+work using the original deadline and Session identity; preserve exact notice
+and dispatch IDs and already-settled results. A recycled Session ID, an
+expired watch or unmatched turn cannot authorize replay.
+
+Delegated completion reports deterministic tool-call counts from the
+observed finished turn, without inventing worktree evidence. Idle delegated
+workers may hibernate after the admitted cache/context window (at least
+30 minutes for the delegated path), never while an open watch, in-flight
+work, queue or native background pin prevents reclamation. Need for native
+resume remains independent of hibernation.
+
+Source: `components/server-runtime/src/server/peer_notices.rs`,
+`components/server-runtime/src/server/peer_notices/recovery.rs`,
+`components/server-runtime/src/server/session_context/rollover.rs`.
+
+- Verified-by: `test:components/server-runtime/src/server/peer_notices.rs::peer_watch_live_long_turn_waits_for_durable_reply_and_tools`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices.rs::peer_notice_prompt_progress_reads_a_finished_reply_after_restore`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/recovery.rs::peer_watch_rearms_a_restored_running_or_queued_prompt`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/recovery.rs::peer_watch_recovery_and_live_poll_defer_failed_reads_then_finish_from_store`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/recovery.rs::peer_watch_recovery_refuses_a_recycled_session_id`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices.rs::peer_notice_turn_facts_are_only_for_delegated_finished_turns`
+- Verified-by: `test:components/server-runtime/src/server/session_context/rollover.rs::rollover_hibernates_idle_delegates_at_thirty_minutes_only_without_a_watch`
