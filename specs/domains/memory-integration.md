@@ -136,22 +136,24 @@ together; the runtime API does not accept the old key.
 - Verified-by: `test:components/memory-client/index.test.mjs::Zion publishes only its four tools and sends only its binding header`
 - Verified-by: `test:components/store/src/store/memory_settings_migration.rs::sqlite_memory_tools_migrate_without_widening_or_losing_settings`
 
-### req-6d3m8f: Enrolled sessions disable native long-term memory
+### req-6d3m8f: Standard adapters always disable native long-term memory
 
-Standard enrolled Codex and Claude adapters turn native automatic memory
-off and never read or rewrite native memory databases. This is a
-one-directional enrolled-session guarantee, not evidence that every
-un-enrolled launcher currently restores native automatic memory.
+Zion is the only long-term memory for standard Codex and Claude sessions.
+Their adapters turn native automatic memory off on every launch, whether or
+not the session is enrolled in Zion and whether or not Zion opens, and never
+read or rewrite native memory databases. An inherited environment or user
+configuration cannot turn it back on. A standard session running with native
+automatic memory enabled is a defect.
 
 - Codex is started with `memories.generate_memories=false` and
   `memories.use_memories=false`.
-- Claude Code gets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`. The current
-  standard launcher sets it independently of whether Zion opens; a separate
-  native acceptance is needed for any change to this policy.
+- Claude Code gets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, applied after the
+  inherited environment.
 
 Running sessions keep their recorded Plugin generation.
 
 - Verified-by: `test:plugins/codex/runtime/launch.test.mjs::codex manifest declares signed delegation_profiles.executor_v1 without disabling hooks or plugins`
+- Verified-by: `test:tools/memory-provider.test.mjs::standard Claude launches always disable native automatic memory`
 
 ### req-6d3m8g: Provider variants stay isolated
 
