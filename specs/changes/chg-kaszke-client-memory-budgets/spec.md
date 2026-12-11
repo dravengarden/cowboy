@@ -1,11 +1,8 @@
 # Client resource budgets and optional signed resource Providers
 
-> Working revision, not an approval candidate. The owner superseded the
-> mandatory resource-telemetry design on 2026-12-11: resource observation
-> beyond Core operational needs must be supplied by optional signed Matrix
-> Plugins. Core keeps resource correctness and the shared extension point.
-> Revise the package with the Core/Server owners and re-review before
-> requesting a new exact-digest approval. Prior draft digests are obsolete.
+> Coordinated optional-Provider review candidate. The owner superseded
+> the earlier approval digests; this revision is not an approval
+> candidate until the requested Neon High re-review and disposition.
 
 ## Context
 
@@ -186,10 +183,17 @@ Clio bounded query/storage/federation rather than host collection.
 Core extension point, signed resource Provider kind/selection/lifecycle,
 shared interface/catalog and projection/query/UI are owned by chg-5h0k2d
 (sess-j4hwyt44). Server resource source Providers are owned by chg-tcfw39
-(sess-9w3615m6). The common kind is resource_evidence_provider v1 (new outer release
-decoder floor and shared host interface owned by Core). The server
-coordination checkpoint aea301176b9fe1c9e98cefebf8ed042a030bdd6a
-records the lead's common admission/activation agreement. This package
+(sess-9w3615m6). The shared Core lead's proposal (sess-j4hwyt44 event 5278, observed
+2026-12-11) and server coordination checkpoint
+aea301176b9fe1c9e98cefebf8ed042a030bdd6a agree on the common
+resource_evidence_provider v1 kind, outer release decoder floor,
+exact generation/target/cost admission and activation states. Client
+bindings use the serving Service's existing signed Machine lifecycle,
+with a live principal-bound descriptor selecting exact Web/native
+build-compatible host adapter from plugins/* source. Lazy Web and
+signed build-time Apple adapters, no downloaded/evaluated code or
+per-client installer. The shared Core query contract consumes the
+existing Clio requirements (chg-pvqg8d); no Clio change here. This package
 owns only client-specific source adapters,
 resource budgets, correctness/lifetimes and their verification; it must
 use the one agreed interface and not edit or duplicate peer packages.
@@ -1229,8 +1233,11 @@ references, adapter ABI compatibility, declared cost limits and
 explicit selection/enable/health. The client package uses the data-only typed-host-adapter variant of
 the common Plugin contract as binding policy; no downloadable page script,
 general Plugin runtime or native dynamic library. A resource source is
-not a TelemetryBackend or Agent Provider. Core is the installation/signature/Catalog/compatibility authority; no second client installer,
-unverified embedded fallback or implicit enrollment.
+not a TelemetryBackend or Agent Provider. Core is the installation/signature/Catalog/compatibility authority.
+Install/select the signed client package through the serving Service's
+existing signed Machine membership/lifecycle, not on the browser or
+native device. No second client installer, unverified embedded fallback
+or implicit enrollment.
 
 | Optional client Plugin family | Admitted client sources | Adapter boundary |
 | --- | --- | --- |
@@ -1254,7 +1261,8 @@ Plugin on a browser. Keep the existing user-triggered legacy Info
 inspection separate from optional continuous observation.
 
 The Web host contains only typed hooks, lifecycle dispatch and the
-shared delivery surface. Provider-specific adapter implementation lives in versioned
+shared delivery surface. A driver is never loaded/registered/called
+until the matching live exact-generation grant is admitted. Provider-specific adapter implementation lives in versioned
 Plugin-owned components/packages, not initial Core JS execution. Web adapter code is loaded lazily only from an immutable
 artifact already bound to the trusted Web build/approved adapter ABI;
 the signed Plugin selects capabilities/limits, never a URL or code to
@@ -1360,8 +1368,8 @@ fixed typing cadence and unchanged persistence barrier; and exact
 field idle/IO streak eligibility. Shared registry writer and Clio
 presentation ownership separately coordinated. No second confirmation
 loop. These dispositions apply to the superseded mandatory-architecture
-draft. The new optional signed-Provider boundary requires the one
-owner-requested Neon High re-review after interface agreement. No prior
+draft. The optional signed-Provider boundary uses the coordinated Core/server
+interface above; it requires the owner-requested Neon High re-review. No prior
 review is acceptance of this revision.
 
 ## Verification
