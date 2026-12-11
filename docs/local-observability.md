@@ -365,7 +365,7 @@ After investigating a code, use `diagnostics.signal_triage` with the exact
 digest key to acknowledge it. A changed observed rate reopens the finding.
 After an actual fail-before/pass-after regression and verified deployment,
 add the test identity to `locked_by` and mark `fixed_pending_confirm` with
-the exact witnessed build label. The test lock alone does not prove a deploy.
+the exact build label. For a source without a build witness, supply the actual deployment epoch-ms from its receipt; this establishes pending state only, never confirmation authority. The test lock alone does not prove a deploy.
 The lane closes a fixed code only after seven complete daily windows of
 observed traffic on its affected path with no excess failures on the fixed or
 a later witnessed build. In particular, generic service traffic and an

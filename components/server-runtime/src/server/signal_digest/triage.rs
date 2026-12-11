@@ -353,6 +353,7 @@ pub(super) fn update(
     owner: Option<&str>,
     action: &str,
     fixed: Option<&str>,
+    declared_deployment: Option<i64>,
 ) -> anyhow::Result<()> {
     let t = ledger
         .triage
@@ -373,20 +374,48 @@ pub(super) fn update(
                 "a registered regression test lock is required"
             );
             let build = fixed.ok_or_else(|| anyhow::anyhow!("fixed_at_build is required"))?;
-            let deployed_at = ledger
-                .builds
-                .witnessed
-                .get(build)
-                .copied()
-                .ok_or_else(|| anyhow::anyhow!("build has no deployed receipt witness"))?;
+            anyhow::ensure!(
+                !build.is_empty()
+                    && build.len() <= 128
+                    && build
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte)),
+                "invalid fixed build identity"
+            );
+            let witnessed = ledger.builds.witnessed.get(build).copied();
+            let has_remote_source = t
+                .paths
+                .iter()
+                .any(|path| !matches!(path.source.as_str(), "ui" | "controller"));
+            if has_remote_source || witnessed.is_none() {
+                anyhow::ensure!(
+                    declared_deployment.is_some(),
+                    "unwitnessed source requires the deployment timestamp"
+                );
+            }
+            if let Some(at) = declared_deployment {
+                anyhow::ensure!(
+                    at >= 0 && at <= chrono::Utc::now().timestamp_millis(),
+                    "invalid deployment timestamp"
+                );
+            }
+            // A declaration may establish a pending fix, never build ordering
+            // or confirmation authority. Waiting starts no earlier than the
+            // actual witnessed local deployment where we have one.
+            let deployed_at = witnessed
+                .into_iter()
+                .chain(declared_deployment)
+                .max()
+                .ok_or_else(|| anyhow::anyhow!("deployment evidence required"))?;
             anyhow::ensure!(
                 t.paths.iter().all(|path| match path.source.as_str() {
                     "ui" => ledger.builds.current_web.as_deref() == Some(build),
                     "controller" => ledger.builds.current_controller.as_deref() == Some(build),
-                    // Do not fabricate a deployment receipt for legacy remote aggregates.
-                    _ => false,
+                    // Legacy sources lack a build witness. They remain pending
+                    // until real path and build evidence is available.
+                    _ => true,
                 }),
-                "fixed build is not witnessed on every affected source"
+                "fixed build does not match current local sources"
             );
             t.status = Status::FixedPendingConfirm {
                 fixed_at_build: build.into(),

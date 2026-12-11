@@ -110,8 +110,26 @@ fn signal_digest_reports_new_unknown_over_budget_and_unassigned_codes() {
     );
 
     let key = row(SignalCode::NetworkHttpFailed, "owner-a", "build-a", 0, 0).key();
-    triage::update(&mut ledger, &key, Some("owner-a"), "acknowledge", None).unwrap();
-    assert!(triage::update(&mut ledger, &key, Some("owner-b"), "acknowledge", None).is_err());
+    triage::update(
+        &mut ledger,
+        &key,
+        Some("owner-a"),
+        "acknowledge",
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        triage::update(
+            &mut ledger,
+            &key,
+            Some("owner-b"),
+            "acknowledge",
+            None,
+            None
+        )
+        .is_err()
+    );
     let same = row(SignalCode::NetworkHttpFailed, "owner-a", "build-a", 5, 5);
     triage::apply_day(&mut ledger, day(9, vec![same], true));
     assert!(matches!(
@@ -153,6 +171,7 @@ fn signal_triage_confirms_only_with_complete_coverage() {
         Some("owner"),
         "fixed_pending_confirm",
         Some("fixed"),
+        None,
     )
     .unwrap();
     for d in 2..9 {
@@ -239,4 +258,59 @@ fn daily_checkpoint_recovery_preserves_notice_and_does_not_repeat_day() {
     }
     assert_eq!(recovered.days.len(), 45);
     assert_eq!(recovered.days.first().unwrap().day, 15);
+}
+
+#[test]
+fn signal_triage_remote_fix_stays_pending_until_build_is_witnessed() {
+    let mut ledger = Ledger::default();
+    let mut failure = row(SignalCode::NetworkHttpFailed, "owner", "remote-old", 1, 1);
+    failure.source = "machine:fixture".into();
+    let key = failure.key();
+    triage::apply_day(&mut ledger, day(1, vec![failure], true));
+    assert!(
+        triage::update(
+            &mut ledger,
+            &key,
+            Some("owner"),
+            "fixed_pending_confirm",
+            Some("remote-fixed"),
+            None
+        )
+        .is_err()
+    );
+    triage::update(
+        &mut ledger,
+        &key,
+        Some("owner"),
+        "fixed_pending_confirm",
+        Some("remote-fixed"),
+        Some(2 * DAY_MS),
+    )
+    .unwrap();
+    for d in 2..10 {
+        let mut traffic = row(
+            SignalCode::NetworkHttpCompleted,
+            "owner",
+            "remote-fixed",
+            10,
+            0,
+        );
+        traffic.source = "machine:fixture".into();
+        let mut coverage = coverage(true);
+        coverage.source = traffic.source.clone();
+        triage::apply_day(
+            &mut ledger,
+            Day {
+                day: d,
+                rows: vec![traffic],
+                coverage: vec![coverage],
+                notice: Notice::Unread,
+            },
+        );
+    }
+    assert!(matches!(
+        ledger.triage[&key].status,
+        Status::FixedPendingConfirm { .. }
+    ));
+    assert!(!ledger.builds.witnessed.contains_key("remote-fixed"));
 }

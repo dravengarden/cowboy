@@ -450,6 +450,7 @@ pub struct TriageRequest {
     key: String,
     action: String,
     fixed_at_build: Option<String>,
+    deployed_at: Option<i64>,
 }
 
 pub(super) async fn change(
@@ -488,6 +489,7 @@ pub(super) async fn change(
             owner.as_deref(),
             &request.action,
             request.fixed_at_build.as_deref(),
+            request.deployed_at,
         )?;
         Ok((
             json!({"key":request.key,"state":ledger.triage.get(&request.key).map(|t|&t.status)}),
