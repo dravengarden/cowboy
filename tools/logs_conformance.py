@@ -113,7 +113,11 @@ def main():
         assert policy["retain_seconds"] == policy["rotate_seconds"] == 60
         document([*common, "maintain"])
         checks.append("short retention config resolves rotation and supports idle maintenance")
-        performance_logs = root / "performance"
+        # Match Hawk's configured data-directory alias. The admitted OTLP
+        # writer and the CLI report reader must both reach the private store.
+        (root / "cowboy").mkdir()
+        (root / "matrix").symlink_to("cowboy", target_is_directory=True)
+        performance_logs = root / "matrix" / "frontend-performance"
         subprocess.run(
             [str(fixture), "--exact", "observability::tests::frontend_performance_report_fixture", "--ignored"],
             env=dict(environment, COWBOY_TEST_LOG_DIRECTORY=str(performance_logs)),
@@ -124,6 +128,7 @@ def main():
         from_ms = fixture_page["results"][0]["result"]["coverage"]["oldest_observed_ms"]
         assert isinstance(from_ms, int)
         instruments = [
+            ("main_thread_stall", "active"),
             ("session.switch", "history"),
             ("transcript.scrollback", "mount_wait"),
             ("prompt.input", "typing_frame"),
@@ -148,7 +153,7 @@ def main():
             assert histogram["fields"]["milestone"] == milestone, histogram
             assert histogram["fields"]["samples"] == 140, histogram
             assert histogram["fields"]["p95_upper_bound_ms"] == 150, histogram
-            checks.append(f"{operation} report merges real SQLite delta histogram pages into Clio rows")
+            checks.append(f"{operation} report merges admitted SQLite delta histogram pages through the data-directory alias into Clio rows")
         if args.ssh:
             remote = document([*common, "--ssh", args.ssh, "--remote-command", str(binary), *query])
             assert remote["results"][0]["result"]["items"] == local["items"]

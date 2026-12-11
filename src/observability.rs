@@ -1110,22 +1110,7 @@ async fn run_writer(
                 .write(&records, chrono::Utc::now().timestamp_millis())
         })
         .await;
-        if !matches!(written, Ok(Ok(()))) {
-            health.failed_file_batches.fetch_add(1, Ordering::Relaxed);
-            if local_performance {
-                health
-                    .frontend_performance_errors
-                    .fetch_add(1, Ordering::Relaxed);
-            } else {
-                health.controller_errors.fetch_add(1, Ordering::Relaxed);
-            }
-            tracing::warn!(
-                event_name = "cowboy.logs.write_failed",
-                reason = "local_storage",
-                frontend_performance = local_performance,
-                "local telemetry write failed"
-            );
-        }
+        record_write_failure(written, &health, local_performance);
         if let Some(tx) = export_tx.as_ref()
             && let Some(export) = export
             && tx
@@ -1142,6 +1127,34 @@ async fn run_writer(
         health.pending.fetch_sub(1, Ordering::Relaxed);
         health.pending_bytes.fetch_sub(bytes, Ordering::Relaxed);
     }
+}
+
+fn record_write_failure(
+    written: Result<anyhow::Result<()>, tokio::task::JoinError>,
+    health: &ObservabilityHealth,
+    local_performance: bool,
+) {
+    let error_kind = match written {
+        Ok(Ok(())) => return,
+        Ok(Err(error)) => crate::logs::storage::write_error_kind(&error),
+        Err(error) if error.is_panic() => "writer_panicked".into(),
+        Err(_) => "writer_cancelled".into(),
+    };
+    health.failed_file_batches.fetch_add(1, Ordering::Relaxed);
+    if local_performance {
+        health
+            .frontend_performance_errors
+            .fetch_add(1, Ordering::Relaxed);
+    } else {
+        health.controller_errors.fetch_add(1, Ordering::Relaxed);
+    }
+    tracing::warn!(
+        event_name = "cowboy.logs.write_failed",
+        reason = "local_storage",
+        error_kind = %error_kind,
+        frontend_performance = local_performance,
+        "local telemetry write failed"
+    );
 }
 
 async fn run_exporter(
@@ -1841,13 +1854,29 @@ mod tests {
         ),
     ];
 
-    #[test]
+    fn frontend_fixture_store(directory: std::path::PathBuf) -> crate::logs::SqliteStore {
+        crate::logs::SqliteStore::open_with_policy(
+            directory,
+            true,
+            crate::logs::storage::Policy {
+                retain_seconds: 30 * 86_400,
+                segment_bytes: 1024 * 1024,
+                max_bytes: 16 * 1024 * 1024,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
     #[ignore = "local report fixture; invoked by logs-conformance"]
-    fn frontend_performance_report_fixture() {
-        use crate::logs::EvidenceSink as _;
+    async fn frontend_performance_report_fixture() {
+        use opentelemetry_proto::tonic::metrics::v1::metric;
 
         let directory = std::env::var_os("COWBOY_TEST_LOG_DIRECTORY").expect("fixture directory");
-        let mut store = crate::logs::SqliteStore::open(directory.into(), true).unwrap();
+        let store = frontend_fixture_store(directory.into());
+        let (path, file) = local_file();
+        let writer = Observability::start_with_wait_cache(None, file, None, None, Some(store));
         let (_, bytes) = crate::otlp::client_fixtures()
             .into_iter()
             .find(|(kind, _)| *kind == crate::otlp::Signal::Metrics)
@@ -1858,22 +1887,46 @@ mod tests {
             unreachable!();
         };
         frontend_fixture_surface(metrics, "desktop");
-        let now = crate::logs::now_ms();
-        for sequence in 1..=140 {
-            let mut fixture = metrics.clone();
-            fixture.resource_metrics[0].scope_metrics[0].metrics = FRONTEND_FIXTURE_INSTRUMENTS
-                .iter()
-                .flat_map(|(instrument, milestone)| {
-                    [
-                        frontend_fixture_histogram(instrument, milestone, sequence),
-                        frontend_fixture_histogram(instrument, "end", sequence),
-                    ]
-                })
-                .collect();
-            let mut request = crate::otlp::Request::Metrics(fixture);
-            request.sanitize("fixture").unwrap();
-            store.write(&request.records(), now - 1000).unwrap();
+        // Exercise the browser admission/writer path, one instrument per
+        // request. Nine batches of at most 32 points per operation fit the
+        // bounded queue and still force the report reader across pages.
+        for (instrument, milestone) in FRONTEND_FIXTURE_INSTRUMENTS {
+            for first in (1..=140).step_by(16) {
+                let mut histogram = frontend_fixture_histogram(instrument, milestone, first);
+                let Some(metric::Data::Histogram(data)) = &mut histogram.data else {
+                    unreachable!();
+                };
+                data.data_points.clear();
+                for sequence in first..=(first + 15).min(140) {
+                    for phase in [milestone, "end"] {
+                        let point = frontend_fixture_histogram(instrument, phase, sequence);
+                        let Some(metric::Data::Histogram(point)) = point.data else {
+                            unreachable!();
+                        };
+                        data.data_points.extend(point.data_points);
+                    }
+                }
+                metrics.resource_metrics[0].scope_metrics[0].metrics = vec![histogram];
+                let bytes = crate::otlp::Request::Metrics(metrics.clone())
+                    .export()
+                    .decode()
+                    .unwrap()
+                    .0;
+                writer
+                    .submit_browser_otlp(
+                        "fixture",
+                        crate::otlp::Signal::Metrics,
+                        &format!("{instrument}-{first}"),
+                        &bytes,
+                        "all",
+                    )
+                    .unwrap();
+            }
         }
+        writer.drain().await;
+        assert_eq!(writer.health().pending(), 0);
+        assert_eq!(writer.health().failed_file_batches(), 0);
+        std::fs::remove_dir_all(path).unwrap();
     }
 
     #[test]
@@ -1945,8 +1998,12 @@ mod tests {
             seen.fetch_add(1, Ordering::Relaxed);
             Box::pin(async { ExportReceipt::default() })
         });
-        let sqlite_path = path.join("performance");
-        let sqlite = crate::logs::SqliteStore::open(sqlite_path.clone(), true).unwrap();
+        let real_data = path.join("cowboy");
+        std::fs::create_dir(&real_data).unwrap();
+        let data_alias = path.join("matrix");
+        std::os::unix::fs::symlink(&real_data, &data_alias).unwrap();
+        let sqlite_path = data_alias.join("frontend-performance");
+        let sqlite = frontend_fixture_store(sqlite_path.clone());
         let writer =
             Observability::start_with_wait_cache(None, file, Some(exporter), None, Some(sqlite));
         let signal = crate::otlp::Signal::Metrics;
@@ -2006,6 +2063,8 @@ mod tests {
             .submit_otlp("owner", signal, "ordinary", &fixture)
             .unwrap();
         writer.drain().await;
+        assert_eq!(writer.health().failed_file_batches(), 0);
+        assert_eq!(writer.health().frontend_performance_health()["errors"], 0);
         assert_eq!(delivery_count.load(Ordering::Relaxed), 1);
         assert_eq!(
             writer.health().duplicate_batches(),
@@ -2014,6 +2073,18 @@ mod tests {
         let data = std::fs::read_to_string(path.join("telemetry.jsonl")).unwrap();
         assert!(!data.contains("cowboy.client.performance."));
         let store = crate::logs::SqliteStore::open(sqlite_path, false).unwrap();
+        assert_frontend_persisted_readable(store, writer).await;
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    async fn assert_frontend_persisted_readable(
+        store: crate::logs::SqliteStore,
+        writer: Observability,
+    ) {
+        use crate::observability_overview::{
+            ObservabilityOverviewCache, OverviewQuery, OverviewSources, PrincipalScope,
+        };
+        let signal = crate::otlp::Signal::Metrics;
         let now = chrono::Utc::now().timestamp_millis();
         for (instrument, milestone) in FRONTEND_FIXTURE_INSTRUMENTS {
             let query = serde_json::from_value(serde_json::json!({
@@ -2035,7 +2106,35 @@ mod tests {
                 assert_eq!(record["point"]["aggregation_temporality"], 1);
             }
         }
-        std::fs::remove_dir_all(path).unwrap();
+        let overview = Arc::new(ObservabilityOverviewCache::new())
+            .overview(
+                OverviewSources {
+                    frontend_performance_store: Some(store),
+                    logs_dir: None,
+                    ui_logs: crate::ui_logs::UiLogWriter::disabled(),
+                    observability: writer,
+                    store: None,
+                    hub: crate::core::Hub::new(),
+                    pilot_scope: "all".into(),
+                },
+                PrincipalScope::All,
+                OverviewQuery {
+                    window: Some("5m".into()),
+                    operation: Some("session.switch".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_ne!(overview["coverage_status"], "no_data");
+        assert!(
+            overview["storage"]["frontend_performance"]["bytes_used"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+        assert_eq!(overview["slo_rows"][0]["sample_count"], 1);
+        assert_eq!(overview["slo_rows"][0]["milestone"], "history");
     }
 
     #[tokio::test]
