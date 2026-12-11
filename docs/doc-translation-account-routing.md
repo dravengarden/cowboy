@@ -48,24 +48,46 @@ portable API-key accounts is a separate change. Idle renewal for Codex
 ### D1. Execution on a Machine in the account's replica scope
 
 Translation for the `codex` provider runs on a Machine through the existing
-portable-collector path used by `CollectPortableUsage`:
+portable-collector path used by `CollectPortableUsage`, with every one of its
+rotating-credential safeguards carried over:
 
 - New wire command `MachineCommand::TranslatePortableBlocks { request_id,
   request: Box<PortableTranslationRequest> }`, Machine protocol **75**
   (`PORTABLE_TRANSLATION_PROTOCOL_VERSION`). Answered only by
-  `MachineEvent::PluginHostResponse`.
+  `MachineEvent::PluginHostResponse`. It is registered in
+  `MachineCommand::credential_account()` so serialized-account latching and
+  revocation drain see it, and a new `PluginHostOperation::TranslateBlocks`
+  is refused on the generic `InvokePluginHost` path
+  (`minimum_protocol = u16::MAX` on the Controller and an explicit Machine
+  refusal, as for `RenewCredential`).
 - `PortableTranslationRequest` (`deny_unknown_fields`):
   `account_id`, `plugin_id`, `plugin_version`, `generation_digest`,
   `auth_generation`, `model`, `effort`, `target_lang`, `prompt_version`,
   `blocks: Vec<{id, en_markdown}>` (≤ 64 blocks, ≤ 256 KiB total, same bounds
   as the HTTP route), `expires_at_ms`.
-- The Machine refuses unless the exact release is active, the account
-  replica is exactly `auth_generation` before and after the run, and
-  `expires_at_ms` has not passed. It reserves the account with
-  `HolderKind::Usage` (same admission class and busy semantics as usage), then
-  runs the signed collector with `"operation": "translate"` in the account's
-  replica scope — the environment a session on that account receives —
-  never a Machine/Service credential.
+- **Credential staging.** Codex declares `refresh: "compare_and_swap"`, so
+  the Machine stages a **private copy** of the sealed account credential at
+  exactly `auth_generation` (`HostAdmission::with_private_home`, the reset
+  path's staging) and removes it on every exit. The collector never runs in
+  the account's shared session home, so a live session's rotation cannot
+  race it and nothing it writes reaches the vault. A replica not yet at
+  `auth_generation` refuses with `portable_usage_replica_pending`.
+- **Refresh-free on both sides.** The Machine refuses unless the exact
+  release's signed declaration has refresh-free usage (`token_refresh:
+  "request"` with a recognised guard) **and** `"translation":
+  "ephemeral_turn"`; it injects `"token_refresh": false` into the collector
+  input. The collector's `translate` operation spawns the app-server with
+  `refreshable: false` unconditionally, regardless of the input.
+- **Admission and guard.** The Machine reserves the account with
+  `HolderKind::Usage`. The per-account `native_observation_guard` is held
+  only while staging the private copy and while re-checking the replica
+  generation after the run, never across the model turn; acquiring it waits
+  at most 2 s, then refuses with `account_busy`. At most one translation runs
+  per (account, Machine); a second request refuses `account_busy`.
+- **Timeouts.** The translate operation uses an operation-scoped command
+  timeout of 90 s (usage/reset keep 12 s), an admission deadline bounded by
+  `expires_at_ms`, and a Controller reply timeout of 120 s. The
+  Controller sets `expires_at_ms` = now + 100 s.
 - Only a bounded payload `{"translations": {id: markdown}, "tokens_used": n}`
   (≤ 512 KiB) or a closed reason code leaves the Machine.
 
@@ -73,19 +95,21 @@ portable-collector path used by `CollectPortableUsage`:
 
 `plugins/codex/collector/index.js` gains `operation: "translate"`:
 
-- Starts `codex app-server --stdio` with the same refresh-refused spawn
-  options as refresh-free usage (`CODEX_REFRESH_TOKEN_URL_OVERRIDE` →
-  unreachable), `features.memories=false`, `analytics.enabled=false`, no MCP
-  servers, an empty temporary cwd, `sandbox: read-only`,
-  `approvalPolicy: never`, an **ephemeral** thread with the translation
-  system prompt, and `turn/start` with the JSON `outputSchema`. This is the
-  protocol currently in `codex_transport.rs`, moved verbatim.
+- Starts `codex app-server --stdio` with the refresh-refused spawn options
+  (`CODEX_REFRESH_TOKEN_URL_OVERRIDE` → unreachable) unconditionally,
+  `features.memories=false`, `analytics.enabled=false`, no MCP servers, an
+  empty temporary cwd, `sandbox: read-only`, `approvalPolicy: never`, an
+  **ephemeral** thread with the translation system prompt, and `turn/start`
+  with the JSON `outputSchema` — the protocol now in `codex_transport.rs`,
+  moved verbatim.
 - An expired/unauthorized credential returns the existing closed
-  authentication-required code; it never retries with refresh.
+  authentication-required code; it never retries with refresh (the
+  usage path's "refresh once and retry" branch is not reachable for
+  `translate`).
 - `collector/portable-account.json` adds `"translation": "ephemeral_turn"`.
-  The Controller routes translation only to releases whose signed
-  declaration names it (parsed like `RefreshFree`), so an older release
-  is never asked.
+  `RefreshFree` gains `translation = usage && field("translation") ==
+  "ephemeral_turn"`, enforced by the Controller (candidate filter) and the
+  Machine (refusal).
 
 The prompt, schema and result parsing move with it; the Controller keeps the
 deterministic validator (`validator.rs`) and verifies every returned block as
@@ -96,29 +120,55 @@ today — a Machine-produced translation is untrusted input.
 Preferences (`doc_translation` scope) gain two optional fields:
 
 - `account_id: Option<ProviderAccountId>` — `None` means "follow the Codex
-  default account". Resolved per request from the account registry. The
-  account must be a `codex` account that is enabled, not revoking, with a
-  portable credential `authentication_state = ready`. Otherwise the request
-  degrades (`account_unavailable` / `sign_in_required`) without a fallback
-  to another account.
-- `machine_id: Option<String>` — `None` means automatic. Candidates are
-  connected Machines with protocol ≥ 75, an exact active Codex release whose
-  declaration offers translation, and account admission available. Automatic
-  order: the Service config list `doc_translation.machine_order` (default
-  `["ovh"]`), then remaining candidates by Machine ID. One Machine per batch;
-  a `machine_unavailable`/`account_busy` reply tries the next candidate once,
-  an authentication failure does not.
-- Writes validate that a named `account_id` exists and is a Codex account;
-  `machine_id` is validated against enrolled Machines. Unknown keys are still
-  ignored on read (existing `from_value` behaviour).
+  default account" (`registry.defaults.codex`), resolved per request.
+- `machine_id: Option<String>` — `None` means automatic.
 
-### D4. Route identity, cache and budget
+Per request the Controller, like portable usage:
 
-- Cache identity (`route_hash`) stays provider/endpoint/model/effort: the
-  same model translating the same source is account-independent, so
-  existing verified entries remain valid across account switches.
+1. Resolves the account and enqueues the Machine command **inside the
+   account lock** (`controls::observation_guard` +
+   `store.with_portable_account(owner, id, Use::Observe, …)`), which checks
+   ownership by the caller, the kill switch/suspension (`account_blocked`),
+   revocation, admission revision, identity and the current
+   `auth_generation`. A disabled, revoking, blocked or not-`ready` account
+   degrades (`account_unavailable` / `sign_in_required`); there is never a
+   fallback to another account.
+2. Builds candidates: connected Machines with protocol ≥ 75, an exact
+   active Codex release whose declaration offers translation,
+   `MachineControl::check_account_admission` passing, **and**
+   `supervisor.vendor_request_allowed("codex", machine)` (host runtime
+   policy). Live Machine-local busyness is only discovered from the reply.
+3. **Pinned** (`machine_id` set): candidates are exactly `[machine_id]`, no
+   failover. Offline → `machine_unavailable`; connected but below protocol
+   75 or without the declaration → `machine_update_required`; disallowed by
+   host policy → `machine_not_allowed`.
+4. **Automatic**: order by the Service config list
+   `doc_translation.machine_order` (default `["ovh"]`), then Machine ID. On
+   `machine_unavailable`, `account_busy`, `portable_usage_busy` or
+   `portable_usage_replica_pending` the batch moves to the next candidate,
+   once. Authentication failures never fail over.
+
+Preference writes: `doc_translation` becomes a person-only scope
+(`person_only_scope`), so agents cannot rebind the translation account via
+MCP. `server/preferences.rs::update_value` validates only patched keys,
+after the idempotent receipt lookup: `account_id` must be a Codex account
+owned by the caller; `machine_id` must be an enrolled Machine. A later
+removed account or Machine does not block editing other fields; it degrades
+at request time. `doc_translation::schema_entry()` and
+`src/config/schema.rs` (`doc_translation.machine_order`) are updated.
+
+### D4. Route identity, cache, single flight and budget
+
+- Persistent cache identity (`route_hash`) stays provider/endpoint/model/
+  effort: the same model translating the same source is account-independent,
+  so verified entries stay valid across account switches.
+- Account resolution and budget admission happen **before** single-flight
+  lookup. The coordinator's in-flight map is keyed by `(owner_user_id,
+  resolved_account_id, pinned machine_id or "auto", cache_key)`, so one
+  owner's or account's failure (including its account label) never reaches
+  another request.
 - The daily budget bucket becomes `codex:account:<account_id>` for the Codex
-  route (was provider+endpoint), so two accounts do not share a counter.
+  route (was provider+endpoint).
 - `provider_model_label` is unchanged; the stats endpoint additionally
   reports the resolved account label and the Machine of the last batch.
 
@@ -126,20 +176,21 @@ Preferences (`doc_translation` scope) gain two optional fields:
 
 Closed degraded codes returned by `POST /api/doc-translation/blocks`:
 `sign_in_required` (account credential expired or signed out — message
-names the account label), `account_unavailable`, `machine_update_required`
-(no Machine/release offers translation), `machine_unavailable`,
-`daily_budget_exceeded`, `missing_api_key` (non-Codex routes). The old
-`auth_refresh_required` code and its "resume a Codex session" text are
-removed.
+names the account label), `account_unavailable`, `machine_update_required`,
+`machine_unavailable`, `machine_not_allowed`, `daily_budget_exceeded`;
+non-Codex routes: `missing_api_key`, and `invalid_api_key` for an HTTP 401
+from an OpenAI-compatible endpoint (replacing its current
+`AuthRefreshRequired` mapping). The old `auth_refresh_required` code and its
+"resume a Codex session" text are removed.
 
 Web:
 
 - Each failed block shows its closed reason (`Translation failed · <short
-  reason>`), with Retry (`R`) unchanged.
+  reason>`), with Retry (`R`) unchanged; HTTP-level failures show their
+  status.
 - The degraded notice is shown on every reader surface that renders
   translated rows (standalone Doc reader, in-session review tab, Mobile
-  sheet); the in-session tab regression the owner reported is covered by a
-  browser conformance case.
+  sheet), covered by a browser conformance case.
 - Settings → Document translation adds **Account** (`Default (<label>)` or a
   named Codex account) and **Machine** (`Automatic` or a connected Machine)
   for the Codex provider.
@@ -166,16 +217,22 @@ tests below.
 
 - Wire: `PortableTranslationRequest` round-trip and `deny_unknown_fields`;
   protocol gating below 75.
-- Machine: refuses wrong release, wrong/advancing `auth_generation`, expired
-  request, oversized payload; runs only with the account replica scope (no
-  Service home in the environment).
+- Machine: refuses wrong release, missing translation/refresh-free
+  declaration, wrong/advancing `auth_generation`, expired request, oversized
+  payload; stages and removes the private copy; injects `token_refresh:
+  false`; refuses `TranslateBlocks` on `InvokePluginHost`; guard busy →
+  `account_busy` within 2 s; 90 s operation timeout.
 - Collector (node test): `translate` spawns with the refresh-refused env,
   ephemeral thread, read-only sandbox, no MCP; maps 401 to the closed auth
   code without retry.
-- Controller: default-account resolution follows `defaults.codex`; disabled
-  /revoking/not-ready accounts degrade without fallback; candidate ordering
-  and single failover; a returned translation still goes through the
-  validator; budget bucket per account; no code path reads `auth.json`.
+- Controller: default-account resolution follows `defaults.codex`;
+  another owner's account, disabled/revoking/blocked/not-ready accounts
+  degrade without fallback; host policy filters candidates; pinned Machine
+  never fails over and maps its refusals; automatic single failover on
+  busy/replica-pending; in-flight sharing never crosses owner/account; a
+  returned translation still goes through the validator; budget bucket per
+  account; OpenAI-compatible 401 → `invalid_api_key`; preference writes are
+  person-only and validated; no code path reads `auth.json`.
 - Web: per-block reason text; degraded notice in the in-session review tab;
   settings fields round-trip.
 
