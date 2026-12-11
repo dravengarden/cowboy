@@ -3,10 +3,15 @@ import assert from "node:assert/strict";
 import claudeCodeHost from "./claude-code/host.json" with { type: "json" };
 import { accountView, KNOWN_PLANS } from "./claude-code/collector/index.js";
 import { collectorTargets, group } from "./claude-deepseek/collector/index.js";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   appServerOptions as codexAppServerOptions,
   collect as collectCodex,
+  parseTranslations as parseCodexTranslations,
   REFRESH_REFUSED_URL as CODEX_REFRESH_REFUSED_URL,
+  TRANSLATION_OUTPUT_SCHEMA as CODEX_TRANSLATION_SCHEMA,
   reset as resetCodex,
   isTokenExpired as codexTokenExpired,
   nearestCredit as nearestCodexCredit,
@@ -687,6 +692,7 @@ test("The refresh-free declarations match the wire crate's tested copies", () =>
       token_refresh: "request",
       token_refresh_guard: "refresh_endpoint_refused",
       reset_token_refresh: "request",
+      translation: "ephemeral_turn",
     },
     "codex",
   );
@@ -811,4 +817,156 @@ test("Grok refresh-permitted poll counts CLI startup against the shared deadline
   );
   equal(settingsCalled, false, "settings skipped when CLI startup consumed budget");
   equal(result.rate_limits.config.creditUsagePercent, 33, "billing preserved");
+});
+
+/* A fake `codex app-server --stdio`: records its environment, argv, working
+ * directory and every request, then answers. `MODE=unauthorized` fails the
+ * turn with a 401, `MODE=refresh` with a refused token refresh. */
+const FAKE_CODEX = String.raw`
+import { appendFileSync } from "node:fs";
+const log = process.env.FAKE_CODEX_LOG;
+appendFileSync(log, JSON.stringify({ spawn: { argv: process.argv.slice(2), cwd: process.cwd(),
+  refresh: process.env.CODEX_REFRESH_TOKEN_URL_OVERRIDE ?? null } }) + "\n");
+const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
+let pending = "";
+for await (const chunk of process.stdin) {
+  pending += chunk;
+  let newline;
+  while ((newline = pending.indexOf("\n")) !== -1) {
+    const message = JSON.parse(pending.slice(0, newline));
+    pending = pending.slice(newline + 1);
+    appendFileSync(log, JSON.stringify({ request: message }) + "\n");
+    if (message.method === "initialize") send({ id: message.id, result: {} });
+    if (message.method === "thread/start") send({ id: message.id, result: { thread: { id: "t1" } } });
+    if (message.method === "turn/start") {
+      send({ id: message.id, result: { turn: { id: "u1" } } });
+      if (process.env.MODE === "unauthorized") {
+        send({ method: "turn/completed", params: { turn: { error: { message: "unexpected status 401 Unauthorized" } } } });
+      } else if (process.env.MODE === "refresh") {
+        send({ method: "turn/completed", params: { turn: { error: { message: "failed to refresh token: error sending request" } } } });
+      } else {
+        const blocks = [...message.params.input[0].text.matchAll(/<block id="([^"]+)">/g)].map((m) => m[1]);
+        const text = JSON.stringify({ translations: blocks.map((id) => ({ id, translated_md: "译 " + id })) });
+        send({ method: "item/agentMessage/delta", params: { delta: text.slice(0, 5) } });
+        send({ method: "thread/tokenUsage/updated", params: { tokenUsage: { total: { totalTokens: 321 } } } });
+        send({ method: "item/completed", params: { item: { type: "agentMessage", text } } });
+        send({ method: "turn/completed", params: { turn: { id: "u1" } } });
+      }
+    }
+  }
+}
+`;
+
+async function runCodexTranslate(mode, request) {
+  const dir = mkdtempSync(join(tmpdir(), "codex-translate-test-"));
+  try {
+    const fake = join(dir, "fake-codex.mjs");
+    writeFileSync(fake, FAKE_CODEX);
+    const wrapper = join(dir, "codex");
+    writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${fake}" "$@"\n`);
+    chmodSync(wrapper, 0o755);
+    const log = join(dir, "log.jsonl");
+    writeFileSync(log, "");
+    const home = join(dir, "home");
+    const child = Bun.spawn(
+      [process.execPath, new URL("./codex/collector/index.js", import.meta.url).pathname],
+      {
+        stdin: new TextEncoder().encode(JSON.stringify(request)),
+        stdout: "pipe",
+        stderr: "pipe",
+        env: {
+          PATH: process.env.PATH ?? "",
+          HOME: (await Bun.write(join(home, ".keep"), ""), home),
+          COWBOY_PLUGIN_COMMAND_CODEX: wrapper,
+          FAKE_CODEX_LOG: log,
+          MODE: mode,
+        },
+      },
+    );
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    const entries = readFileSync(log, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    return { stdout, stderr, code, entries };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const translateRequest = {
+  operation: "translate",
+  model: "gpt-6-luna",
+  effort: "low",
+  target_lang: "zh-CN",
+  prompt_version: "v1",
+  blocks: [
+    { id: "b0", en_markdown: "The adapter MUST NOT write." },
+    { id: "b1", en_markdown: "See `auth.json`." },
+  ],
+  // A Machine always sends false; the collector refuses refresh even if not.
+  token_refresh: true,
+};
+
+test("Codex translate runs one ephemeral read-only turn that can reach no refresh endpoint", async () => {
+  const { stdout, code, entries } = await runCodexTranslate("ok", translateRequest);
+  equal(code, 0, "exit");
+  equal(
+    JSON.parse(stdout),
+    { translations: { b0: "译 b0", b1: "译 b1" }, tokens_used: 321 },
+    "bounded reply",
+  );
+  const spawns = entries.filter((entry) => entry.spawn).map((entry) => entry.spawn);
+  equal(spawns.length, 1, "one app-server");
+  equal(spawns[0].refresh, CODEX_REFRESH_REFUSED_URL, "refresh endpoint refused");
+  equal(
+    spawns[0].argv,
+    ["app-server", "--stdio", "-c", "features.memories=false", "-c", "analytics.enabled=false"],
+    "argv",
+  );
+  equal(spawns[0].cwd.includes("matrix-doc-translate-"), true, "empty temporary cwd");
+  const requests = entries.filter((entry) => entry.request).map((entry) => entry.request);
+  const thread = requests.find((request) => request.method === "thread/start").params;
+  equal(thread.ephemeral, true, "ephemeral");
+  equal(thread.sandbox, "read-only", "read-only sandbox");
+  equal(thread.approvalPolicy, "never", "no approvals");
+  equal(thread.config.mcp_servers, {}, "no MCP servers");
+  equal(thread.config["features.memories"], false, "no memories");
+  equal(thread.cwd, spawns[0].cwd, "thread cwd");
+  const turn = requests.find((request) => request.method === "turn/start").params;
+  equal(turn.effort, "low", "effort");
+  equal(turn.outputSchema, CODEX_TRANSLATION_SCHEMA, "output schema");
+  equal(turn.input[0].text.includes('<block id="b1">\nSee `auth.json`.\n</block>'), true, "prompt");
+  equal(
+    requests.some((request) => String(request.method).startsWith("account/")),
+    false,
+    "no account or refresh request",
+  );
+});
+
+test("Codex translate maps a rejected or unrefreshable token to authentication required without retry", async () => {
+  for (const mode of ["unauthorized", "refresh"]) {
+    const { stdout, stderr, code, entries } = await runCodexTranslate(mode, translateRequest);
+    equal(code, 1, `${mode} exit`);
+    equal(stdout, "", `${mode} no reply`);
+    equal(stderr.includes("authentication required"), true, `${mode} closed authentication code`);
+    const turns = entries.filter((entry) => entry.request?.method === "turn/start");
+    equal(turns.length, 1, `${mode} never retried`);
+    equal(entries.filter((entry) => entry.spawn).length, 1, `${mode} one app-server`);
+  }
+});
+
+test("Codex translation answers parse plain and fenced JSON", () => {
+  const plain = '{"translations":[{"id":"b0","translated_md":"甲"},{"id":1}]}';
+  equal(parseCodexTranslations(plain), { b0: "甲" }, "plain");
+  equal(parseCodexTranslations("```json\n" + plain + "\n```"), { b0: "甲" }, "fenced");
+});
+
+test("Codex declares a refresh-free translation turn", () => {
+  equal(codexDeclaration.translation, "ephemeral_turn", "translation mode");
+  equal(codexDeclaration.token_refresh_guard, "refresh_endpoint_refused", "guarded");
 });
