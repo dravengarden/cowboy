@@ -71,8 +71,8 @@ Queue submissions with notify were accepted for:
 
 | Owner/session | Boundary |
 | --- | --- |
-| `sess-q25qeb5x` / chg-kaszke | Optional client Resource Evidence Provider: Desktop/iOS/PWA/native driver, independent admission and capture/transport/report/query budgets, ownership/resource ceilings and gates (req-cm6m02/04/06/07/08/09). Optional-Provider review candidate `331cc140553b4c05c0f6a06f785fe07db2c7adcd`, re-review `call-h1bned03` completed, final shared-interface alignment required, unapproved. Consume only accepted semantic contract. |
-| `sess-9w3615m6` / chg-tcfw39 | Optional server Resource Evidence Provider: process/runtime/channel/DB and owned-unit instruments, resource budget/verdict/cohort/alert rules, Columbus host requirements (not implementation). Post-optional-Provider-review checkpoint `4644df134bf23d8c22cfe7f990a0f6198dcd61c7` (req-sre001–009), unapproved; latest shared corrections must be reconciled before its implementation. This change alone owns generic Clio **query/trace** requests. No Clio host collector or mandatory profile signal. The server owner's separate `sess-g3cmw59r` / chg-rms3km is only deferred generic OTLP Profiles assessment, not an implementation dependency. |
+| `sess-q25qeb5x` / chg-kaszke | Optional client Resource Evidence Provider: Desktop/iOS/PWA/native driver, independent admission and capture/transport/report/query budgets, ownership/resource ceilings and gates (req-cm6m02/04/06/07/08/09). Re-review `call-h1bned03` completed; shared corrections aligned at `8f3ed6711f47f21571157ac4392074f52e724bf0` (working draft, unapproved). Consume only accepted semantic contract. |
+| `sess-9w3615m6` / chg-tcfw39 | Optional server Resource Evidence Provider: process/runtime/channel/DB and owned-unit instruments, resource budget/verdict/cohort/alert rules, Columbus host requirements (not implementation). Re-review `call-f2y5fwjz` completed; shared corrections aligned at `1507ffca2df7db44aa6a3c450491f7347a9a3489` (req-sre001–009, working draft, unapproved). This change alone owns generic Clio **query/trace** requests. No Clio host collector or mandatory profile signal. The server owner's separate `sess-g3cmw59r` / chg-rms3km is only deferred generic OTLP Profiles assessment, not an implementation dependency. |
 | `sess-8xtekz5t` / chg-mtg03g, chg-q9hvcn/chg-s8y7kc | SQLite scheduling and field-evidence reliability. Completed coordination confirms exact current coverage and histogram contracts below; additional prospective fields remain unsupported until accepted/shipped. |
 | `sess-ch2s8zn5` (created in Clio workspace; initial prompt `initial:sess-ch2s8zn5`, notify accepted) | Generic, versioned offline caller query/trace/metric-interval/aggregate interface: exact IDs and bounded windows, stable keys/continuations, per-source coverage and clock metadata, mergeable results; distinct output vs work caps, tests across rotation and stopped collector. Clio owner must approve its own new contracts. No consumer topology, auth, client ingest, skew algorithm, resource collection/profiling, forwarding or deployment. |
 
@@ -2155,7 +2155,9 @@ fact-session, exact local query and archive custody prerequisites, and
 standalone native workspace boundary. The sibling's approval, when granted,
 does not approve this shared Core change, host permission changes or any
 deployment. Field activation needs both approved contracts and all applicable
-placement, capability and cost receipts. Earlier server digests are superseded.
+placement, capability and cost receipts. This is a historical checkpoint:
+the server owner has since withdrawn its approval request to align the new
+Core re-review corrections. Earlier server digests are superseded.
 
 ### Optional Provider design re-review disposition
 
@@ -2202,18 +2204,29 @@ runner/pins, explicit host wiring, versioned intake/decoder projections,
 independent acceptance metadata and Core timing gate. Sent concrete
 alignment with notify to `sess-q25qeb5x` and `sess-9w3615m6` (operations
 `perf-optional-client-provider-review-alignment-20261211-v1` and
-`perf-optional-server-provider-review-alignment-20261211-v1`, accepted
-submissions, not completion). Companion owners must reconcile any changed
-normative text and present their own exact digests; this proposal does not
-approve or edit their packages. Clio generic request remains unchanged.
+`perf-optional-server-provider-review-alignment-20261211-v1`). Both watched
+turns completed. Client owner confirmed all four shared corrections and
+no concrete interface conflict (`sess-q25qeb5x`, durable reply 17420,
+working commit `8f3ed6711f47f21571157ac4392074f52e724bf0`); server owner
+confirmed the dedicated native artifact/runner, host placement, cost
+receipts, negotiated inventory and lifecycle boundary (`sess-9w3615m6`,
+durable reply 7872, working commit
+`1507ffca2df7db44aa6a3c450491f7347a9a3489`). Independently verified the
+tracked blobs, including client req-cm6m04/07/09 and server req-sre001/007.
+Both await the final Core checkpoint to present their own replacement exact
+digests; previous approval requests remain withdrawn, no code/activation.
+This proposal does not approve or edit their packages. Clio generic request
+remains unchanged.
 
 ## Verification
 
-Before coding: validate the superseding owner requirement, obtain
-producer-owner agreement, one requested Neon High design re-review of
-the optional Provider contract, resolve concrete findings and present
-the **new** exact `vasco spec status` digest for owner approval. Prior
-completed review fixes retained; superseded doc/digest not approval.
+Before coding: the superseding owner requirement, shared-interface
+agreement and one requested Neon High design re-review are recorded above;
+all concrete findings have a specified design disposition. Present the
+**new** exact `vasco spec status` digest for owner approval. Prior completed
+review fixes retained; superseded doc/digest not approval. Companion
+contracts require their own final exact approvals, and all source/host/
+cost and release prerequisites before affected field activation.
 No design findings are claimed verified as implemented.
 Commit that approval checkpoint before implementing. For each subsequent
 slice add executable anchors for the planned fixtures, show fail-before /
