@@ -30,7 +30,8 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   "review-compare": ["runReviewCompareBrowserConformance", 4],
   "info-metrics": ["runInfoMetricsBrowserConformance", 38],
   "about-layout": ["runAboutLayoutBrowserConformance", 15],
-  "desktop-composer": ["runDesktopComposerBrowserConformance", 33],
+  "desktop-composer": ["runDesktopComposerBrowserConformance", 36],
+  "desktop-composer-ime": ["runComposerImeBrowserConformance", 3],
   "option-popups": ["runOptionPopupBrowserConformance", 9],
   "desktop-palette": ["runDesktopPaletteBrowserConformance", 8],
   "draft-queue-lifecycle": ["runDraftQueueLifecycleBrowserConformance", 4],
@@ -109,7 +110,7 @@ const page = await openFixturePage(
   endpoint,
   suite === "background-line"
     ? "background-tasks"
-    : suite === "draft-queue-lifecycle"
+    : suite === "draft-queue-lifecycle" || suite === "desktop-composer-ime"
       ? "desktop-composer"
       : suite === "sidebar-peek"
         ? "session-fold"
