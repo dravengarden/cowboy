@@ -270,6 +270,19 @@ and conservatively invalidate coverage for that pool's lifetime. The
 overview still requires contiguous complete markers across the requested
 window, including its boundaries, and reports dropped evidence separately.
 
+The same used gauge carries one `sqlite.peak_hold.*` exemplar when a
+completed hold longer than 500 ms was available in the five-minute
+interval: its own origin/fingerprint/sanitized summary, hold/SQL/idle/action
+duration and statement count. Select the largest candidate before per-minute
+or per-day detail admission, rather than spending the entire day's detailed
+outlier allowance on early contention. This adds no metric rows or log
+events. In the overview, `sqlite.peak_holders` exposes up to three highest
+retained exemplars, with observation and interval-end timestamps, restricted
+to the requested observation window. These are not a proof of the true
+maximum when a ring, sampler or evidence store lost observations; an empty
+list (including from an older Controller) is not proof of no long holder.
+The existing drop counters, daily caps and completeness checks remain.
+
 sqlx slow-statement logging is turned off for the observed pool in the same
 release that makes the outlier path live.
 

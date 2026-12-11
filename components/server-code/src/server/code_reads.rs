@@ -15,6 +15,7 @@ pub use super::CodeReadScope;
 use super::{
     AppState, AuthenticatedProductRequest, IntoResponse as _, ProductRequestAuth,
     ResolvedCodeContext, Response, StatusCode, code_context_is_current, header,
+    parse_workspace_code_context, parse_worktree_code_context,
     product_continuation::ProductContinuation, resolve_code_context,
 };
 use std::sync::Arc;
@@ -56,6 +57,7 @@ enum Denial {
     Credential,
     Visibility,
     Context,
+    Unavailable,
 }
 
 impl Denial {
@@ -64,6 +66,10 @@ impl Denial {
             Self::Credential => (StatusCode::UNAUTHORIZED, "authentication required"),
             Self::Visibility => (StatusCode::NOT_FOUND, "unknown code context"),
             Self::Context => return stale_response(),
+            Self::Unavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "code context temporarily unavailable",
+            ),
         };
         (status, [(header::CACHE_CONTROL, "no-store")], message).into_response()
     }
@@ -83,6 +89,45 @@ async fn authorized(
 }
 
 impl Authority {
+    /// A logical Session can outlive its Machine's read route. Distinguish
+    /// that transient failure from missing/foreign resources, but only after
+    /// validating the original credential and visibility of the exact scope.
+    /// This never resolves a replacement route or grants a local fallback.
+    async fn unresolved_context(&self, id: &str) -> Denial {
+        if parse_workspace_code_context(id).is_some() || parse_worktree_code_context(id).is_some() {
+            return Denial::Visibility;
+        }
+        let Some(scope) = self.owner.hub.session_code_scope(id) else {
+            return Denial::Visibility;
+        };
+        if let Err(denial) = authorized(
+            ProductRequestAuth::from(self.owner.as_ref()),
+            &self.product,
+            scope.owner_user_id(),
+            false,
+        )
+        .await
+        {
+            return denial;
+        }
+        if !self.owner.hub.code_scope_is_current(&scope) {
+            return Denial::Context;
+        }
+        if scope.machine_id() != "local"
+            && self
+                .owner
+                .machine_control
+                .connection_protocol(scope.machine_id())
+                .is_none()
+        {
+            Denial::Unavailable
+        } else {
+            // The route changed while resolving/authorizing. Retry with a new
+            // request instead of adopting the connection in this one.
+            Denial::Context
+        }
+    }
+
     async fn current(&self, id: &str, scope: &CodeReadScope) -> Result<(), Denial> {
         if !code_context_is_current(&self.owner, id, scope).await {
             return Err(Denial::Context);
@@ -134,7 +179,7 @@ pub async fn scoped<F: Future<Output = Response>>(
     read: impl FnOnce(ResolvedCodeContext) -> F,
 ) -> Response {
     let Some(mut context) = resolve_code_context(&authority.owner, id).await else {
-        return Denial::Visibility.into_response();
+        return authority.unresolved_context(id).await.into_response();
     };
     // No remote root observation before original product authorization. Bind
     // the resulting identity before any cache lookup or read continuation.
