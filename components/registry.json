@@ -77376,7 +77376,7 @@
       ],
       "plugins": {
         "antigravity": "0.2.103",
-        "claude-code": "3.20.147",
+        "claude-code": "3.20.148",
         "claude-deepseek": "3.1.161",
         "codex": "3.6.109",
         "codex-deepseek": "3.1.160",
@@ -77481,7 +77481,7 @@
                 "version": "0.3.1"
               }
             ],
-            "source_digest": "sha256:2ab117f0078668b321402a1342f8055c6159e4ae335e8572ca1c593c4d11720c"
+            "source_digest": "sha256:7fd92297e51c682cd1046ceb629d5d6d08e2bfa40e540e85b6d14bb8fe2ed904"
           },
           "claude-deepseek": {
             "component_release": "3.229.0",
