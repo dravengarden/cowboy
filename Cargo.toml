@@ -119,7 +119,7 @@ required-features = ["code-adapter"]
 test = false
 
 [dependencies]
-signal-codes = { path = "components/signal-codes" }
+signal-codes = { version = "0.1.0", path = "components/signal-codes" }
 sqlite-observe = { version = "0.1.0", path = "components/sqlite-observe", optional = true }
 blitz-protocol = { workspace = true, optional = true }
 blitz-discovery = { workspace = true, optional = true }

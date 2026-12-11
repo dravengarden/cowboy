@@ -3,7 +3,7 @@
   "pin": "80e30835a2f7445a3773419dd9c904336a8f859a",
   "files": {
     "Cargo.lock": "27e0ab0023850369427eb9bc2356a234a2b393a24cdf51f06255397d4be65418",
-    "Cargo.toml": "8570b85ef24e008b1c92f13c5b742be5fcae1ce87de49843aeb459534d2eae2f",
-    "components/store/Cargo.toml": "3d250867f48053f4efa32f853f3ce4306b4291820de15b1fdc9c800dbde5546d"
+    "Cargo.toml": "d9c3146a834cdf9462d58152f2a984ca8271163df9bddb07c83382ca55a69af7",
+    "components/store/Cargo.toml": "76ea763a4c044d248f6df6fa423329b2671000387a692e4f56d8142ddf823349"
   }
 }

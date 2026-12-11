@@ -18,7 +18,7 @@ machine-host = ["cowboy/machine-host", "cowboy-server-auth/machine-host"]
 test-support = ["cowboy/test-support", "cowboy-server-auth/test-support"]
 
 [dependencies]
-signal-codes = { path = "../signal-codes" }
+signal-codes = { version = "0.1.0", path = "../signal-codes" }
 cowboy = { version = "0.1.0", path = "../.." }
 cowboy-plugin-sdk = { version = "1.26.0", path = "../plugin-sdk" }
 cowboy-provider-sdk = { version = "3.9.0", path = "../provider-sdk" }
