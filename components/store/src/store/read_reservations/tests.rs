@@ -425,13 +425,10 @@ async fn sqlite_read_reservation_open_recycle_and_independent_admission() {
     held.release().await;
 }
 
-#[tokio::test]
-async fn sqlite_read_reservation_freshness_and_failure_are_not_fallbacks() {
-    let f = Fixture::open().await;
+async fn commit_disable_and_remove_references(f: &Fixture, now: i64) {
     let mut tx = sql::immediate(f.pool(), "fixture::uncommitted")
         .await
         .unwrap();
-    let now = chrono::Utc::now().timestamp_millis();
     sql::query("UPDATE users SET disabled_at_ms=?1 WHERE id=?2")
         .bind(now)
         .bind(USER)
@@ -453,6 +450,13 @@ async fn sqlite_read_reservation_freshness_and_failure_are_not_fallbacks() {
     f.read_control().await;
     f.read_content().await;
     sql::commit(tx).await.unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_read_reservation_freshness_and_failure_are_not_fallbacks() {
+    let f = Fixture::open().await;
+    let now = chrono::Utc::now().timestamp_millis();
+    commit_disable_and_remove_references(&f, now).await;
     let reads = f.store.control_reads();
     assert_eq!(
         reads
