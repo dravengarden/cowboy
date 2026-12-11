@@ -2222,7 +2222,6 @@ mod tests {
 
     /// A named-account Direct launch journaled with containment and a
     /// launch owner, as a broker that later restarted left it.
-    #[cfg(target_os = "linux")]
     struct Contained {
         guard: crate::cgroup::Containment,
         child: tokio::process::Child,
@@ -2230,7 +2229,6 @@ mod tests {
         launch_id: Option<uuid::Uuid>,
     }
 
-    #[cfg(target_os = "linux")]
     fn named_launch(account: &ProviderAccountId, agent_no: u32) -> StartSession {
         let mut launch = declaration(&agent(agent_no, account.clone()));
         launch.provider = "claude-code".into();
@@ -2240,23 +2238,32 @@ mod tests {
         launch
     }
 
-    #[cfg(target_os = "linux")]
+    /// `None` where no delegated writable cgroup v2 is available: the
+    /// containment tests are skipped there, as the existing ones are.
     fn contained(
         broker: &Broker,
         launch: StartSession,
         script: &str,
         inside: bool,
         receipt: bool,
-    ) -> Contained {
+    ) -> Option<Contained> {
         let mut command = tokio::process::Command::new("sh");
         command
             .args(["-c", script])
             .kill_on_drop(true)
             .process_group(0);
         let mut unused = tokio::process::Command::new("true");
-        let guard =
-            crate::cgroup::Containment::prepare(if inside { &mut command } else { &mut unused })
-                .unwrap();
+        let guard = match crate::cgroup::Containment::prepare(if inside {
+            &mut command
+        } else {
+            &mut unused
+        }) {
+            Ok(guard) => guard,
+            Err(error) => {
+                eprintln!("skipping: delegated writable cgroup v2 unavailable: {error}");
+                return None;
+            }
+        };
         let store = &broker.args.provider_store;
         let launch_id = receipt.then(|| {
             store
@@ -2275,15 +2282,14 @@ mod tests {
                 exited: false,
             })
             .unwrap();
-        Contained {
+        Some(Contained {
             guard,
             child,
             launch,
             launch_id,
-        }
+        })
     }
 
-    #[cfg(target_os = "linux")]
     fn settlement_bound(broker: &Broker) -> bool {
         broker
             .direct_eras
@@ -2293,7 +2299,6 @@ mod tests {
             .is_some_and(|(_, slot)| slot.lock().is_some())
     }
 
-    #[cfg(target_os = "linux")]
     fn receipt_settled(broker: &Broker, key: &SessionAgentKey) -> bool {
         broker
             .args
@@ -2304,19 +2309,20 @@ mod tests {
             .tree_exited
     }
 
-    #[cfg(target_os = "linux")]
     #[tokio::test]
-    #[ignore = "requires delegated writable cgroup v2"]
     async fn adopted_named_direct_exit_settles_exact_containment_receipt() {
         let root = tempfile::tempdir().unwrap();
         let first = broker(root.path());
         let launch = named_launch(&named(), 1);
-        let Contained {
+        let Some(Contained {
             guard,
             mut child,
             launch,
             launch_id,
-        } = contained(&first, launch, "exec sleep 60", true, true);
+        }) = contained(&first, launch, "exec sleep 60", true, true)
+        else {
+            return;
+        };
         drop(first);
         let next = broker(root.path());
         next.adopt_agent_registration("fixture", "contained", child.id())
@@ -2342,9 +2348,7 @@ mod tests {
         drop((guard, replacement));
     }
 
-    #[cfg(target_os = "linux")]
     #[tokio::test]
-    #[ignore = "requires delegated writable cgroup v2"]
     async fn adopted_named_direct_exit_with_live_descendant_stays_fenced_until_containment_stop() {
         for injected in [false, true] {
             let root = tempfile::tempdir().unwrap();
@@ -2354,12 +2358,15 @@ mod tests {
             } else {
                 "setsid sleep 60 & exec sleep 60"
             };
-            let Contained {
+            let Some(Contained {
                 guard,
                 mut child,
                 launch,
                 ..
-            } = contained(&first, named_launch(&named(), 1), script, true, true);
+            }) = contained(&first, named_launch(&named(), 1), script, true, true)
+            else {
+                return;
+            };
             drop(first);
             let next = broker(root.path());
             next.adopt_agent_registration("fixture", "contained", child.id())
@@ -2427,24 +2434,25 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
     #[tokio::test]
-    #[ignore = "requires delegated writable cgroup v2"]
     async fn adopted_named_direct_without_matching_membership_binds_no_settlement() {
         let root = tempfile::tempdir().unwrap();
         let first = broker(root.path());
-        let Contained {
+        let Some(Contained {
             guard,
             mut child,
             launch,
             ..
-        } = contained(
+        }) = contained(
             &first,
             named_launch(&named(), 1),
             "exec sleep 60",
             false,
             true,
-        );
+        )
+        else {
+            return;
+        };
         drop(first);
         let next = broker(root.path());
         next.adopt_agent_registration("fixture", "contained", child.id())
@@ -2463,9 +2471,7 @@ mod tests {
         drop(guard);
     }
 
-    #[cfg(target_os = "linux")]
     #[tokio::test]
-    #[ignore = "requires delegated writable cgroup v2"]
     async fn adopted_binding_checks_recorded_and_unrecorded_agent_accounts() {
         for case in ["recorded-other", "default", "declared-other", "consistent"] {
             let root = tempfile::tempdir().unwrap();
@@ -2486,18 +2492,21 @@ mod tests {
             } else {
                 1
             };
-            let Contained {
+            let Some(Contained {
                 guard,
                 mut child,
                 launch,
                 ..
-            } = contained(
+            }) = contained(
                 &first,
                 named_launch(&account, agent_no),
                 "exec sleep 60",
                 true,
                 true,
-            );
+            )
+            else {
+                return;
+            };
             let store = &first.args.provider_store;
             match case {
                 "recorded-other" => {
@@ -2524,25 +2533,26 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
     #[tokio::test]
-    #[ignore = "requires delegated writable cgroup v2"]
     async fn reconnect_after_skipped_binding_fills_the_settlement_slot() {
         let root = tempfile::tempdir().unwrap();
         let broker = broker(root.path());
         let account = named();
-        let Contained {
+        let Some(Contained {
             guard,
             mut child,
             launch,
             ..
-        } = contained(
+        }) = contained(
             &broker,
             named_launch(&account, 1),
             "exec sleep 60",
             true,
             false,
-        );
+        )
+        else {
+            return;
+        };
         broker
             .adopt_agent_registration("fixture", "contained", child.id())
             .await
