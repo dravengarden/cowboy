@@ -53,7 +53,7 @@ Queue submissions with notify were accepted for:
 | Owner/session | Boundary |
 | --- | --- |
 | `sess-q25qeb5x` / chg-kaszke | Desktop/iOS/PWA/native client sources, independent admission and capture/transport/report/query budgets, ownership/resource ceilings and regression gates. Provisional manifest verified at `415c4132e2622c337b12d4a2cbb7369706228151` (req-cm6m02/04/06/07/08), not an approved wire; consume only accepted semantic contract. |
-| `sess-9w3615m6` | Server process/runtime/channel/DB and owned-unit instruments, resource budget/verdict/cohort/alert rules, host-infrastructure requirements to Columbus (not implementation). This change alone owns generic Clio **query/trace** requests. Neither needs a Clio host collector or profile feature. Producer/consumer boundary acknowledged; interface handoff queued with notify. |
+| `sess-9w3615m6` / chg-tcfw39 | Server process/runtime/channel/DB and owned-unit instruments, resource budget/verdict/cohort/alert rules, host-infrastructure requirements to Columbus (not implementation). Verified provisional tracked draft `c66ab662550d76b5e48b68ccb9f12d1090795160` (req-sre001–008), under separate Neon review, not approved. This change alone owns generic Clio **query/trace** requests. No Clio host collector or mandatory profile signal. The server owner's separate `sess-g3cmw59r` is only deferred generic OTLP Profiles assessment, not an implementation dependency. |
 | `sess-8xtekz5t` / chg-mtg03g, chg-q9hvcn/chg-s8y7kc | SQLite scheduling and field-evidence reliability. Completed coordination confirms exact current coverage and histogram contracts below; additional prospective fields remain unsupported until accepted/shipped. |
 | `sess-ch2s8zn5` (created in Clio workspace; initial prompt `initial:sess-ch2s8zn5`, notify accepted) | Generic, versioned offline caller query/trace/metric-interval/aggregate interface: exact IDs and bounded windows, stable keys/continuations, per-source coverage and clock metadata, mergeable results; distinct output vs work caps, tests across rotation and stopped collector. Clio owner must approve its own new contracts. No consumer topology, auth, client ingest, skew algorithm, resource collection/profiling, forwarding or deployment. |
 
@@ -169,6 +169,32 @@ recompute producer verdicts against another cohort, or use the RUM evidence
 window as a resource ceiling denominator. The find/compare primitives consume
 accepted budget/breach/alert evidence; they do not define a new alert policy.
 
+The provisional server manifest specifies the OTel semconv 1.45 subset
+only for quantities with matching semantics; preserve current/sampled-peak/
+true-lifetime-peak, charge/RSS/PSS/footprint, actual monotonic same-lifetime
+delta/endpoints and supported extrema separately. Distinguish runtime vs
+execution placement, enrolled host, role/service, source/scope/capability/
+build, and finite operation/route/device/origin/workload buckets. No exact
+session/execution/connection/page/PID/trace/principal/account identities
+in **metric labels or metric resources**; instance/epoch fencing remains
+internal to the producer, exact unit/connection identity only scoped private
+log/span detail. Do not extrapolate sampled units to full totals.
+Its proposed local projection window is 5m–30d, <=1.5s/source,
+4,096 records/family/day, 65,536 points/window, <=20 rows/12 trend points
+per page and 12 KiB, independent of RUM/client resource budgets. Honor these
+stricter producer ceilings as well as federation ceilings, not widen a
+shorter window or finer step silently; catalog reports supported windows/
+resolution. Preserve its proposed independent 7d raw, 30d hourly, 90d daily
+retention (not a change to existing budgets). Consume its accepted verdict
+and episode states, not recreate them: complete retained interval evidence,
+same-generation endpoints, >=80% scheduled/source-scope coverage,
+>=20 delivered histogram observations for percentiles, overflow unknown;
+disabled/unavailable/incomplete/insufficient/observed/pass/warn/breach
+remain distinct. Exact thresholds, episode/alert policy, capture and optional
+profile limits remain entirely in the producer's own approved package.
+The adapter can return nonmergeable summaries when histogram distributions
+are unavailable and then withhold a global merge/rank.
+
 The provisional client manifest uses service.name/service.version, os.type,
 closed matrix.component, matrix.resource.source/coverage; preserve the
 producer coverage enum separately from federation availability, scan and
@@ -206,8 +232,10 @@ session incarnation/agent, execution instance, connection and turn or client com
 actually bound. IDs are correlation, **never** authorization. Legacy
 `s:<session>` anomaly/incident trace hints remain hints, not W3C IDs. Model
 resource tracks by finite dimensions (role, build, machine, client kind,
-engine, pool/lane etc.); no per-session/client/trace data in metric labels
-or egress. Detail identifiers belong only in local, scoped diagnostic
+engine, pool/lane etc.); no per-session/client/trace or exact execution,
+connection, page, process/PID, principal or account identity in metric
+labels, metric resources or egress. Instance/epoch needed for dedup/reset
+is internal; detail identifiers belong only in local, scoped diagnostic
 records. Do not return owner hashes, private nonce, paths, raw protobuf,
 arbitrary attributes, prompt/response/tools, document/SQL values or process
 arguments. Typed diagnostic code and existing admitted sanitized source
@@ -501,8 +529,10 @@ collection or an all-Machine cutover:
 New behavior switches use Service TOML (read-federation and added timing
 admission separately, default off for new paths) and Device TOML for enabling
 its bounded local reader/timing capability; typed configuration discovery,
-scope/validation and disable via Matrix MCP per platform-configuration
-contract (no behavioural env or separate JSON). Existing capture/export
+scope/validation and Service disable via Matrix MCP per platform-configuration
+contract (no behavioural env or separate JSON). Device policy remains
+owner-local if no existing authorized Device writer; expose typed status/
+discovery but no new remote write authority (concrete exception). Existing capture/export
 switches unchanged. Exact local source selections and immutable reader
 versions are host wiring. Rollback disables these paths first, cancels
 pending scans/metadata and leaves original local evidence/read APIs valid.
@@ -543,7 +573,9 @@ Matrix adapts retained formats without dual counting, remote database copies,
 mandatory trace warehouse or changing outbound delivery policy. Identify
 origin, storage source, record key, service/process/build/client-kind,
 capabilities and time basis where proven; absent provenance is unknown.
-Only finite metric labels; content-free scoped detail, no raw page OTLP. Respect adapter temporality (generic Clio currently
+Only finite metric labels/resources (no exact session, execution,
+connection, page, PID, trace, account or principal identity); content-free
+scoped detail, no raw page OTLP. Respect adapter temporality (generic Clio currently
 gauges and delta sums/histograms only); preserve the existing Matrix reader
 semantics and use official OTLP interfaces, not a private SDK.
 
@@ -577,7 +609,9 @@ peer hint; independently bound correlations sharing an ID are distinct.
 Existing closed service aggregate and explicit admin policy remain.
 Machine-origin unbound detail is not product-visible. Service and Device
 TOML own separately disabled-by-default new reader and timing admission;
-discover, validate and scope controls through Matrix MCP, no behavior env.
+discover/validate and scope Service controls via Matrix MCP; Device status
+readable, owner-local control when no existing authorized writer, no new
+remote write authority or behavior env.
 No raw content, owner/nonce, arbitrary attributes or raw files in UI/AI. Use no-store
 responses and current typed MCP discovery.
 
@@ -596,7 +630,8 @@ projection incl coverage and 50 detail rows or 120 buckets/series, max 4 metric
 IDs/request. Bound intermediate memory and recheck every continuation.
 Reserve coverage metadata; overflow is explicit. Keep distinct frontend
 latency, client-resource, server-resource and detail query lanes/scan/point/
-response/cache budgets in addition to global limits; no population spends
+response/cache budgets in addition to global limits; respect tighter
+producer window, resolution, scan, result and retention limits. No population spends
 another's budget. Cache only immutable scoped evidence (max 64 pages, 5m
 TTL), never cross owner/query/source/clock generation or population.
 Admit without blocking runtime/heartbeat, Store or client work; bounded
