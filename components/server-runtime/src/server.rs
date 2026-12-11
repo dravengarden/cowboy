@@ -18,6 +18,7 @@ pub mod cache_metrics_api;
 pub mod capability_exposure;
 pub mod config_revert;
 pub mod doc_translation;
+pub mod evals;
 pub mod experiments_api;
 pub mod model_catalog;
 pub mod pinned_docs;
@@ -420,12 +421,13 @@ fn purge_sweep_interval() -> tokio::time::Interval {
 pub fn spawn_purge_sweeper(
     store: Option<&Store>,
     health: &Arc<RuntimeHealth>,
+    config: crate::config::Handle,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let store = store?.clone();
     health.set_purge_sweeper(true);
     let health = Arc::clone(health);
     Some(tokio::spawn(async move {
-        run_purge_sweeper(store).await;
+        run_purge_sweeper(store, config).await;
         health.set_purge_sweeper(false);
         tracing::error!("purge sweeper exited unexpectedly");
     }))
@@ -433,7 +435,7 @@ pub fn spawn_purge_sweeper(
 
 /// Periodically hard-delete sessions soft-deleted past [`PURGE_RETENTION_DAYS`],
 /// reclaiming their event storage. Errors are logged, never fatal.
-pub async fn run_purge_sweeper(store: Store) {
+pub async fn run_purge_sweeper(store: Store, _config: crate::config::Handle) {
     let mut tick = purge_sweep_interval();
     loop {
         tick.tick().await;

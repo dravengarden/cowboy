@@ -70,7 +70,7 @@ impl PersistenceLifetime {
         self.lock = Some(Arc::new(lock));
     }
 
-    pub(super) fn store_shutdown(&self) -> watch::Receiver<bool> {
+    pub fn store_shutdown(&self) -> watch::Receiver<bool> {
         self.store_shutdown.subscribe()
     }
 

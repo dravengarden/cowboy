@@ -124,25 +124,14 @@ impl Store {
                      UNION SELECT parent_session_id FROM session_lineage_edges \
                      UNION SELECT source_session_id FROM archived_lineage_segments \
                      UNION SELECT session_id FROM session_experiment_assignments";
-        let ids = match &self.backend {
+        let mut ids: Vec<String> = match &self.backend {
             StorageBackend::Postgres(db) => sql::query_scalar(query).fetch_all(&db.pool).await?,
             StorageBackend::Sqlite(db) => sql::query_scalar(query).fetch_all(&db.pool).await?,
         };
+        ids.extend(self.eval_ledger_session_ids().await?);
+        ids.sort_unstable();
+        ids.dedup();
         Ok(ids)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn close_for_test(&self) {
-        match &self.backend {
-            StorageBackend::Postgres(backend) => backend.pool.close().await,
-            StorageBackend::Sqlite(backend) => {
-                if let Some(readers) = &backend.reservations {
-                    tokio::join!(backend.pool.close(), readers.close());
-                } else {
-                    backend.pool.close().await;
-                }
-            }
-        }
     }
 
     #[cfg(any(test, feature = "test-support"))]

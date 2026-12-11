@@ -2,7 +2,7 @@
 
 use crate::store::observed_sql as sql;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr as _;
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ use sqlx::postgres::PgConnection;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqliteSynchronous};
 use sqlx::{Connection as _, Row as _};
 
+use super::eval_facts::{durable_sqlite_path, evals_path, migrate_evals_sqlite};
 use super::sqlite::SqliteStorage;
 
 const TABLES: &[&str] = &[
@@ -162,6 +163,18 @@ const TABLES: &[&str] = &[
     "automation_notification_deliveries",
     "web_push_subscription_capabilities",
     "automation_notification_prefs",
+];
+
+const EVAL_LEDGER_TABLES: &[&str] = &[
+    "eval_facts",
+    "eval_digests",
+    "eval_projector_state",
+    "eval_session_cursors",
+    "eval_rollups_hourly",
+    "eval_rollups_daily",
+    "eval_rollup_dirty",
+    "eval_meta",
+    "eval_account_windows",
 ];
 
 #[derive(Debug, Serialize)]
@@ -384,12 +397,8 @@ async fn sqlite_columns(destination: &mut SqliteConnection, table: &str) -> Resu
         .with_context(|| format!("decoding SQLite columns for {table}"))
 }
 
-/// Copy a complete `PostgreSQL` Cowboy store into a newly created `SQLite` file.
-///
-/// The source is held in one repeatable-read, read-only transaction. The
-/// destination is written in one transaction and is removed on every failure,
-/// so a caller can never mistake a partial copy for a cutover candidate.
-#[allow(clippy::too_many_lines)] // one fail-closed snapshot/copy/validation transaction
+/// Copy a complete PostgreSQL Cowboy store from one read-only snapshot into
+/// two newly created SQLite files. A failed copy removes both destinations.
 pub async fn postgres_to_sqlite(
     source_url: &str,
     destination_url: &str,
@@ -403,190 +412,485 @@ pub async fn postgres_to_sqlite(
         destination_url.starts_with("sqlite:"),
         "store-copy destination must be SQLite"
     );
-
-    let destination_options = SqliteConnectOptions::from_str(destination_url)
+    let options = SqliteConnectOptions::from_str(destination_url)
         .context("parsing SQLite destination URL")?
-        .create_if_missing(true)
         .foreign_keys(true)
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Normal)
         .busy_timeout(Duration::from_secs(5));
-    let destination_path = destination_options.get_filename().to_owned();
-    anyhow::ensure!(
-        destination_path != std::path::Path::new(":memory:"),
-        "store-copy requires a file-backed SQLite destination"
-    );
-    anyhow::ensure!(
-        !destination_path.exists(),
-        "refusing to overwrite SQLite destination {}",
-        destination_path.display()
-    );
-    let parent = destination_path
+    let main = durable_sqlite_path(destination_url, &options)?
+        .context("store-copy requires a file-backed SQLite destination")?;
+
+    let evals = evals_path(&main)?;
+    validate_copy_target(&main)?;
+    validate_copy_target(&evals)?;
+    reserve_copy_target(&main)?;
+    if let Err(error) = reserve_copy_target(&evals) {
+        remove_copy_target(&main);
+        return Err(error);
+    }
+
+    let result = copy_files(source_url, destination_url, artifact_dir, &options, &evals).await;
+    if result.is_err() {
+        remove_copy_target(&main);
+        remove_copy_target(&evals);
+    }
+    result
+}
+
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+fn validate_copy_target(path: &Path) -> Result<()> {
+    let parent = path
         .parent()
-        .context("SQLite destination has no parent directory")?;
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     anyhow::ensure!(
-        parent.is_dir(),
-        "SQLite destination parent does not exist: {}",
+        parent.symlink_metadata()?.is_dir(),
+        "unsafe SQLite destination directory {}",
         parent.display()
     );
-
-    let copy_result = async {
-        let sqlite_storage = SqliteStorage::connect(destination_url, artifact_dir).await?;
-        sqlite_storage.migrate().await?;
-        drop(sqlite_storage);
-
-        let mut source = PgConnection::connect(source_url)
-            .await
-            .context("connecting to PostgreSQL source")?;
-        let mut destination = SqliteConnection::connect_with(&destination_options)
-            .await
-            .context("connecting to SQLite destination")?;
-
-        let expected: BTreeSet<String> = TABLES.iter().map(|table| (*table).to_owned()).collect();
-        let source_tables = postgres_tables(&mut source).await?;
-        anyhow::ensure!(
-            source_tables == expected,
-            "PostgreSQL table set does not match the copy contract: expected {expected:?}, found {source_tables:?}"
-        );
-        let destination_tables = sqlite_tables(&mut destination).await?;
-        anyhow::ensure!(
-            destination_tables == expected,
-            "SQLite table set does not match the copy contract: expected {expected:?}, found {destination_tables:?}"
-        );
-
-        let mut source_transaction = sql::begin_conn(&mut source).await.context("starting source snapshot")?;
-        sql::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .execute(&mut *source_transaction)
-            .await
-            .context("configuring source snapshot")?;
-        let core_owned: i64 = sql::query_scalar("SELECT COUNT(*) FROM core_security_authority")
-            .fetch_one(&mut *source_transaction).await?;
-        anyhow::ensure!(core_owned == 0,
-            "store-copy cannot relocate core-owned security; it requires a separate namespace/authority migration");
-        let mut destination_transaction = sql::begin_conn(&mut destination)
-            .await
-            .context("starting SQLite copy transaction")?;
-        sql::query("DELETE FROM machines")
-            .execute(&mut *destination_transaction)
-            .await
-            .context("removing SQLite bootstrap Machine row")?;
-
-        let mut copied = BTreeMap::new();
-        sql::query("DELETE FROM cardea_operation_capacity")
-            .execute(&mut *destination_transaction)
-            .await
-            .context("removing SQLite bootstrap Cardea capacity row")?;
-        for table in TABLES {
-            eprintln!("copying {table}...");
-            let source_columns = postgres_columns(&mut source_transaction, table).await?;
-            let destination_columns = sqlite_columns(&mut destination_transaction, table).await?;
-            ensure_column_contract(table, &source_columns, &destination_columns)?;
-            let (select_sql, insert_sql) =
-                copy_statements(table, &source_columns, &destination_columns)?;
-            let mut rows = sql::query_scalar::<_, String>(&select_sql)
-                .fetch(&mut *source_transaction);
-            let mut count = 0_u64;
-            while let Some(row) = rows
-                .try_next()
-                .await
-                .with_context(|| format!("reading PostgreSQL row from {table}"))?
-            {
-                sql::query(&insert_sql)
-                    .bind(row)
-                    .execute(&mut *destination_transaction)
-                    .await
-                    .with_context(|| format!("writing SQLite row to {table}"))?;
-                count = count.saturating_add(1);
-                if count.is_multiple_of(10_000) {
-                    eprintln!("copied {table}: {count} rows");
-                }
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let target = sidecar(path, suffix);
+        match target.symlink_metadata() {
+            Ok(_) => anyhow::bail!(
+                "refusing to overwrite SQLite destination {}",
+                target.display()
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("checking {}", target.display()));
             }
-            drop(rows);
-            copied.insert((*table).to_owned(), count);
-            eprintln!("copied {table}: {count} rows complete");
         }
+    }
+    Ok(())
+}
 
-        sql::commit(destination_transaction)
+fn reserve_copy_target(path: &Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .with_context(|| format!("reserving new SQLite destination {}", path.display()))?;
+    Ok(())
+}
+
+fn remove_copy_target(path: &Path) {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let target = sidecar(path, suffix);
+        if let Err(error) = std::fs::remove_file(&target)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::error!(%error, path = %target.display(), "failed to remove incomplete SQLite copy");
+        }
+    }
+}
+
+async fn copy_files(
+    source_url: &str,
+    destination_url: &str,
+    artifact_dir: PathBuf,
+    options: &SqliteConnectOptions,
+    evals_path: &Path,
+) -> Result<StoreCopyReport> {
+    let main_storage = SqliteStorage::connect(destination_url, artifact_dir).await?;
+    let migrated = main_storage.migrate().await;
+    main_storage.pool.close().await;
+    drop(main_storage);
+    migrated?;
+
+    let mut source = PgConnection::connect(source_url)
+        .await
+        .context("connecting to PostgreSQL source")?;
+    let mut main = SqliteConnection::connect_with(options)
+        .await
+        .context("connecting to SQLite destination")?;
+    let mut evals = SqliteConnection::connect_with(&options.clone().filename(evals_path))
+        .await
+        .context("connecting to evals.sqlite destination")?;
+
+    let result = copy_snapshot(&mut source, &mut main, &mut evals).await;
+    let main_closed = main.close().await.context("closing SQLite destination");
+    let evals_closed = evals
+        .close()
+        .await
+        .context("closing evals.sqlite destination");
+    let tables = result?;
+    main_closed?;
+    evals_closed?;
+
+    let mut destination_bytes = 0;
+    for path in [options.get_filename(), evals_path] {
+        destination_bytes += std::fs::metadata(path)
+            .with_context(|| format!("reading {} metadata", path.display()))?
+            .len();
+    }
+    Ok(StoreCopyReport {
+        source_backend: "postgresql",
+        destination_backend: "sqlite",
+        total_rows: tables.values().copied().sum(),
+        tables,
+        destination_bytes,
+        foreign_key_check: "ok",
+        integrity_check: "ok",
+    })
+}
+
+fn require_tables(
+    actual: &BTreeSet<String>,
+    expected: impl IntoIterator<Item = &'static str>,
+    backend: &str,
+) -> Result<()> {
+    let expected: BTreeSet<String> = expected.into_iter().map(str::to_owned).collect();
+    anyhow::ensure!(
+        actual == &expected,
+        "{backend} table set does not match the copy contract: expected {expected:?}, found {actual:?}"
+    );
+    Ok(())
+}
+
+async fn copy_snapshot(
+    source: &mut PgConnection,
+    main: &mut SqliteConnection,
+    evals: &mut SqliteConnection,
+) -> Result<BTreeMap<String, u64>> {
+    migrate_evals_sqlite(evals).await?;
+    let mut snapshot = sql::begin_conn(source)
+        .await
+        .context("starting source snapshot")?;
+    sql::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *snapshot)
+        .await
+        .context("configuring source snapshot")?;
+    require_tables(
+        &postgres_tables(&mut snapshot).await?,
+        TABLES.iter().chain(EVAL_LEDGER_TABLES).copied(),
+        "PostgreSQL",
+    )?;
+    require_tables(
+        &sqlite_tables(main).await?,
+        TABLES.iter().copied(),
+        "SQLite",
+    )?;
+    require_tables(
+        &sqlite_tables(evals).await?,
+        EVAL_LEDGER_TABLES.iter().copied(),
+        "evals.sqlite",
+    )?;
+
+    let core_owned: i64 = sql::query_scalar("SELECT COUNT(*) FROM core_security_authority")
+        .fetch_one(&mut *snapshot)
+        .await?;
+    anyhow::ensure!(
+        core_owned == 0,
+        "store-copy cannot relocate core-owned security; it requires a separate namespace/authority migration"
+    );
+
+    let mut main_tx = sql::begin_conn(main)
+        .await
+        .context("starting SQLite copy transaction")?;
+    for table in ["machines", "cardea_operation_capacity"] {
+        sql::query(&format!("DELETE FROM {}", quote_identifier(table)?))
+            .execute(&mut *main_tx)
             .await
-            .context("committing SQLite copy")?;
+            .with_context(|| format!("clearing bootstrap rows in {table}"))?;
+    }
+    let mut evals_tx = sql::immediate_conn(evals, "copy_eval_ledger")
+        .await
+        .context("starting evals.sqlite copy transaction")?;
+    sql::query("DELETE FROM eval_meta")
+        .execute(&mut *evals_tx)
+        .await
+        .context("clearing eval ledger metadata")?;
 
-        for (table, source_count) in &copied {
-            let sql = format!("SELECT COUNT(*) FROM {}", quote_identifier(table)?);
-            let destination_count: i64 = sql::query_scalar(&sql)
-                .fetch_one(&mut destination)
-                .await
-                .with_context(|| format!("counting copied SQLite table {table}"))?;
-            anyhow::ensure!(
-                u64::try_from(destination_count).ok() == Some(*source_count),
-                "row-count mismatch for {table}: source {source_count}, destination {destination_count}"
+    let mut copied = BTreeMap::new();
+    for (destination, tables) in [
+        (&mut *main_tx, TABLES),
+        (&mut *evals_tx, EVAL_LEDGER_TABLES),
+    ] {
+        for &table in tables {
+            copied.insert(
+                table.to_owned(),
+                copy_table(&mut snapshot, destination, table).await?,
             );
         }
+        verify_copy_counts(destination, tables, &copied).await?;
+        check_sqlite_integrity(destination).await?;
+    }
+    let foreign_key_violations = sql::query("PRAGMA foreign_key_check")
+        .fetch_all(&mut *main_tx)
+        .await
+        .context("checking SQLite foreign keys")?;
+    anyhow::ensure!(
+        foreign_key_violations.is_empty(),
+        "SQLite foreign_key_check reported {} violation(s)",
+        foreign_key_violations.len()
+    );
 
-        let foreign_key_violations = sql::query("PRAGMA foreign_key_check")
-            .fetch_all(&mut destination)
+    sql::commit(main_tx)
+        .await
+        .context("committing SQLite copy")?;
+    sql::commit(evals_tx)
+        .await
+        .context("committing evals.sqlite copy")?;
+    sql::rollback(snapshot)
+        .await
+        .context("closing PostgreSQL source snapshot")?;
+    Ok(copied)
+}
+
+async fn check_sqlite_integrity(destination: &mut SqliteConnection) -> Result<()> {
+    let integrity: Vec<String> = sql::query_scalar("PRAGMA quick_check")
+        .fetch_all(destination)
+        .await
+        .context("checking SQLite database integrity")?;
+    anyhow::ensure!(
+        integrity == ["ok"],
+        "SQLite quick_check failed: {integrity:?}"
+    );
+    Ok(())
+}
+
+async fn copy_table(
+    source: &mut PgConnection,
+    destination: &mut SqliteConnection,
+    table: &str,
+) -> Result<u64> {
+    eprintln!("copying {table}...");
+    let source_columns = postgres_columns(source, table).await?;
+    let destination_columns = sqlite_columns(destination, table).await?;
+    ensure_column_contract(table, &source_columns, &destination_columns)?;
+    let (select_sql, insert_sql) = copy_statements(table, &source_columns, &destination_columns)?;
+    let mut rows = sql::query_scalar::<_, String>(&select_sql).fetch(source);
+    let mut count = 0_u64;
+    while let Some(row) = rows
+        .try_next()
+        .await
+        .with_context(|| format!("reading PostgreSQL row from {table}"))?
+    {
+        sql::query(&insert_sql)
+            .bind(row)
+            .execute(&mut *destination)
             .await
-            .context("checking SQLite foreign keys")?;
+            .with_context(|| format!("writing SQLite row to {table}"))?;
+        count = count.saturating_add(1);
+        if count.is_multiple_of(10_000) {
+            eprintln!("copied {table}: {count} rows");
+        }
+    }
+
+    eprintln!("copied {table}: {count} rows complete");
+    Ok(count)
+}
+
+async fn verify_copy_counts(
+    destination: &mut SqliteConnection,
+    tables: &[&str],
+    copied: &BTreeMap<String, u64>,
+) -> Result<()> {
+    for &table in tables {
+        let query = format!("SELECT COUNT(*) FROM {}", quote_identifier(table)?);
+        let destination_count: i64 = sql::query_scalar(&query)
+            .fetch_one(&mut *destination)
+            .await
+            .with_context(|| format!("counting copied SQLite table {table}"))?;
+        let count = copied[table];
         anyhow::ensure!(
-            foreign_key_violations.is_empty(),
-            "SQLite foreign_key_check reported {} violation(s)",
-            foreign_key_violations.len()
+            u64::try_from(destination_count).ok() == Some(count),
+            "row-count mismatch for {table}: source {count}, destination {destination_count}"
         );
-        let integrity: String = sql::query_scalar("PRAGMA quick_check")
-            .fetch_one(&mut destination)
-            .await
-            .context("checking SQLite database integrity")?;
-        anyhow::ensure!(integrity == "ok", "SQLite quick_check failed: {integrity}");
-        sql::rollback(source_transaction)
-            .await
-            .context("closing PostgreSQL source snapshot")?;
-        destination.close().await.context("closing SQLite destination")?;
-
-        let destination_bytes = std::fs::metadata(&destination_path)
-            .with_context(|| format!("reading {} metadata", destination_path.display()))?
-            .len();
-        let total_rows = copied.values().copied().sum();
-        Ok(StoreCopyReport {
-            source_backend: "postgresql",
-            destination_backend: "sqlite",
-            tables: copied,
-            total_rows,
-            destination_bytes,
-            foreign_key_check: "ok",
-            integrity_check: "ok",
-        })
     }
-    .await;
-
-    if copy_result.is_err() {
-        let _ = std::fs::remove_file(&destination_path);
-        let mut wal = destination_path.as_os_str().to_owned();
-        wal.push("-wal");
-        let _ = std::fs::remove_file(PathBuf::from(wal));
-        let mut shm = destination_path.as_os_str().to_owned();
-        shm.push("-shm");
-        let _ = std::fs::remove_file(PathBuf::from(shm));
-    }
-    copy_result
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::fixtures::TestPool;
     use super::*;
+
+    async fn copy_schema_contract(store: &super::super::Store, evals_file: Option<&Path>) {
+        let all: BTreeSet<_> = TABLES.iter().chain(EVAL_LEDGER_TABLES).copied().collect();
+        assert_eq!(
+            all.len(),
+            TABLES.len() + EVAL_LEDGER_TABLES.len(),
+            "copy order contains duplicate tables"
+        );
+        match store.test_pool() {
+            TestPool::Postgres(pool) => {
+                let mut conn = pool.acquire().await.unwrap();
+                require_tables(
+                    &postgres_tables(&mut conn).await.unwrap(),
+                    all,
+                    "PostgreSQL",
+                )
+                .unwrap();
+            }
+            TestPool::Sqlite(pool) => {
+                let mut main = pool.acquire().await.unwrap();
+                require_tables(
+                    &sqlite_tables(&mut main).await.unwrap(),
+                    TABLES.iter().copied(),
+                    "SQLite",
+                )
+                .unwrap();
+                let mut evals = SqliteConnection::connect_with(
+                    &SqliteConnectOptions::new()
+                        .filename(evals_file.unwrap())
+                        .read_only(true),
+                )
+                .await
+                .unwrap();
+                require_tables(
+                    &sqlite_tables(&mut evals).await.unwrap(),
+                    EVAL_LEDGER_TABLES.iter().copied(),
+                    "evals.sqlite",
+                )
+                .unwrap();
+            }
+        }
+    }
 
     #[tokio::test]
     async fn copy_contract_covers_the_complete_migrated_schema() {
-        let mut destination = SqliteConnection::connect("sqlite::memory:").await.unwrap();
-        sqlx::migrate!("../../migrations/sqlite")
-            .run(&mut destination)
+        use super::super::Store;
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", dir.path().join("state.sqlite").display());
+        let store = Store::connect(&url, dir.path().join("artifacts"))
             .await
             .unwrap();
-        let expected: BTreeSet<String> = TABLES.iter().map(|name| (*name).to_owned()).collect();
-        assert_eq!(
-            expected.len(),
-            TABLES.len(),
-            "copy order contains duplicate tables"
+        store.migrate().await.unwrap();
+        copy_schema_contract(&store, Some(&dir.path().join("evals.sqlite"))).await;
+        store.close_for_test().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
+    async fn postgres_copy_contract_preserves_evals_and_cleans_up_failures() {
+        use super::super::{
+            Store,
+            eval_facts::{EvalFact, EvalLane, EvalsMode, Family},
+        };
+        use serde_json::json;
+
+        let source_url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
+        let dir = tempfile::tempdir().unwrap();
+        let artifact_dir = dir.path().join("artifacts");
+        let source = Store::connect(&source_url, artifact_dir.clone())
+            .await
+            .unwrap();
+        source.migrate().await.unwrap();
+        copy_schema_contract(&source, None).await;
+
+        source.set_evals_mode(EvalsMode::Monitor);
+        let mut fact = EvalFact::new(
+            Family::PromptFootprint,
+            EvalLane::Capture,
+            42,
+            &("sess-ledger", "session_preamble", 42),
+        )
+        .unwrap();
+        fact.envelope.session_id = Some("sess-ledger".into());
+        fact.envelope.session_created_at_ms = Some(40);
+        fact.dims
+            .insert("component".into(), json!("session_preamble"));
+        fact.measures.insert("bytes".into(), 5_000_000_000);
+        source
+            .insert_eval_facts(std::slice::from_ref(&fact))
+            .await
+            .unwrap();
+        let key = source.eval_user_text_hmac_key().await.unwrap();
+
+        let main = dir.path().join("state.sqlite");
+        let evals = dir.path().join("evals.sqlite");
+        let url = format!("sqlite://{}", main.display());
+        std::fs::write(&evals, b"existing ledger").unwrap();
+        assert!(
+            postgres_to_sqlite(&source_url, &url, artifact_dir.clone())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("refusing to overwrite")
         );
-        assert_eq!(sqlite_tables(&mut destination).await.unwrap(), expected);
+        assert_eq!(std::fs::read(&evals).unwrap(), b"existing ledger");
+        assert!(!main.exists());
+        std::fs::remove_file(&evals).unwrap();
+
+        source
+            .execute_for_test("CREATE TABLE copy_fixture_unexpected (id INTEGER)")
+            .await
+            .unwrap();
+        assert!(
+            postgres_to_sqlite(&source_url, &url, artifact_dir.clone())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("table set does not match")
+        );
+        for path in [&main, &evals] {
+            for suffix in ["", "-wal", "-shm"] {
+                assert!(!sidecar(path, suffix).exists());
+            }
+        }
+        source
+            .execute_for_test("DROP TABLE copy_fixture_unexpected")
+            .await
+            .unwrap();
+
+        let report = postgres_to_sqlite(&source_url, &url, artifact_dir.clone())
+            .await
+            .unwrap();
+        assert_eq!(report.tables["eval_facts"], 1);
+        assert_eq!(report.tables["eval_meta"], 1);
+        assert_eq!(report.tables["eval_rollup_dirty"], 1);
+        assert_eq!(report.integrity_check, "ok");
+
+        let target = Store::connect(&url, artifact_dir).await.unwrap();
+        target.migrate().await.unwrap();
+        copy_schema_contract(&target, Some(&evals)).await;
+        assert_eq!(
+            target.retained_session_ids().await.unwrap(),
+            ["sess-ledger"]
+        );
+        target.set_evals_mode(EvalsMode::Monitor);
+        assert_eq!(target.eval_user_text_hmac_key().await.unwrap(), key);
+        assert_eq!(
+            target
+                .insert_eval_facts(std::slice::from_ref(&fact))
+                .await
+                .unwrap(),
+            0
+        );
+        check_copied_eval_fact(&evals).await;
+        target.close_for_test().await;
+    }
+
+    async fn check_copied_eval_fact(evals: &Path) {
+        use serde_json::json;
+        let mut ledger = SqliteConnection::connect_with(
+            &SqliteConnectOptions::new().filename(evals).read_only(true),
+        )
+        .await
+        .unwrap();
+        let (dims, measures): (String, String) =
+            sql::query_as("SELECT dims, measures FROM eval_facts")
+                .fetch_one(&mut ledger)
+                .await
+                .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&dims).unwrap(),
+            json!({"component": "session_preamble"})
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&measures).unwrap(),
+            json!({"bytes": 5_000_000_000_i64})
+        );
+        ledger.close().await.unwrap();
     }
 
     #[tokio::test]

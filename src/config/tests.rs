@@ -80,6 +80,9 @@ fn every_typed_key_matches_a_declared_field_of_its_kind() {
     assert_key(&schema::EXPERIMENTS_HARD_MIN_SESSIONS_PER_ARM);
     assert_key(&schema::EXPERIMENTS_HARD_MIN_DAYS);
     assert_key(&schema::EXPERIMENTS_HARD_SRM_ALPHA);
+    assert_key(&schema::EVALS_MODE);
+    assert_key(&schema::EVALS_RAW_RETENTION_DAYS);
+    assert_key(&schema::EVALS_HOURLY_RETENTION_DAYS);
     assert_key(&schema::DEVICE_MAX_SESSIONS);
     assert_key(&schema::DEVICE_DRAINING);
     assert_key(&schema::DEVICE_BROWSER_IPV4_ONLY);
@@ -950,12 +953,14 @@ fn experiments_policy_keys_are_operator_host_only_for_writes_and_null_resets() {
     let fields = schema["fields"].as_array().unwrap();
     for field in fields {
         let key = field["key"].as_str().unwrap();
-        let expected_class =
-            if key.starts_with("experiments.") || key == "diagnostics.signal_source_catalog" {
-                "operator_host_only"
-            } else {
-                "standard"
-            };
+        let expected_class = if key.starts_with("experiments.")
+            || key.starts_with("evals.")
+            || key == "diagnostics.signal_source_catalog"
+        {
+            "operator_host_only"
+        } else {
+            "standard"
+        };
         assert_eq!(field["write_class"], expected_class, "key={key}");
     }
 }
@@ -993,4 +998,50 @@ fn signal_source_catalog_is_absolute_host_wiring_not_agent_policy() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     let invalid = "schema = 1\n[diagnostics]\nsignal_source_catalog = \"relative.json\"\n";
     assert!(install(Scope::Service, &path, invalid).is_err());
+}
+
+#[test]
+fn evals_service_settings_gate_modes_and_operator_writes() {
+    let defaults = Config::defaults(Scope::Service);
+    assert_eq!(defaults.get(&schema::EVALS_MODE), "off");
+    assert_eq!(defaults.get(&schema::EVALS_RAW_RETENTION_DAYS), 90);
+    assert_eq!(defaults.get(&schema::EVALS_HOURLY_RETENTION_DAYS), 365);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("service.toml");
+    let text = "schema = 1\n[evals]\nmode = \"full\"\nraw_retention_days = 7\nhourly_retention_days = 1825\n";
+    let report = install(Scope::Service, &path, text).unwrap();
+    assert!(report.is_valid(), "{}", report.render_text());
+    let running = Handle::new(defaults);
+    running.reload(&report).unwrap();
+    assert_eq!(running.get(&schema::EVALS_MODE), "off");
+    assert_eq!(running.get(&schema::EVALS_RAW_RETENTION_DAYS), 7);
+    assert_eq!(running.get(&schema::EVALS_HOURLY_RETENTION_DAYS), 1825);
+
+    let revision = editable(Scope::Service, &path).unwrap()["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for patch in [
+        serde_json::json!({"evals.mode": "monitor"}),
+        serde_json::json!({"evals.raw_retention_days": null}),
+        serde_json::json!({"evals.hourly_retention_days": 30}),
+    ] {
+        let error = patch_checked(Scope::Service, &path, &revision, &patch, || Ok(())).unwrap_err();
+        assert_eq!(error.to_string(), "operator_only_setting");
+    }
+    for setting in [
+        "mode = \"on\"",
+        "raw_retention_days = 6",
+        "raw_retention_days = 366",
+        "hourly_retention_days = 29",
+        "hourly_retention_days = 1826",
+    ] {
+        let report = check_text(
+            Scope::Service,
+            &format!("schema = 1\n[evals]\n{setting}\n"),
+            None,
+        );
+        assert!(!report.is_valid(), "{setting}");
+    }
 }

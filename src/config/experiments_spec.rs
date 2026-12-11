@@ -17,7 +17,10 @@ pub enum ConfigWriteClass {
 impl super::Field {
     #[must_use]
     pub fn write_class(&self) -> ConfigWriteClass {
-        if self.key.starts_with("experiments.") || self.key == "diagnostics.signal_source_catalog" {
+        if self.key.starts_with("experiments.")
+            || self.key.starts_with("evals.")
+            || self.key == "diagnostics.signal_source_catalog"
+        {
             ConfigWriteClass::OperatorHostOnly
         } else {
             ConfigWriteClass::Standard

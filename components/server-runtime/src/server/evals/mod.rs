@@ -1,0 +1,57 @@
+//! Controller lifecycle for the Evals lanes.
+
+pub mod health;
+pub mod maintenance;
+pub mod projectors;
+
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result};
+use tokio::{sync::watch, task::JoinHandle};
+
+use super::state::AppState;
+use crate::config::schema::EVALS_MODE;
+use crate::store::eval_facts::{
+    EvalsMode,
+    capture::{EvalCapture, take_dirty_sessions},
+};
+
+pub fn install(
+    state: &AppState,
+    shutdown: watch::Receiver<bool>,
+) -> Result<Option<JoinHandle<()>>> {
+    let Some(store) = &state.store else {
+        return Ok(None);
+    };
+    let mode =
+        EvalsMode::parse(&state.service_config.get(&EVALS_MODE)).context("invalid evals mode")?;
+    store.set_evals_mode(mode);
+    let capture = EvalCapture::install(store.clone(), mode)?;
+    Ok(Some(tokio::spawn(
+        async move { capture.run(shutdown).await },
+    )))
+}
+
+pub async fn join_capture(task: Option<JoinHandle<()>>) {
+    if let Some(task) = task
+        && let Err(error) = task.await
+    {
+        tracing::error!(%error, "eval capture collector failed during shutdown");
+    }
+}
+
+#[must_use]
+pub fn start(state: &Arc<AppState>) -> Vec<JoinHandle<()>> {
+    if !state
+        .store
+        .as_ref()
+        .is_some_and(|store| store.evals_mode().enabled())
+    {
+        return Vec::new();
+    }
+    vec![
+        tokio::spawn(projectors::run(Arc::clone(state), take_dirty_sessions())),
+        tokio::spawn(maintenance::run(Arc::clone(state))),
+        tokio::spawn(health::run(Arc::clone(state))),
+    ]
+}
