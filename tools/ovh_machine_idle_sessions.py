@@ -27,8 +27,14 @@ def cowboy(*args):
     return subprocess.run(["cowboy", *args], capture_output=True, text=True, timeout=60)
 
 
-def list_sessions():
-    result = cowboy("session", "list", "--json")
+def list_sessions(run=None):
+    run = run or cowboy
+    # The CLI bootstrap deadline is close to a loaded Controller's full session
+    # replay; retry only that timeout, never a refused or malformed listing.
+    for _ in range(3):
+        result = run("session", "list", "--json")
+        if result.returncode == 0 or "timed out waiting for Matrix to bootstrap" not in result.stderr:
+            break
     if result.returncode != 0:
         raise RuntimeError("cowboy session list failed: " + result.stderr.strip())
     rows = json.loads(result.stdout)

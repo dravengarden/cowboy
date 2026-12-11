@@ -180,6 +180,10 @@ def main():
     ipc.require(os.readlink('/proc/self/ns/mnt') != args.host_mount_ns
                 and os.readlink('/proc/self/ns/net') != args.host_net_ns,
                 'refuse authority mounts in host namespaces')
+    # This process connects as the Direct worker itself, and the broker admits
+    # a Direct worker only when it owns its process group.
+    if os.getpgid(0) != os.getpid():
+        os.setpgid(0, 0)
     subprocess.run([MOUNT, '--make-rprivate', '/'], check=True)
     old = artifact(args.old_writer, True)
     new = artifact(args.new_writer, True)

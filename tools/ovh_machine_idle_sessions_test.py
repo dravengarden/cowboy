@@ -56,6 +56,32 @@ class IdleSessionsTest(unittest.TestCase):
             idle.hibernate_idle("ovh", run=run, sessions=lambda: [row("s-a", "running")],
                                 sleep=lambda _: None, settle_seconds=0)
 
+    def test_listing_retries_only_bootstrap_timeouts(self):
+        timeout = "Error: timed out waiting for Matrix to bootstrap"
+        replies = [(1, "", timeout), (1, "", timeout), (0, "[]", "")]
+        calls = []
+
+        def run(*args):
+            calls.append(args)
+            code, out, err = replies.pop(0)
+            return subprocess.CompletedProcess(args, code, out, err)
+
+        self.assertEqual(idle.list_sessions(run=run), [])
+        self.assertEqual(len(calls), 3)
+
+        refused = []
+
+        def refuse(*args):
+            refused.append(args)
+            return subprocess.CompletedProcess(args, 1, "", "Error: Matrix rejected this computer's login")
+
+        with self.assertRaisesRegex(RuntimeError, "rejected"):
+            idle.list_sessions(run=refuse)
+        self.assertEqual(len(refused), 1)
+
+        with self.assertRaisesRegex(RuntimeError, "bootstrap"):
+            idle.list_sessions(run=lambda *a: subprocess.CompletedProcess(a, 1, "", timeout))
+
 
 if __name__ == "__main__":
     unittest.main()
