@@ -30,6 +30,7 @@ use crate::plugin_storage::{PluginNamespace, PluginStorage};
 use crate::first_party_sources::{BUNDLED_HOSTS, BundledHost};
 
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // Independent signed declaration claims of one release.
 pub struct ActivatedHostPlugin {
     pub id: String,
     /// Exact outer Plugin identity for a trusted release. Source-bundled

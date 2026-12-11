@@ -252,10 +252,6 @@ impl Fixture {
         }
     }
 
-    fn invocation(&self, request: PortableTranslationRequest) -> PortableTranslationInvocation {
-        PortableTranslationInvocation::new(request, Arc::new(AtomicBool::new(true)))
-    }
-
     fn copies(&self) -> Vec<PathBuf> {
         fs::read_dir(self.scoped.auth_provider_root("grok").join(PRIVATE_HOMES))
             .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
@@ -300,6 +296,10 @@ impl Fixture {
     }
 }
 
+fn invocation(request: PortableTranslationRequest) -> PortableTranslationInvocation {
+    PortableTranslationInvocation::new(request, Arc::new(AtomicBool::new(true)))
+}
+
 /// The process is gone (or only an unreaped zombie of its killed group).
 async fn exited(pid: i32) -> bool {
     for _ in 0..100 {
@@ -324,7 +324,7 @@ async fn translation_runs_on_a_private_copy_without_refresh_and_removes_it() {
     let fixture = fixture(TRANSLATING).await;
     let reply = fixture
         .store
-        .translate_portable_blocks(fixture.invocation(fixture.request("gpt-6-luna")))
+        .translate_portable_blocks(invocation(fixture.request("gpt-6-luna")))
         .await
         .unwrap();
     // Only the bounded reply leaves: no home, no extra field.
@@ -371,7 +371,7 @@ async fn translation_refuses_before_starting_what_it_cannot_admit() {
     ] {
         let failure = fixture
             .store
-            .translate_portable_blocks(fixture.invocation(request))
+            .translate_portable_blocks(invocation(request))
             .await
             .unwrap_err();
         assert!(!failure.started, "{code}");
@@ -385,7 +385,7 @@ async fn a_release_without_the_translation_declaration_never_translates() {
     let fixture = fixture(USAGE_ONLY).await;
     let failure = fixture
         .store
-        .translate_portable_blocks(fixture.invocation(fixture.request("gpt-6-luna")))
+        .translate_portable_blocks(invocation(fixture.request("gpt-6-luna")))
         .await
         .unwrap_err();
     assert!(!failure.started);
@@ -403,7 +403,7 @@ async fn a_held_credential_guard_refuses_account_busy_within_two_seconds() {
     let started = Instant::now();
     let failure = fixture
         .store
-        .translate_portable_blocks(fixture.invocation(fixture.request("gpt-6-luna")))
+        .translate_portable_blocks(invocation(fixture.request("gpt-6-luna")))
         .await
         .unwrap_err();
     assert_eq!(failure.error.to_string(), "account_busy");
@@ -417,7 +417,7 @@ async fn one_translation_per_account_and_the_guard_is_free_during_the_turn() {
     let mut first = Box::pin(
         fixture
             .store
-            .translate_portable_blocks(fixture.invocation(fixture.request("sleep"))),
+            .translate_portable_blocks(invocation(fixture.request("sleep"))),
     );
     let pid = tokio::select! {
         pid = fixture.running_pid() => pid,
@@ -434,7 +434,7 @@ async fn one_translation_per_account_and_the_guard_is_free_during_the_turn() {
     );
     let second = fixture
         .store
-        .translate_portable_blocks(fixture.invocation(fixture.request("gpt-6-luna")))
+        .translate_portable_blocks(invocation(fixture.request("gpt-6-luna")))
         .await
         .unwrap_err();
     assert_eq!(second.error.to_string(), "account_busy");
@@ -458,7 +458,7 @@ async fn a_wipe_during_a_turn_kills_the_collector_and_drains_the_slot_first() {
     let fixture = fixture(TRANSLATING).await;
     let running = {
         let store = fixture.store.clone();
-        let invocation = fixture.invocation(fixture.request("sleep"));
+        let invocation = invocation(fixture.request("sleep"));
         tokio::spawn(async move { store.translate_portable_blocks(invocation).await })
     };
     let pid = fixture.running_pid().await;
@@ -476,7 +476,7 @@ async fn a_fence_or_removal_drain_kills_the_collector_and_holds_the_slot() {
     let fixture = fixture(TRANSLATING).await;
     let running = {
         let store = fixture.store.clone();
-        let invocation = fixture.invocation(fixture.request("sleep"));
+        let invocation = invocation(fixture.request("sleep"));
         tokio::spawn(async move { store.translate_portable_blocks(invocation).await })
     };
     let pid = fixture.running_pid().await;
@@ -494,14 +494,14 @@ async fn a_fence_or_removal_drain_kills_the_collector_and_holds_the_slot() {
     // While the drain's slot is held no translation starts.
     let refused = fixture
         .store
-        .translate_portable_blocks(fixture.invocation(fixture.request("gpt-6-luna")))
+        .translate_portable_blocks(invocation(fixture.request("gpt-6-luna")))
         .await
         .unwrap_err();
     assert_eq!(refused.error.to_string(), "account_busy");
     drop(slot);
     fixture
         .store
-        .translate_portable_blocks(fixture.invocation(fixture.request("gpt-6-luna")))
+        .translate_portable_blocks(invocation(fixture.request("gpt-6-luna")))
         .await
         .unwrap();
 }
@@ -550,9 +550,7 @@ async fn the_turn_has_its_own_command_timeout() {
     let failure = fixture
         .store
         .translate_portable_blocks(
-            fixture
-                .invocation(fixture.request("sleep"))
-                .with_command_timeout(Duration::from_secs(1)),
+            invocation(fixture.request("sleep")).with_command_timeout(Duration::from_secs(1)),
         )
         .await
         .unwrap_err();

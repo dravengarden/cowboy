@@ -60,6 +60,7 @@ pub const REFRESH_FREE_DECLARATION: &str = "collector/portable-account.json";
 /// starts). The banked reset additionally needs `"reset_token_refresh":
 /// "request"`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // Independent signed declaration claims, not a state.
 pub struct RefreshFree {
     pub usage: bool,
     pub reset: bool,
