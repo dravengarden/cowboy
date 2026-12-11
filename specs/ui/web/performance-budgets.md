@@ -164,5 +164,6 @@ their separate track. Production anomalies trigger aggregate triage;
 when root-caused add a deterministic count or lab regression guard.
 
 - Verified-by: `test:tools/frontend-performance-contracts.test.ts::PERF-ST-03: every documented count contract has active tests and no orphan IDs`
+- Verified-by: `test:components/store/src/store/transcript_anchors.rs::completed_backfill_is_readable_while_sqlite_writer_is_held`
 - Verified-by: `test:tools/frontend-performance-contract_test.ts::each frontend operation is documented, admitted, reported and exercised by a browser fixture`
 - Verified-by: `test:tools/check-perf-antipatterns_test.ts::waivers are consumed one-for-one, expire, and cannot waive layout reads`

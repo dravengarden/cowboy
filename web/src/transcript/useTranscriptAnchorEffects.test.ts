@@ -207,6 +207,33 @@ test("[PERF-CI-12] slow seek reveals settled offset at wall clock budget even wi
   }
 });
 
+test("[PERF-CI-12] a late geometry change at the soft deadline keeps a reachable detached position", () => {
+  for (const [key, offset, expected] of [
+    ["1", 0, 0],
+    ["1", -600, -600],
+    ["42", -600, -570],
+  ] as const) {
+    const f = fixture(key, false, offset);
+    try {
+      f.frame();
+      // A history page has just changed the extent, or a busy main thread
+      // did not provide three quiet frames before the soft deadline.
+      Object.defineProperty(f.el, "scrollHeight", { value: 2200 });
+      f.frame(TRANSCRIPT_VIEWPORT_RESTORE_MAX_DURATION_MS);
+      assertEquals(f.masked(), false);
+      assertEquals(f.refs.viewportRestoreActiveRef.current, false);
+      assertEquals(f.refs.stick.current, false);
+      assertEquals(f.el.scrollTop, expected);
+      assertEquals(f.telemetry.mock.calls[0]?.[1].timedOut, false);
+      assertEquals(f.telemetry.mock.calls[0]?.[1].offsetFallback, key !== "42");
+      assertEquals(f.pending(), 0);
+      assertEquals(f.boundaryRequests(), 1);
+    } finally {
+      f.close();
+    }
+  }
+});
+
 test("[PERF-CI-12] watchdog reveals transcript with no animation frames and reports once", () => {
   const f = fixture();
   try {

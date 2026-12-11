@@ -381,14 +381,7 @@ impl Client {
 
     /// An authenticated WebSocket after bootstrap, with the visible sessions.
     async fn connect(&self) -> Result<(Socket, Vec<SessionMeta>)> {
-        let mut url = self.base_url.join("ws")?;
-        let scheme = if self.base_url.scheme() == "https" {
-            "wss"
-        } else {
-            "ws"
-        };
-        url.set_scheme(scheme)
-            .map_err(|()| anyhow!("cannot form the WebSocket URL"))?;
+        let url = websocket_url(&self.base_url)?;
         let target = request_target(&url);
         let mut rejected = None;
         let mut socket = None;
@@ -488,6 +481,23 @@ impl Client {
         }
         Ok(())
     }
+}
+
+/// The product WebSocket negotiating the lazy bootstrap. Every command here
+/// needs only the session index; the complete bootstrap streams a transcript
+/// snapshot of every visible session before `BootstrapComplete`, a Store read
+/// per cold session that made a large index miss [`BOOTSTRAP_TIMEOUT`].
+fn websocket_url(base: &Url) -> Result<Url> {
+    let mut url = base.join("ws")?;
+    let scheme = if base.scheme() == "https" {
+        "wss"
+    } else {
+        "ws"
+    };
+    url.set_scheme(scheme)
+        .map_err(|()| anyhow!("cannot form the WebSocket URL"))?;
+    url.query_pairs_mut().append_pair("bootstrap", "lazy");
+    Ok(url)
 }
 
 fn request_target(url: &Url) -> String {
@@ -949,6 +959,77 @@ mod tests {
             ["old?expected_generation_digest=sha256:new&upgrade_provider=true"]
         );
         server.abort();
+    }
+
+    /// The session index must not wait on transcript snapshots: a Controller
+    /// answering the complete bootstrap streams one per visible session first.
+    #[tokio::test]
+    async fn session_commands_negotiate_the_lazy_bootstrap() {
+        use axum::extract::RawQuery;
+        use axum::extract::ws::{Message as AxumMessage, WebSocketUpgrade};
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let queries = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+        let record = Arc::clone(&queries);
+        let app = Router::new().route(
+            "/ws",
+            get(move |RawQuery(query): RawQuery, ws: WebSocketUpgrade| {
+                let lazy = query.as_deref() == Some("bootstrap=lazy");
+                record.lock().unwrap().push(query);
+                async move {
+                    ws.on_upgrade(move |mut socket| async move {
+                        let session = crate::store::fixtures::session("sess-1");
+                        let mut frames = vec![Outbound::Sessions {
+                            sessions: vec![session],
+                        }];
+                        if lazy {
+                            frames.push(Outbound::BootstrapComplete);
+                        } else {
+                            // The complete bootstrap is still reading every
+                            // session's transcript tail.
+                            frames.push(Outbound::Snapshot {
+                                session_id: "sess-1".to_owned(),
+                                events: Vec::new(),
+                                reached_start: true,
+                            });
+                        }
+                        for frame in frames {
+                            let text = serde_json::to_string(&frame).unwrap();
+                            if socket.send(AxumMessage::Text(text.into())).await.is_err() {
+                                return;
+                            }
+                        }
+                        while socket.recv().await.is_some() {}
+                    })
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = Client::fixture(base);
+
+        let sessions = tokio::time::timeout(Duration::from_secs(5), client.sessions())
+            .await
+            .expect("the session index arrives without per-session snapshots")
+            .unwrap();
+        assert_eq!(
+            sessions.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["sess-1"]
+        );
+        assert_eq!(
+            *queries.lock().unwrap(),
+            [Some("bootstrap=lazy".to_owned())]
+        );
+        server.abort();
+    }
+
+    #[test]
+    fn websocket_url_negotiates_lazy_bootstrap_and_keeps_the_base_path() {
+        let base = Url::parse("https://cowboy.example/base/").unwrap();
+        let url = websocket_url(&base).unwrap();
+        assert_eq!(url.as_str(), "wss://cowboy.example/base/ws?bootstrap=lazy");
+        assert_eq!(request_target(&url), "/base/ws?bootstrap=lazy");
     }
 
     #[test]

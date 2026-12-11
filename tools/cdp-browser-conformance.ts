@@ -19,6 +19,8 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   subscriptions: ["runSubscriptionsBrowserConformance", 155],
   "session-context": ["runSessionContextBrowserConformance", 146],
   "desktop-viewport": ["runDesktopViewportBrowserConformance", 22],
+  "transcript-restore-deadline": ["runTranscriptRestoreDeadlineBrowserConformance", 2],
+  "transcript-long-touch": ["runTranscriptLongTouchBrowserConformance", 1],
   "continuity-followups": ["runContinuityFollowupsBrowserConformance", 1],
   "mobile-session-switch": ["runMobileSessionSwitchBrowserConformance", 3],
   "loading-progress": ["runLoadingProgressBrowserConformance", 11],
@@ -109,7 +111,9 @@ const page = await openFixturePage(
         ? "session-fold"
         : suite === "tool-rows"
           ? "tool-inspector"
-          : suite === "continuity-followups"
+          : suite === "continuity-followups" ||
+              suite === "transcript-restore-deadline" ||
+              suite === "transcript-long-touch"
             ? "desktop-viewport"
             : suite,
   (token) =>
