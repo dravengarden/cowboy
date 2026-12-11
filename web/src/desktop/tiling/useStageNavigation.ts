@@ -255,6 +255,10 @@ function stageReviewOpeners(
 ) {
   const openWithSession = (sessionId: string, tab: import("../stage/tilingStore").WorkPaneTab) =>
     openSessionWithReview(live.current, sessionId, tab, navigateTop, manualUpdate, focusSlot);
+  /** The session's own view, in its focused pane, keeping its layout and
+   * Prompt: the review is one more tab of that session, never a split. */
+  const openReviewInSession = (sessionId: string, tab: import("../stage/tilingStore").WorkPaneTab) =>
+    openSessionWithReview(live.current, sessionId, tab, navigateTop, manualUpdate, focusSlot, true);
   const openPinnedDocHere = (
     expectedRoot: string,
     sessionId: string,
@@ -284,7 +288,7 @@ function stageReviewOpeners(
     );
     focusSlot(2);
   };
-  return { openWithSession, openReviewHere, openPinnedDocHere };
+  return { openWithSession, openReviewInSession, openReviewHere, openPinnedDocHere };
 }
 
 function scheduleSlotFocus(
@@ -327,15 +331,24 @@ async function openSessionWithReview(
   navigateTop: (key: string, prepare?: () => void) => Promise<boolean>,
   manualUpdate: (reduce: (state: TilingState) => TilingState) => void,
   focusSlot: (paneId: PaneSlotId) => void,
+  inPlace = false,
 ) {
   const session = current.sessions.get(sessionId);
   if (!sessionAvailable(session)) return false;
   const owner = desktopRootKey(sessionId, current.parents);
   if (!sessionAvailable(current.sessions.get(owner))) return false;
-  const open = (state: TilingState) => openSessionReviewTab(state, owner, session, tab, current.parents);
+  const open = (state: TilingState) =>
+    inPlace
+      ? uniqueVisibleSurfaces(showWorkTab(state, state.focusedPaneId, tab))
+      : openSessionReviewTab(state, owner, session, tab, current.parents);
   if (current.rootKey === owner) {
-    manualUpdate(open);
-    focusSlot(2);
+    let pane: PaneSlotId = 2;
+    manualUpdate((state) => {
+      const next = open(state);
+      pane = next.focusedPaneId;
+      return next;
+    });
+    focusSlot(inPlace ? pane : 2);
     return true;
   }
   return navigateTop(owner, () => { current.getLayout(owner).update(open); });

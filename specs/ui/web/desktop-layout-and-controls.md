@@ -159,12 +159,14 @@ pinning follows the exact session across slot moves and fails closed when
 that identity disappears. Read-only focus is not a new target. File/Draft/
 Doc views keep their real ownership and focus-scoped file opener.
 Do not give standalone read-only artifacts a session Prompt or invent
-placeholder capabilities. Desktop transcript actions opening a pinned doc
-select its standalone workspace item by default, including unfiled docs,
-without promoting it or changing the session's saved pane layout. Top tabs
-and jump history keep that doc identity independent of sidebar placement;
-explicit Open session beside and work-tab selection retain side-by-side
-review. File and Code Review routes retain their session work panes.
+placeholder capabilities. Desktop transcript actions and the Doc/Spec pill
+opening a pinned doc keep the owning session's view and Prompt: the doc opens
+as a tab of the focused work pane (or the pane already showing it), including
+unfiled docs, without promoting it or changing the session's pane layout. A
+sidebar Doc row, or an unavailable owner, selects the standalone workspace
+item, whose top tab and jump history keep that doc identity independent of
+sidebar placement; explicit Open session beside and work-tab selection retain
+side-by-side review. File and Code Review routes retain their session work panes.
 Settings uses the current ten-section keyboard
 workbench, including distinct Agents & Skills and Upgrades surfaces; group/
 section sticky headers and collapse preserve scroll context. Mobile retains
