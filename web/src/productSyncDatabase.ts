@@ -1,3 +1,4 @@
+import { apiFetch } from "./api/httpClient";
 /** A Service/principal-owned browser dataset. No old unowned record is adopted
  * or resent implicitly. Database v2 fences v1 writers without deleting data.
  */
@@ -58,7 +59,7 @@ export function decodeSyncDataset(value: unknown, user: string): SyncDataset {
 }
 
 export async function discoverSyncDataset(user: string): Promise<SyncDataset> {
-  const response = await fetch("/api/sync/dataset", {
+  const response = await apiFetch("/api/sync/dataset", {
     credentials: "same-origin",
     cache: "no-store",
     signal: AbortSignal.timeout(8000),

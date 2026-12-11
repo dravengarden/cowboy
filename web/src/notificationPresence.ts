@@ -1,3 +1,4 @@
+import { apiFetch } from "./api/httpClient";
 // Tells the Controller which session this device is looking at, so a failure or
 // completion waits rather than alerts while the person is there. A lease that
 // stops renewing expires on its own; any failure here only means a notification
@@ -15,7 +16,7 @@ function deviceId(): string {
 }
 
 function request(method: "PUT" | "DELETE", body: Record<string, string>): void {
-  void fetch("/api/notifications/presence", {
+  void apiFetch("/api/notifications/presence", {
     method,
     keepalive: true,
     headers: { "content-type": "application/json" },

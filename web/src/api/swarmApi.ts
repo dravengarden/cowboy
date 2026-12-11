@@ -1,4 +1,4 @@
-import { apiFetch } from "./httpClient";
+import { apiFetch, apiParseJson } from "./httpClient";
 
 export type SwarmState = "active" | "closing" | "closed";
 export type SwarmWorkspaceMode = "inherit" | "share" | "branch";
@@ -123,7 +123,7 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
   let parsed: unknown = null;
   if (text.length > 0) {
     try {
-      parsed = JSON.parse(text);
+      parsed = apiParseJson(res, text);
     } catch {
       parsed = null;
     }
@@ -151,6 +151,7 @@ export async function fetchSwarmStatus(
   signal?: AbortSignal,
 ): Promise<SwarmStatusView | null> {
   const res = await apiFetch(swarmBase(sessionId), {
+    expectedStatuses: [404],
     cache: "no-store",
     ...(signal === undefined ? {} : { signal }),
   });

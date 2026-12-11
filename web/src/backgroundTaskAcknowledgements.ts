@@ -1,3 +1,4 @@
+import { apiFetch } from "./api/httpClient";
 import { persisted, useStore } from "@cowboy/state-store";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { TaskSummary } from "./backgroundTaskSummaries";
@@ -77,7 +78,8 @@ function sessionEntryOf(sessionId: string, entry: string): string {
 type AcknowledgementTransport = (sessionId: string, ack: TaskAcknowledgement) => Promise<boolean>;
 
 async function postAcknowledgement(sessionId: string, ack: TaskAcknowledgement): Promise<boolean> {
-  const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/tasks/acknowledge`, {
+  const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/tasks/acknowledge`, {
+    expectedStatuses: [404, 405],
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(ack),

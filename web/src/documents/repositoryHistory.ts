@@ -1,3 +1,4 @@
+import { apiFetchJson } from "../api/httpClient";
 import type { ProductCache } from "../productSyncDatabase";
 import type { ClientSnapshot, LocalPersistence } from "@cowboy/state-sync";
 import { whenBackgroundTransferAllowed } from "../network/bandwidth";
@@ -67,12 +68,12 @@ export function createDraftHistoryClient(request: RepositoryOptions["request"]) 
     if (response.status === 404) {
       const legacy = await request(historyPath(id));
       if (!legacy.ok) throw new Error("Could not load recovery history");
-      const documents = ((await legacy.json()) as unknown[]).map(decodeDraft);
+      const documents = ((await apiFetchJson(legacy)) as unknown[]).map(decodeDraft);
       for (const document of documents) remember(document);
       return documents.map(snapshotSummary);
     }
     if (!response.ok) throw new Error("Could not load recovery history");
-    const index = (await response.json()) as unknown;
+    const index = (await apiFetchJson(response)) as unknown;
     if (!Array.isArray(index)) throw new Error("Invalid recovery history");
     return index.map(decodeSnapshotSummary);
   }
@@ -88,7 +89,7 @@ export function createDraftHistoryClient(request: RepositoryOptions["request"]) 
       throw new Error("This version is no longer kept");
     }
     if (!response.ok) throw new Error("Could not load this version");
-    const document = decodeDraft(await response.json());
+    const document = decodeDraft(await apiFetchJson(response));
     if (document.id !== id || document.revision !== revision) {
       throw new Error("Recovery history changed identity");
     }

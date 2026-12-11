@@ -1,3 +1,4 @@
+import { apiFetch } from "../api/httpClient";
 import { type Attachment, fileToAttachment } from "../attachments";
 
 /** A standalone document must retain its image bytes even if its originating
@@ -9,7 +10,7 @@ export async function independentAttachments(
     if (
       attachment.isImage && attachment.previewUrl?.startsWith("/api/artifacts/")
     ) {
-      const response = await fetch(attachment.previewUrl);
+      const response = await apiFetch(attachment.previewUrl);
       if (!response.ok) {
         throw new Error(
           `Could not preserve ${attachment.name}; the source has been kept`,

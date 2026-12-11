@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "./api/httpClient";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
 import { productSessionSignal } from "./productSessionEnd";
@@ -320,7 +321,8 @@ interface RolloverPutResult {
 }
 
 async function putRolloverPreferences(input: PendingRolloverWrite): Promise<RolloverPutResult> {
-  const response = await fetch("/api/preferences", {
+  const response = await apiFetch("/api/preferences", {
+    expectedStatuses: [409, 428],
     method: "PUT",
     signal: productSessionSignal(),
     headers: {
@@ -334,7 +336,7 @@ async function putRolloverPreferences(input: PendingRolloverWrite): Promise<Roll
       changes: input.changes,
     }),
   });
-  const body = (await response.json()) as {
+  const body = (await apiFetchJson(response)) as {
     preferences?: ContextRolloverSnapshot;
     current?: ContextRolloverSnapshot;
     error?: { code: string };
@@ -354,12 +356,12 @@ function applySnapshotForDataset(
 }
 
 async function fetchRolloverPreferences(): Promise<ContextRolloverPreferencesPayload> {
-  const response = await fetch("/api/preferences/context_rollover", {
+  const response = await apiFetch("/api/preferences/context_rollover", {
     cache: "no-store",
     signal: productSessionSignal(),
   });
   if (!response.ok) throw new Error("Could not load prompt-cache renewal preferences.");
-  const next = (await response.json()) as ContextRolloverPreferencesPayload;
+  const next = (await apiFetchJson(response)) as ContextRolloverPreferencesPayload;
   if (next.dataset.user_id !== productSyncPrincipal()) {
     throw new Error("Account changed. Reload before editing prompt-cache preferences.");
   }

@@ -1,3 +1,4 @@
+import { apiFetch } from "./api/httpClient";
 /** Core installation evidence, never a resumable or replayable capability. */
 const phases = [
   "prepared",
@@ -318,7 +319,7 @@ export async function loadInstallHistory(
   plugin: string,
   signal?: AbortSignal,
 ): Promise<InstallHistory> {
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/machines/${encodeURIComponent(machine)}/plugins/${encodeURIComponent(
       plugin,
     )}/installation-operations`,

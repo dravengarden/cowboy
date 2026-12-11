@@ -1,3 +1,4 @@
+import { clientCause, recordActionFailure, recordActionCompleted } from "./clientFailure";
 import { lazy, StrictMode, Suspense, useEffect, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { CssBaseline, ThemeProvider } from "@mui/material";
@@ -207,7 +208,7 @@ if (import.meta.env.PROD) {
     let trigger = "startup";
     const check = createServiceWorkerUpdateCheck(() => {
       // A pending WebKit worker update must not block the bundle authority.
-      void updateServiceWorker().catch(() => {});
+      void updateServiceWorker().catch((error) => recordActionFailure("service_worker", "update", clientCause(error)));
       return conn.checkForUpdate(trigger);
     });
     const checkForUpdate = (event?: Event): void => {
@@ -241,9 +242,16 @@ if (import.meta.env.PROD) {
       installChecks(() => Promise.resolve());
       return;
     }
+    navigator.serviceWorker.addEventListener("message", (event: MessageEvent<unknown>) => {
+      const data = event.data as { type?: unknown; cause?: unknown } | null;
+      if (data?.type !== "cowboy.cache-failure" || typeof data.cause !== "string") return;
+      if (["QuotaExceededError", "SecurityError", "InvalidStateError", "TypeError", "Error", "unknown_error"].includes(data.cause))
+        recordActionFailure("service_worker", "cache", data.cause);
+    });
     void navigator.serviceWorker.register("/sw.js")
-      .then((reg) => installChecks(() => reg.update()))
-      .catch(() => {
+      .then((reg) => { recordActionCompleted("service_worker", "register"); installChecks(() => reg.update()); })
+      .catch((error) => {
+        recordActionFailure("service_worker", "register", clientCause(error));
         // Registration failure must not disable the universal bundle probe.
         installChecks(() => Promise.resolve());
       });

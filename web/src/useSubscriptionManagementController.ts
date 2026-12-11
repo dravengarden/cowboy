@@ -1,3 +1,4 @@
+import { apiFetchJson } from "./api/httpClient";
 import { fetchProviderAccountsRaw, putProviderAccountsRaw } from "./api/providerApi";
 import { useEffect, useRef, useState } from "react";
 import { latestProviderEntries, useProviderCatalog } from "./providerCatalog";
@@ -193,7 +194,7 @@ export function useSubscriptionManagementController() {
     try {
       const response = await fetchProviderAccountsRaw(productSessionSignal());
       if (!response.ok) throw new Error("Could not load subscriptions.");
-      const value: unknown = await response.json();
+      const value: unknown = await apiFetchJson(response);
       if (!live() || sequence !== loading.current) return;
       if (!validSubscriptionSnapshot(value, owner)) {
         throw new Error("Account changed. Reload before editing subscriptions.");
@@ -341,7 +342,7 @@ async function commitSubscriptionChange(
     sessionStorage.setItem(journalKey, JSON.stringify(input));
     setPending(input);
     const response = await putProviderAccountsRaw(JSON.stringify(input), productSessionSignal());
-    const result = (await response.json()) as { status?: string; error?: { code?: string } };
+    const result = (await apiFetchJson(response)) as { status?: string; error?: { code?: string } };
     if (!live()) return false;
     if (response.ok && result.status === "committed") {
       sessionStorage.removeItem(journalKey);

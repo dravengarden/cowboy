@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "./api/httpClient";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type ClientFailure, classifyMutationFailure, controllerReadSignal, createRecoveringRead, readControllerJson } from "./networkRecovery";
 import { productSessionSignal } from "./productSessionEnd";
@@ -116,12 +117,13 @@ export function useAboutPreferences(connected: boolean) {
     setPending(input);
     setError(undefined);
     try {
-      const response = await fetch("/api/preferences", {
+      const response = await apiFetch("/api/preferences", {
+        expectedStatuses: [409,428],
         method: "PUT", signal: controllerReadSignal(),
         headers: { "Content-Type": "application/json", "x-cowboy-dataset": current.dataset.dataset_id },
         body: JSON.stringify(input),
       });
-      const result = await response.json().catch((cause) => {
+      const result = await apiFetchJson(response).catch((cause) => {
         if (response.ok) throw cause;
         throw Object.assign(new Error("Could not save layout", { cause }), { cowboyHttpStatus: response.status });
       }) as { preferences?: PreferenceSnapshot; current?: PreferenceSnapshot; error?: { code: string } };

@@ -1,3 +1,4 @@
+import { apiFetchJson } from "../api/httpClient";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchCardeaPasskeyOptionsRaw, verifyCardeaPasskeyAssertionRaw } from "../api/authExtraApi";
 import { type ProductMe, productMeFromJson } from "./authApi";
@@ -29,7 +30,7 @@ async function fetchCardeaPasskeyChallenge(
     );
     if (res.status === 404 || res.status === 409) return { status: "unavailable" };
     if (!res.ok) return { status: "retry" };
-    const data = (await res.json()) as CardeaPasskeyOptionsResponse;
+    const data = (await apiFetchJson(res)) as CardeaPasskeyOptionsResponse;
     return {
       status: "ready",
       challenge: {

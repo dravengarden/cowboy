@@ -1,3 +1,4 @@
+import { apiFetch } from "./api/httpClient";
 import { persisted, useStore } from "@cowboy/state-store";
 import {
   DEFAULT_SYSTEM_NOTIFICATION_PREFERENCES,
@@ -105,7 +106,7 @@ export async function disableSystemNotifications(): Promise<void> {
   const subscription = await existingBrowserSubscription();
   if (subscription) {
     try {
-      await fetch("/api/web-push/subscription", {
+      await apiFetch("/api/web-push/subscription", {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ endpoint: subscription.endpoint }),
@@ -127,7 +128,7 @@ async function putSubscription(
   if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
     throw new Error("The browser returned an incomplete notification subscription.");
   }
-  const response = await fetch("/api/web-push/subscription", {
+  const response = await apiFetch("/api/web-push/subscription", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -146,7 +147,7 @@ async function putSubscription(
   // notifications are eligible for delivery on this browser subscription without
   // overwriting any user-configured Automation notification toggles.
   try {
-    await fetch("/api/automations/push-preferences", {
+    await apiFetch("/api/automations/push-preferences", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

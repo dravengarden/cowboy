@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "./api/httpClient";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { providerDisplayName } from "./providerDisplayName";
 
@@ -311,12 +312,12 @@ export function overridden(override: SessionToolsOverride): boolean {
 
 async function json<T>(response: Response, what: string): Promise<T> {
   if (!response.ok) throw new Error(`${what} (${response.status})`);
-  return (await response.json()) as T;
+  return (await apiFetchJson(response)) as T;
 }
 
 export async function fetchSessionTools(session: string): Promise<SessionToolsView> {
   return await json(
-    await fetch(`/api/sessions/${encodeURIComponent(session)}/tools`),
+    await apiFetch(`/api/sessions/${encodeURIComponent(session)}/tools`),
     "Tools unavailable",
   );
 }
@@ -370,7 +371,7 @@ export async function saveSessionTools(
   notifyToolsWrites();
   try {
     const saved = await json<SessionToolsView>(
-      await fetch(`/api/sessions/${encodeURIComponent(session)}/tools`, {
+      await apiFetch(`/api/sessions/${encodeURIComponent(session)}/tools`, {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(override),
@@ -388,7 +389,7 @@ export async function saveSessionTools(
 }
 
 export async function fetchAgentTools(): Promise<AgentToolsList> {
-  return await json(await fetch("/api/agent-tools"), "Agent tools unavailable");
+  return await json(await apiFetch("/api/agent-tools"), "Agent tools unavailable");
 }
 
 export async function saveAgentTools(
@@ -396,7 +397,7 @@ export async function saveAgentTools(
   settings: AgentTools | null,
 ): Promise<{ agent: string; settings: AgentTools; customized: boolean }> {
   return await json(
-    await fetch(`/api/agent-tools/${encodeURIComponent(agent)}`, {
+    await apiFetch(`/api/agent-tools/${encodeURIComponent(agent)}`, {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ settings }),

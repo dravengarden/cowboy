@@ -1,3 +1,4 @@
+import { apiFetchJson } from "./api/httpClient";
 import { fetchPinnedDoc, PinnedDocRequestError, type SessionPinnedDoc } from "./api/pinnedDocsApi";
 import { removePinnedDoc, updatePinnedDoc, refreshPinnedDocs } from "./pinnedDocs/library";
 import { docInTrash } from "./pinnedDocs/model";
@@ -33,7 +34,7 @@ export function useTrashRetention(connected: boolean): {
     try {
       const response = await fetchTrashPreferencesRaw(productSessionSignal());
       if (!response.ok) return;
-      setData((await response.json()) as TrashPreferences);
+      setData((await apiFetchJson(response)) as TrashPreferences);
     } catch {
       // Offline: the default deadline is shown until the Controller answers.
     }
@@ -71,7 +72,7 @@ export function useTrashRetention(connected: boolean): {
             : "Could not save the Trash setting.",
         );
       }
-      const result = (await response.json()) as { preferences: TrashPreferences["preferences"] };
+      const result = (await apiFetchJson(response)) as { preferences: TrashPreferences["preferences"] };
       setData({ ...data, preferences: result.preferences });
     } finally {
       setSaving(false);

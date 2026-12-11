@@ -1,3 +1,4 @@
+import { apiFetchJson } from "./api/httpClient";
 import type { ProviderCatalogEntry } from "@cowboy/provider-ui";
 import {
   providerAuthenticationCompleted,
@@ -329,7 +330,7 @@ export function createProviderAuthenticationOwner(
           if (!response.ok) {
             throw new Error(`status:${response.status}`);
           }
-          const body: unknown = await response.json();
+          const body: unknown = await apiFetchJson(response);
           if (!live()) return;
           let events: ProviderLoginEvent[];
           try {
@@ -526,7 +527,7 @@ export function createProviderAuthenticationOwner(
               response,
               "Could not start Provider authentication",
             );
-            const body = record(await response.json());
+            const body = record(await apiFetchJson(response));
             if (
               executor.machine_id && body.machine_id !== executor.machine_id
             ) {

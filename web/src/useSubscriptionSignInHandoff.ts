@@ -1,3 +1,4 @@
+import { apiFetchJson } from "./api/httpClient";
 import { useEffect, useState } from "react";
 import { fetchProviderAccountsRaw } from "./api/providerApi";
 import { signalBootReady } from "./bootSnapshot";
@@ -34,7 +35,7 @@ export function useSubscriptionSignInHandoff(hash: string) {
         if (!response.ok) {
           throw new Error("Could not load this subscription. Check your Matrix login and retry.");
         }
-        const value: unknown = await response.json();
+        const value: unknown = await apiFetchJson(response);
         if (!validSubscriptionSnapshot(value, owner)) {
           throw new Error("Could not verify the subscription owner.");
         }

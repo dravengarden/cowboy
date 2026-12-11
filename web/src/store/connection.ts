@@ -1,3 +1,5 @@
+import { recordActionFailure, recordActionCompleted, clientCause, type ClientAction } from "../clientFailure";
+import { apiFetch } from "../api/httpClient";
 import { sealUiTelemetry } from "../uiTelemetry";
 import { noteStallMessage } from "../stallContext";
 import { resetCallApprovals } from "../callApproval";
@@ -21,7 +23,7 @@ import { type Inbound, type Outbound } from "../protocol";
 import { refreshProviderCatalog } from "../providerCatalogRegistry";
 import { markQueueEditHoldsUnconfirmed, replayQueueEditHolds } from "../queueEditingHold";
 import { setRemovalFenceDataset } from "../removedSessionFence";
-import { waitForSessionAction } from "../sessionActionWait";
+import { waitForSessionAction, SessionActionCancelled } from "../sessionActionWait";
 import { boundSocketUrl } from "../sessionDelta";
 import { SOCKET_BOOTSTRAP_TIMEOUT_MS, SOCKET_UPGRADE_TIMEOUT_MS, createSocketGuards } from "../socketGuards.ts";
 import { IdbPersistenceError } from "@cowboy/state-sync-idb";
@@ -202,7 +204,16 @@ export function sendWithAck(
   label: string,
   prepare?: () => void,
 ): Promise<void> {
-  if (!["reset_session", "delete_session", "trash_items"].includes(command.type)) return sendWithAckNow(command, predicate, label);
+  const action: ClientAction | undefined = command.type === "reset_session" ? "clear" :
+    command.type === "delete_session" || command.type === "trash_items" ? "delete" :
+    command.type === "rename_session" ? "rename" : undefined;
+  const report = (work: Promise<void>): Promise<void> => action === undefined ? work : work.then(() => {
+    recordActionCompleted(action, "ack");
+  }, (error: unknown) => {
+    if (!(error instanceof SessionActionCancelled)) recordActionFailure(action, "ack", clientCause(error));
+    throw error;
+  });
+  if (!["reset_session", "delete_session", "trash_items"].includes(command.type)) return report(sendWithAckNow(command, predicate, label));
   const sessionId = command.type === "reset_session" ? command.session_id : undefined;
   const fingerprint = (): string => sessionId === undefined ? "" : JSON.stringify([
     rt.state.timelines.get(sessionId)?.at(-1)?.seq,
@@ -216,14 +227,14 @@ export function sendWithAck(
     const machine = rt.state.sessions.find((session) => session.id === sessionId)?.machine_id;
     return !machine || machine === "local" || rt.state.machines.some((item) => item.id === machine && item.connected);
   };
-  return waitForSessionAction({ label, ready, reconnect: () => recoverSocket("session_action"),
+  return report(waitForSessionAction({ label, ready, reconnect: () => recoverSocket("session_action"),
     prepare: async () => {
       const connection = rt.socket;
       if (sessionId) await hydrateSession(sessionId, true, 0, true);
       if (rt.socket !== connection) throw new Error("Connection changed during sync; nothing was changed. Please try again.");
     },
     unchanged: () => fingerprint() === before,
-    execute: () => { prepare?.(); return sendWithAckNow(command, predicate, label); } });
+    execute: () => { prepare?.(); return sendWithAckNow(command, predicate, label); } }));
 }
 
 function sendWithAckNow(
@@ -246,7 +257,8 @@ function classifyMeHandshake(status: number | "network"): MeHandshake {
 
 async function probeProductAuth(): Promise<MeHandshake> {
   try {
-    const response = await fetch("/api/auth/me", {
+    const response = await apiFetch("/api/auth/me", {
+      expectedStatuses: [401, 403],
       signal: AbortSignal.timeout(4_000), cache: "no-store", credentials: "same-origin", headers: { accept: "application/json" },
     });
     if (response.status === 200) globalThis.dispatchEvent(new Event(PRODUCT_AUTH_LOST_EVENT));
@@ -569,6 +581,7 @@ async function openBoundSocket(dataset: SyncDataset): Promise<void> {
   });
   if (rt.productSessionAbandoned || rt.productSessionPausedForAuth) return;
   const transportStartedAt = performance.now();
+  const attempt = reconnecting ? Math.max(1, outage.attempts) : 1;
   const ws = new WebSocket(socketUrl, [PRODUCT_SYNC_SUBPROTOCOL, deviceProtocol]);
   // Clear the previous connection before any bootstrap replay can arrive.
   resetCallApprovals();
@@ -581,7 +594,7 @@ async function openBoundSocket(dataset: SyncDataset): Promise<void> {
   const guards = createSocketGuards({
     onUpgradeTimeout: () => {
       if (rt.socket !== ws || ws.readyState !== WebSocket.CONNECTING) return;
-      networkDiagnostic(rt.openedSessionId, "anomaly.ws_connect_timeout", {}, "anomaly"); reportClientLog("warn", "websocket_connect_timeout", "Matrix WebSocket upgrade timed out", {
+      networkDiagnostic(rt.openedSessionId, "anomaly.ws_connect_timeout", { attempt, elapsed_ms: performance.now() - connectStartedAt, phase: "upgrade", error_kind: "TimeoutError" }, "anomaly"); reportClientLog("warn", "websocket_connect_timeout", "Matrix WebSocket upgrade timed out", {
         reason: connectReason,
         attempt: reconnecting ? outage.attempts : 0,
         timeout_ms: SOCKET_UPGRADE_TIMEOUT_MS,
@@ -591,7 +604,7 @@ async function openBoundSocket(dataset: SyncDataset): Promise<void> {
     },
     onBootstrapTimeout: () => {
       if (rt.socket !== ws || ready || ws.readyState !== WebSocket.OPEN) return;
-      networkDiagnostic(rt.openedSessionId, "anomaly.ws_bootstrap_timeout", {}, "anomaly"); reportClientLog("warn", "websocket_bootstrap_timeout", "Matrix WebSocket bootstrap timed out", {
+      networkDiagnostic(rt.openedSessionId, "anomaly.ws_bootstrap_timeout", { attempt, elapsed_ms: performance.now() - (openedAt ?? connectStartedAt), phase: "bootstrap", error_kind: "TimeoutError" }, "anomaly"); reportClientLog("warn", "websocket_bootstrap_timeout", "Matrix WebSocket bootstrap timed out", {
         timeout_ms: SOCKET_BOOTSTRAP_TIMEOUT_MS,
       });
       connectionSpan?.end("timeout");
@@ -656,16 +669,14 @@ async function openBoundSocket(dataset: SyncDataset): Promise<void> {
           guards.waitForCapacity();
         } else guards.awaitBootstrap();
       }
-    } catch (err) {
-      console.warn("bad message", err);
-    }
+    } catch (err) { reportBadSocketMessage(err); }
   };
   ws.onclose = (event): void => handleBoundSocketClose(socketCtx, event);
   ws.onerror = (): void => {
     // Closing a superseded socket can emit an error after its replacement has
     // already connected. It no longer owns global state and is not an outage.
     if (rt.socket !== ws) return;
-    networkDiagnostic(rt.openedSessionId, "anomaly.ws_error", {}, "anomaly"); reportClientLog("error", "websocket_error", "Matrix WebSocket failed", {
+    networkDiagnostic(rt.openedSessionId, "anomaly.ws_error", { attempt, elapsed_ms: performance.now() - connectStartedAt, phase: ready ? "active" : openedAt === undefined ? "upgrade" : "bootstrap", error_kind: "WebSocketError" }, "anomaly"); reportClientLog("error", "websocket_error", "Matrix WebSocket failed", {
       reason: connectReason,
       attempt: reconnecting ? outage.attempts : 0,
       ready_state: ws.readyState,
@@ -674,6 +685,11 @@ async function openBoundSocket(dataset: SyncDataset): Promise<void> {
     if (rt.socket === ws) ws.close();
   };
 }
+function reportBadSocketMessage(error: unknown): void {
+  recordActionFailure("socket", "parse", clientCause(error));
+  console.warn("bad message", error);
+}
+
 /** Returns whether the command actually went out (socket OPEN). Durable queue
  *  mutations remain pending on `false`; ephemeral transcript sends fail. */
 export function send(cmd: Inbound): boolean {

@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "../api/httpClient";
 import { reportCodeRead } from "./reviewReadTelemetry";
 
 export type CodeChangeStatus =
@@ -279,7 +280,7 @@ async function codeFetch<T>(
   const startedAt = performance.now();
   let response: Response;
   try {
-    response = await fetch(url, {
+    response = await apiFetch(url, {
       ...(signal ? { signal } : {}),
       ...(cache ? { cache } : {}),
     });
@@ -291,7 +292,7 @@ async function codeFetch<T>(
     reportCodeRead(url, startedAt, response.status);
     throw new CodeApiError(response.status);
   }
-  const body = await response.json() as T & { apiVersion?: number };
+  const body = await apiFetchJson(response) as T & { apiVersion?: number };
   if (body.apiVersion !== 1) {
     reportCodeRead(url, startedAt, "version");
     throw new Error("Unsupported Code API version");
@@ -306,7 +307,7 @@ async function codeBufferLease(
   leaseId: string,
   method: "PUT" | "DELETE",
 ): Promise<CodeBufferLease> {
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/code/sessions/${encodeURIComponent(sessionId)}/buffer`,
     {
       method,
@@ -318,7 +319,7 @@ async function codeBufferLease(
   if (!response.ok) {
     throw new CodeApiError(response.status);
   }
-  const body = await response.json() as CodeBufferLease;
+  const body = await apiFetchJson(response) as CodeBufferLease;
   if (body.apiVersion !== 1) {
     throw new Error("Unsupported Code API version");
   }
@@ -430,7 +431,7 @@ export async function fetchReviewComparison(
   sessionId: string,
   comparison: string,
 ): Promise<void> {
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/sessions/${encodeURIComponent(sessionId)}/review-fetch`,
     {
       method: "POST",

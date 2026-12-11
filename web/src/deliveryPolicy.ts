@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "./api/httpClient";
 import { networkLoad } from "./networkUiTelemetry";
 import { useEffect, useState } from "react";
 import type { DeliveryTarget } from "./currentTurnDelivery";
@@ -29,7 +30,7 @@ async function fetchDeliveryOptions(
   attempt = 1,
 ): Promise<DeliveryOptions> {
   const started = performance.now();
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/sessions/${encodeURIComponent(session)}/delivery-options`,
     {
       signal: signal
@@ -39,7 +40,7 @@ async function fetchDeliveryOptions(
     },
   ).catch(error => { if (!signal?.aborted) networkLoad(session, "delivery_options", started, false, { op: "read", attempt }); throw error; });
   if (!response.ok) { networkLoad(session, "delivery_options", started, false, { op: "read", attempt, status: response.status }); throw new Error("Delivery options are unavailable."); }
-  const options = await response.json().catch(error => { networkLoad(session, "delivery_options", started, false, { op: "read", attempt, status: response.status }); throw error; }) as DeliveryOptions;
+  const options = await apiFetchJson(response).catch(error => { networkLoad(session, "delivery_options", started, false, { op: "read", attempt, status: response.status }); throw error; }) as DeliveryOptions;
   networkLoad(session, "delivery_options", started, true, { op: "read", attempt, status: response.status });
   optionsCache.set(session, options);
   successfulReads.set(session, Date.now());
@@ -121,10 +122,11 @@ export async function saveDeliveryPolicy(
   const started = performance.now();
   let response: Response;
   try {
-    response = await fetch(
+    response = await apiFetch(
       `/api/sessions/${encodeURIComponent(session)}/delivery-policy`,
       {
         method: "PUT",
+        expectedStatuses: [409],
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(policy),
         signal: AbortSignal.timeout(5000),
@@ -136,7 +138,7 @@ export async function saveDeliveryPolicy(
     successfulReads.delete(session);
     globalThis.dispatchEvent(new Event(changed));
   }
-  networkLoad(session, "delivery_options", started, response.ok, { op: "save", status: response.status, conflict: response.status === 409 });
+  networkLoad(session, "delivery_options", started, response.ok || response.status === 409, { op: "save", status: response.status, conflict: response.status === 409 });
   if (response.status === 409) {
     throw new Error(
       "Queue policy changed elsewhere. Review the current value.",
@@ -150,7 +152,7 @@ export async function releaseDeliveryHold(
   operation: string,
 ): Promise<void> {
   try {
-    const response = await fetch(
+    const response = await apiFetch(
       `/api/sessions/${encodeURIComponent(session)}/delivery-hold/release`,
       {
         method: "POST",

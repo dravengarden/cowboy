@@ -1,5 +1,6 @@
+import { apiFetch, apiFetchJson } from "../api/httpClient";
 async function request(path: string, init?: RequestInit): Promise<Response> {
-  const response = await fetch(path, {
+  const response = await apiFetch(path, {
     cache: "no-store",
     credentials: "same-origin",
     ...init,
@@ -17,7 +18,7 @@ export async function extensionManagementJson<T>(
   path: string,
   init?: RequestInit,
 ): Promise<T> {
-  return (await request(path, init)).json();
+  return apiFetchJson(await request(path, init));
 }
 
 /** Installation and removal acknowledge success with HTTP 204. */

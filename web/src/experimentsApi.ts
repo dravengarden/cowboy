@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "./api/httpClient";
 import { expectHttpOk } from "./httpResponse";
 
 export type ExperimentLayer =
@@ -295,22 +296,22 @@ export function sessionExperimentsUrl(sessionId: string): string {
 export async function fetchExperiments(
   signal?: AbortSignal,
 ): Promise<ExperimentsListResponse> {
-  const response = await fetch(experimentsListUrl(), {
+  const response = await apiFetch(experimentsListUrl(), {
     ...(signal ? { signal } : {}),
   });
   await expectHttpOk(response, "Could not load experiments");
-  return (await response.json()) as ExperimentsListResponse;
+  return (await apiFetchJson(response)) as ExperimentsListResponse;
 }
 
 export async function fetchExperimentDetail(
   id: string,
   signal?: AbortSignal,
 ): Promise<ExperimentDetailResponse> {
-  const response = await fetch(experimentDetailUrl(id), {
+  const response = await apiFetch(experimentDetailUrl(id), {
     ...(signal ? { signal } : {}),
   });
   await expectHttpOk(response, "Could not load experiment details");
-  return (await response.json()) as ExperimentDetailResponse;
+  return (await apiFetchJson(response)) as ExperimentDetailResponse;
 }
 
 export async function fetchExperimentMetrics(
@@ -318,29 +319,29 @@ export async function fetchExperimentMetrics(
   options?: { mode?: "preregistered" | "exploratory"; provider?: string | null },
   signal?: AbortSignal,
 ): Promise<ExperimentMetricsReport> {
-  const response = await fetch(experimentMetricsUrl(id, options), {
+  const response = await apiFetch(experimentMetricsUrl(id, options), {
     ...(signal ? { signal } : {}),
   });
   await expectHttpOk(response, "Could not load experiment metrics");
-  return (await response.json()) as ExperimentMetricsReport;
+  return (await apiFetchJson(response)) as ExperimentMetricsReport;
 }
 
 export async function fetchSessionExperiments(
   sessionId: string,
   signal?: AbortSignal,
 ): Promise<SessionExperimentsResponse> {
-  const response = await fetch(sessionExperimentsUrl(sessionId), {
+  const response = await apiFetch(sessionExperimentsUrl(sessionId), {
     ...(signal ? { signal } : {}),
   });
   await expectHttpOk(response, "Could not load session experiment assignments");
-  return (await response.json()) as SessionExperimentsResponse;
+  return (await apiFetchJson(response)) as SessionExperimentsResponse;
 }
 
 export async function approveExperimentProposal(
   proposalId: string,
   reason = "Approved via Matrix Control Center",
 ): Promise<void> {
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/experiments/proposals/${encodeURIComponent(proposalId)}/approve`,
     {
       method: "POST",
@@ -358,7 +359,7 @@ export async function rejectExperimentProposal(
   proposalId: string,
   reason = "Rejected via Matrix Control Center",
 ): Promise<void> {
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/experiments/proposals/${encodeURIComponent(proposalId)}/reject`,
     {
       method: "POST",
@@ -373,7 +374,7 @@ export async function pauseExperiment(
   experimentId: string,
   reason = "Paused via Matrix Control Center",
 ): Promise<void> {
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/experiments/${encodeURIComponent(experimentId)}/pause`,
     {
       method: "POST",
@@ -388,7 +389,7 @@ export async function fenceExperiment(
   experimentId: string,
   reason = "Emergency safety fence activated via Matrix Control Center",
 ): Promise<void> {
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/experiments/${encodeURIComponent(experimentId)}/fence`,
     {
       method: "POST",

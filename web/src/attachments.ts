@@ -1,3 +1,4 @@
+import { clientCause, recordActionFailure, recordActionCompleted } from "./clientFailure";
 // Turn a browser `File` (picked from disk or pasted from the clipboard) into an
 // ACP content block the daemon forwards verbatim to the agent. The wire path
 // already exists end-to-end: the composer sends `Inbound::Prompt { content }`
@@ -272,13 +273,17 @@ async function encodeImage(file: File): Promise<Raster | null> {
       createImageBitmap(file),
       new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
     ]);
-    if (!bmp) return null;
+    if (!bmp) { recordActionFailure("attachment", "resize", "TimeoutError"); return null; }
     try {
-      return drawScaled(bmp, 1568, 0.85);
+      const result = drawScaled(bmp, 1568, 0.85);
+      if (result) recordActionCompleted("attachment", "resize");
+      else recordActionFailure("attachment", "resize", "raster_unavailable");
+      return result;
     } finally {
       bmp.close();
     }
-  } catch {
+  } catch (error) {
+    recordActionFailure("attachment", "resize", clientCause(error));
     return null;
   }
 }
@@ -339,6 +344,10 @@ export async function fileToAttachment(
 /// by both the file picker and the paste handler.
 export async function filesToAttachments(files: readonly File[]): Promise<Attachment[]> {
   const settled = await Promise.allSettled(files.map((f) => fileToAttachment(f)));
+  for (const result of settled) {
+    if (result.status === "rejected") recordActionFailure("attachment", "read", clientCause(result.reason));
+    else recordActionCompleted("attachment", "read");
+  }
   return settled
     .filter((r): r is PromiseFulfilledResult<Attachment> => r.status === "fulfilled")
     .map((r) => r.value);

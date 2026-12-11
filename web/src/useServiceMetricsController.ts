@@ -1,3 +1,4 @@
+import { apiFetchJson } from "./api/httpClient";
 import { useEffect, useState } from "react";
 import { fetchServiceMetricsRaw } from "./api/machineApi";
 import { expectHttpOk } from "./httpResponse";
@@ -27,7 +28,7 @@ export function useServiceMetricsController() {
       try {
         const response = await fetchServiceMetricsRaw(ctrl.signal);
         await expectHttpOk(response, "Could not load Service metrics");
-        const next = (await response.json()) as ServiceMetrics;
+        const next = (await apiFetchJson(response)) as ServiceMetrics;
         const required = [
           "db_bytes",
           "events_rows",

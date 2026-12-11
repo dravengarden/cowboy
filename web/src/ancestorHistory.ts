@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "./api/httpClient";
 import type { Envelope, Status } from "./protocol";
 
 export interface LineageHop {
@@ -139,12 +140,12 @@ export async function fetchSessionLineage(
   signal?: AbortSignal,
 ): Promise<SessionLineageResponse | null> {
   try {
-    const response = await fetch(
+    const response = await apiFetch(
       `/api/sessions/${encodeURIComponent(sessionId)}/lineage`,
       { credentials: "same-origin", signal: signal ?? null },
     );
     if (!response.ok) return null;
-    const data = (await response.json()) as SessionLineageResponse;
+    const data = (await apiFetchJson(response)) as SessionLineageResponse;
     if (!data || !Array.isArray(data.hops)) return null;
     setCachedSessionLineage(sessionId, data);
     return data;
@@ -167,16 +168,16 @@ export async function fetchLineageHistoryPage(
       edge_version: String(edgeVersion),
       v: version,
     });
-    const response = await fetch(
+    const response = await apiFetch(
       `/api/sessions/${encodeURIComponent(sessionId)}/lineage/${encodeURIComponent(hopId)}/history?${params}`,
-      { credentials: "same-origin", signal: signal ?? null },
+      { credentials: "same-origin", signal: signal ?? null, expectedStatuses: [409] },
     );
     if (response.status === 409) {
-      const body = (await response.json().catch(() => null)) as { edge_version?: number } | null;
+      const body = (await apiFetchJson(response).catch(() => null)) as { edge_version?: number } | null;
       return { kind: "conflict", edgeVersion: body?.edge_version ?? edgeVersion + 1 };
     }
     if (!response.ok) return { kind: "error" };
-    const page = (await response.json()) as LineageHistoryPageResponse;
+    const page = (await apiFetchJson(response)) as LineageHistoryPageResponse;
     return { kind: "ok", page };
   } catch {
     return { kind: "error" };

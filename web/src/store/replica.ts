@@ -1,3 +1,4 @@
+import { recordActionFailure } from "../clientFailure";
 import type { OtlpSignalCode } from "../signalCodes.generated";
 import { deferredReceipt, type DeferredReceipt } from "../deferredReceipt";
 import { networkLoad } from "../networkUiTelemetry";
@@ -623,6 +624,7 @@ export function registerSync<T, M extends Mutators<T>>(
       // An addressed rejection is definitive, unlike a timeout or a generic
       // server error. Retire just its mutation, then paint the rebased title.
       rejecting.add(id);
+      recordActionFailure("rename", "ack", "refused");
       void store.confirmDurably([id]).then(() => {
         receipt?.reject(new Error(message));
       }, (error: unknown) => {

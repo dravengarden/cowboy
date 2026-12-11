@@ -2777,3 +2777,39 @@ disposition = "fix"
 description = "Persistent client signal spool is unavailable"
 fingerprint = ["phase", "kind"]
 fields = { phase = "string", kind = "string" }
+
+[codes."network.http_failed"]
+level = "warning"
+channel = "ui"
+owner = "web/src/api/httpClient.ts"
+disposition = "fix"
+description = "Product HTTP request or decoding failed"
+fingerprint = ["route_class", "kind", "status"]
+fields = { route_class = "string", status = "integer", kind = "string", duration_ms = "number", attempt = "integer" }
+
+[codes."network.http_completed"]
+level = "info"
+channel = "ui"
+owner = "web/src/api/httpClient.ts"
+disposition = "info"
+description = "Product HTTP path had successful traffic"
+fingerprint = ["route_class"]
+fields = { route_class = "string", status = "integer", kind = "string", duration_ms = "number", attempt = "integer" }
+
+[codes."signals.action_failed"]
+level = "warning"
+channel = "ui"
+owner = "web/src/clientFailure.ts"
+disposition = "fix"
+description = "A client action did not finish as requested"
+fingerprint = ["action", "phase", "error_kind"]
+fields = { action = "string", phase = "string", error_kind = "string" }
+
+[codes."signals.action_completed"]
+level = "info"
+channel = "ui"
+owner = "web/src/clientFailure.ts"
+disposition = "info"
+description = "A client action completed"
+fingerprint = ["action", "phase"]
+fields = { action = "string", phase = "string" }

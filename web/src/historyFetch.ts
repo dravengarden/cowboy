@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "./api/httpClient";
 import { networkLoad } from "./networkUiTelemetry";
 // Version-scoped immutable HTTP history-page fetcher shared by transcript
 // scrollback and reconnect gap-fill.
@@ -28,12 +29,12 @@ export async function fetchHistoryPage(
 ): Promise<HistoryPage | null> {
   const started = performance.now();
   try {
-    const res = await fetch(
+    const res = await apiFetch(
       historyPageUrl(sessionId, beforeSeq, version),
       signal === undefined ? undefined : { signal },
     );
     if (!res.ok) { networkLoad(sessionId, "history_page", started, false, { kind: "history", before_seq: beforeSeq, status: res.status }); return null; }
-    const page = (await res.json()) as HistoryPage;
+    const page = (await apiFetchJson(res)) as HistoryPage;
     networkLoad(sessionId, "history_page", started, true, { kind: "history", before_seq: beforeSeq, status: res.status, event_count: page.events.length });
     return page;
   } catch {
@@ -49,11 +50,11 @@ export async function fetchPreviousQuestionPage(
 ): Promise<HistoryPage | null> {
   const started = performance.now();
   try {
-    const res = await fetch(
+    const res = await apiFetch(
       `/api/history/${encodeURIComponent(sessionId)}?before_seq=${String(beforeSeq)}&question_page=true&v=${encodeURIComponent(version)}`,
     );
     if (!res.ok) { networkLoad(sessionId, "history_page", started, false, { kind: "previous_question", before_seq: beforeSeq, status: res.status }); return null; }
-    const page = (await res.json()) as HistoryPage;
+    const page = (await apiFetchJson(res)) as HistoryPage;
     networkLoad(sessionId, "history_page", started, true, { kind: "previous_question", before_seq: beforeSeq, status: res.status, event_count: page.events.length });
     return page;
   } catch {
@@ -69,14 +70,14 @@ export async function fetchQuestionPage(
 ): Promise<{ events: Envelope[] } | null> {
   const started = performance.now();
   try {
-    const response = await fetch(
+    const response = await apiFetch(
       `/api/sessions/${encodeURIComponent(sessionId)}/question-pages/${encodeURIComponent(pageId)}?v=${encodeURIComponent(version)}`,
       // The newest page may still be growing. Never let WebKit reuse a partial
       // response captured between the user prompt and the agent answer.
       { cache: "no-store" },
     );
     if (!response.ok) { networkLoad(sessionId, "history_page", started, false, { kind: "question", status: response.status }); return null; }
-    const page = (await response.json()) as { events: Envelope[] };
+    const page = (await apiFetchJson(response)) as { events: Envelope[] };
     networkLoad(sessionId, "history_page", started, true, { kind: "question", status: response.status, event_count: page.events.length });
     return page;
   } catch {

@@ -1,4 +1,4 @@
-import { apiFetch } from "./httpClient";
+import { apiFetch, apiParseJson } from "./httpClient";
 
 export type WorkflowState =
   | "starting"
@@ -75,7 +75,7 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
   let parsed: unknown = null;
   if (text.length > 0) {
     try {
-      parsed = JSON.parse(text);
+      parsed = apiParseJson(res, text);
     } catch {
       parsed = null;
     }
@@ -103,6 +103,7 @@ export async function fetchWorkflows(
   signal?: AbortSignal,
 ): Promise<WorkflowSummary[]> {
   const res = await apiFetch(workflowsBase(sessionId), {
+    expectedStatuses: [403, 404],
     cache: "no-store",
     ...(signal === undefined ? {} : { signal }),
   });
@@ -119,6 +120,7 @@ export async function fetchWorkflowDetail(
   const res = await apiFetch(
     `${workflowsBase(sessionId)}/${encodeURIComponent(workflowId)}`,
     {
+      expectedStatuses: [403, 404],
       cache: "no-store",
       ...(signal === undefined ? {} : { signal }),
     },

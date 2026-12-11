@@ -1,3 +1,4 @@
+import { apiFetch } from "./api/httpClient";
 import { projectConfigOptions } from "./configOptionProjection";
 import type { ConfigOption, MachineSummary, SessionMeta } from "./protocol";
 
@@ -62,7 +63,7 @@ export async function forkSession(
     /** Live options (model, reasoning, …) the copy uses instead of the inherited ones. */
     config?: Record<string, string | boolean>;
   } = {},
-  fetcher: SessionForkFetch = globalThis.fetch,
+  fetcher: SessionForkFetch = apiFetch,
 ): Promise<SessionForkReceipt> {
   const response = await fetcher(
     `/api/sessions/${encodeURIComponent(sessionId)}/fork`,
@@ -135,7 +136,7 @@ export async function duplicateSession(
     include_uncommitted?: boolean | undefined;
   },
   key: string,
-  fetcher: SessionForkFetch = globalThis.fetch,
+  fetcher: SessionForkFetch = apiFetch,
 ): Promise<SessionForkReceipt> {
   const response = await fetcher(
     `/api/sessions/${encodeURIComponent(sessionId)}/duplicate`,
@@ -190,7 +191,7 @@ export async function duplicateOptions(
     inherit_settings?: boolean;
   },
   signal?: AbortSignal,
-  fetcher: SessionForkFetch = globalThis.fetch,
+  fetcher: SessionForkFetch = apiFetch,
 ): Promise<ConfigOption[]> {
   const response = await fetcher(
     `/api/sessions/${encodeURIComponent(sessionId)}/duplicate/options`,

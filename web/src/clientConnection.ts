@@ -1,3 +1,4 @@
+import { apiFetch } from "./api/httpClient";
 import { SignalCodes } from "./signalCodes.generated";
 import { createConnectionStore } from "@cowboy/app-shell";
 import { clientNetworkRecovery } from "./networkRecovery";
@@ -35,7 +36,7 @@ export function createClientConnection() {
     versionUrl: "/version",
     updateProbe: async (trigger) => {
       if (current === "development") return { current };
-      const response = await globalThis.fetch(`/?cowboy-bundle-probe=${Date.now()}`, {
+      const response = await apiFetch(`/?cowboy-bundle-probe=${Date.now()}`, {
         cache: "no-store",
         signal: AbortSignal.timeout(8_000),
       });

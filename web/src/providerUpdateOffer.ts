@@ -1,3 +1,4 @@
+import { apiFetch } from "./api/httpClient";
 import type { ProviderUpdateAvailable, SessionMeta } from "./protocol";
 import type { SessionReloadFetch } from "./sessionReload";
 
@@ -58,7 +59,7 @@ export function providerUpdateScheduleText(
 export async function requestProviderUpdateWhenIdle(
   sessionId: string,
   whenIdle: boolean,
-  fetcher: SessionReloadFetch = globalThis.fetch,
+  fetcher: SessionReloadFetch = apiFetch,
 ): Promise<void> {
   const response = await fetcher(
     `/api/sessions/${encodeURIComponent(sessionId)}/reload`,

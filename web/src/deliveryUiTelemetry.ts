@@ -1,3 +1,4 @@
+import { recordActionFailure, recordActionCompleted } from "./clientFailure";
 import { UI_DOMAIN_EVENTS, type UiSignalCode } from "./signalCodes.generated";
 import {
   recordUiAnomaly,
@@ -340,6 +341,9 @@ export function directDispatch(
   socket?: WebSocket | null,
 ): void {
   if (command.session_id === undefined || !DIRECT_MUTATORS.has(command.type)) return;
+  const action = command.type === "submit" ? "send" : "queue";
+  if (!sent) recordActionFailure(action, "dispatch", "socket_unready");
+  else recordActionCompleted(action, "dispatch");
   deliveryDiagnostic(
     "delivery",
     command.session_id,

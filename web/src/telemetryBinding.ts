@@ -1,3 +1,4 @@
+import { apiFetch } from "./api/httpClient";
 // Core Service contract, not Plugin UI IR or a serialized execution authority.
 type Phase =
   | "prepared"
@@ -391,7 +392,7 @@ export async function bindingRequest<T>(
   signal: AbortSignal,
   body?: unknown,
 ): Promise<T> {
-  const response = await fetch(path, {
+  const response = await apiFetch(path, {
     method: body === undefined ? "GET" : "POST",
     credentials: "same-origin",
     cache: "no-store",

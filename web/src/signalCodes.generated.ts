@@ -221,6 +221,8 @@ export const SignalCodes = {
   "NetworkAnomalyWsError": "network.anomaly.ws_error",
   "NetworkAnomalyWsProbeTimeout": "network.anomaly.ws_probe_timeout",
   "NetworkConnectivity": "network.connectivity",
+  "NetworkHttpCompleted": "network.http_completed",
+  "NetworkHttpFailed": "network.http_failed",
   "NetworkLoadBootstrap": "network.load.bootstrap",
   "NetworkLoadDeliveryOptions": "network.load.delivery_options",
   "NetworkLoadHistoryPage": "network.load.history_page",
@@ -264,6 +266,8 @@ export const SignalCodes = {
   "RichtextRemoteSync": "richtext.remote_sync",
   "RichtextVimMode": "richtext.vim.mode",
   "RuntimeIncident": "runtime_incident",
+  "SignalsActionCompleted": "signals.action_completed",
+  "SignalsActionFailed": "signals.action_failed",
   "SignalsClientDropped": "signals.client_dropped",
   "SignalsSpoolUnavailable": "signals.spool_unavailable",
   "SignalsUnknownCode": "signals.unknown_code",
@@ -290,7 +294,7 @@ export const SignalCodes = {
 export type SignalCode = (typeof SignalCodes)[keyof typeof SignalCodes];
 export const UI_TELEMETRY_DOMAINS = ["transcript","richtext","draft","queue","delivery","network","signals"] as const;
 export type UiTelemetryDomain = (typeof UI_TELEMETRY_DOMAINS)[number];
-export const UI_SIGNAL_CODES = ["delivery.anomaly.current_turn_failed","delivery.anomaly.delayed","delivery.anomaly.failed","delivery.anomaly.outbox_persist_failed","delivery.anomaly.parked","delivery.anomaly.send_error","delivery.anomaly.settle_skipped","delivery.anomaly.timeout","delivery.current_turn","delivery.echo.reconcile","delivery.outbox.persist","delivery.send.attempt","delivery.send.blocked","delivery.send.captured","delivery.settle","delivery.ws.dispatch","draft.anomaly.idb_write_failed","draft.anomaly.restore_orphan_refs","draft.anomaly.server_action_failed","draft.anomaly.source_vanished","draft.anomaly.storage_quota_fallback","draft.buffer.transition","draft.local.clear","draft.local.discard","draft.local.persist","draft.local.restore","draft.server.action","network.anomaly.bootstrap_failed","network.anomaly.bootstrap_slow","network.anomaly.bootstrap_timeout","network.anomaly.delivery_options_failed","network.anomaly.half_open_recovery","network.anomaly.history_page_failed","network.anomaly.history_page_slow","network.anomaly.image_load_failed","network.anomaly.image_load_slow","network.anomaly.replica_failed","network.anomaly.review_read_failed","network.anomaly.ws_bootstrap_timeout","network.anomaly.ws_close_abnormal","network.anomaly.ws_connect_timeout","network.anomaly.ws_error","network.anomaly.ws_probe_timeout","network.connectivity","network.load.bootstrap","network.load.delivery_options","network.load.history_page","network.load.image","network.load.replica","network.load.review","network.ws.lifecycle","queue.anomaly.edit_hold_lost","queue.anomaly.hydrate_failed","queue.anomaly.mutation_failed","queue.anomaly.orphan_rescued","queue.anomaly.parked_stale_edit","queue.anomaly.resync_stale","queue.edit_hold","queue.mutation","queue.outbox.hydrate","queue.sync_patch","richtext.anomaly.caret_repair","richtext.anomaly.caret_zero_after_paste","richtext.anomaly.caret_zero_after_swap","richtext.anomaly.caret_zero_unexpected","richtext.anomaly.cursor_missing","richtext.anomaly.focus_lost_after_swap","richtext.anomaly.ime_session","richtext.anomaly.mdlive_error","richtext.anomaly.mdlive_slow","richtext.anomaly.slow_update","richtext.cm6.activity","richtext.cm6.focus","richtext.cm6.step","richtext.cm6.transaction","richtext.command","richtext.host_swap","richtext.ime.session","richtext.mdlive.composing_defer","richtext.mdlive.composing_resume","richtext.mdlive.rebuild","richtext.mdlive.summary","richtext.mode.source","richtext.paste","richtext.remote_sync","richtext.vim.mode","signals.client_dropped","signals.spool_unavailable","signals.unknown_code","transcript.scroll.anchor","transcript.scroll.anomaly.detach_snapback","transcript.scroll.anomaly.follow_drift","transcript.scroll.anomaly.prepend_jump_recovered","transcript.scroll.anomaly.render_pause_stuck","transcript.scroll.anomaly.restore_timeout","transcript.scroll.anomaly.scrollback_failed","transcript.scroll.anomaly.stalled_swipe","transcript.scroll.anomaly.unexpected_jump","transcript.scroll.follow","transcript.scroll.gesture","transcript.scroll.gesture_start","transcript.scroll.live_window","transcript.scroll.scrollback","transcript.scroll.viewport_restore","transcript.viewport_restore.offset_fallback","transcript.viewport_restore.timeout"] as const;
+export const UI_SIGNAL_CODES = ["delivery.anomaly.current_turn_failed","delivery.anomaly.delayed","delivery.anomaly.failed","delivery.anomaly.outbox_persist_failed","delivery.anomaly.parked","delivery.anomaly.send_error","delivery.anomaly.settle_skipped","delivery.anomaly.timeout","delivery.current_turn","delivery.echo.reconcile","delivery.outbox.persist","delivery.send.attempt","delivery.send.blocked","delivery.send.captured","delivery.settle","delivery.ws.dispatch","draft.anomaly.idb_write_failed","draft.anomaly.restore_orphan_refs","draft.anomaly.server_action_failed","draft.anomaly.source_vanished","draft.anomaly.storage_quota_fallback","draft.buffer.transition","draft.local.clear","draft.local.discard","draft.local.persist","draft.local.restore","draft.server.action","network.anomaly.bootstrap_failed","network.anomaly.bootstrap_slow","network.anomaly.bootstrap_timeout","network.anomaly.delivery_options_failed","network.anomaly.half_open_recovery","network.anomaly.history_page_failed","network.anomaly.history_page_slow","network.anomaly.image_load_failed","network.anomaly.image_load_slow","network.anomaly.replica_failed","network.anomaly.review_read_failed","network.anomaly.ws_bootstrap_timeout","network.anomaly.ws_close_abnormal","network.anomaly.ws_connect_timeout","network.anomaly.ws_error","network.anomaly.ws_probe_timeout","network.connectivity","network.http_completed","network.http_failed","network.load.bootstrap","network.load.delivery_options","network.load.history_page","network.load.image","network.load.replica","network.load.review","network.ws.lifecycle","queue.anomaly.edit_hold_lost","queue.anomaly.hydrate_failed","queue.anomaly.mutation_failed","queue.anomaly.orphan_rescued","queue.anomaly.parked_stale_edit","queue.anomaly.resync_stale","queue.edit_hold","queue.mutation","queue.outbox.hydrate","queue.sync_patch","richtext.anomaly.caret_repair","richtext.anomaly.caret_zero_after_paste","richtext.anomaly.caret_zero_after_swap","richtext.anomaly.caret_zero_unexpected","richtext.anomaly.cursor_missing","richtext.anomaly.focus_lost_after_swap","richtext.anomaly.ime_session","richtext.anomaly.mdlive_error","richtext.anomaly.mdlive_slow","richtext.anomaly.slow_update","richtext.cm6.activity","richtext.cm6.focus","richtext.cm6.step","richtext.cm6.transaction","richtext.command","richtext.host_swap","richtext.ime.session","richtext.mdlive.composing_defer","richtext.mdlive.composing_resume","richtext.mdlive.rebuild","richtext.mdlive.summary","richtext.mode.source","richtext.paste","richtext.remote_sync","richtext.vim.mode","signals.action_completed","signals.action_failed","signals.client_dropped","signals.spool_unavailable","signals.unknown_code","transcript.scroll.anchor","transcript.scroll.anomaly.detach_snapback","transcript.scroll.anomaly.follow_drift","transcript.scroll.anomaly.prepend_jump_recovered","transcript.scroll.anomaly.render_pause_stuck","transcript.scroll.anomaly.restore_timeout","transcript.scroll.anomaly.scrollback_failed","transcript.scroll.anomaly.stalled_swipe","transcript.scroll.anomaly.unexpected_jump","transcript.scroll.follow","transcript.scroll.gesture","transcript.scroll.gesture_start","transcript.scroll.live_window","transcript.scroll.scrollback","transcript.scroll.viewport_restore","transcript.viewport_restore.offset_fallback","transcript.viewport_restore.timeout"] as const;
 export type UiSignalCode = (typeof UI_SIGNAL_CODES)[number];
 export const OTLP_SIGNAL_CODES = ["client_read_failed","client_read_recovered","client_read_recovery","client_reload_completed","client_reload_planned","client_runtime_identity","client_update_available","client_update_boot_failed","client_update_crash_rollback","client_update_no_progress","client_update_rollback_unavailable","composer_debug_mode","composer_input_debug","delivery_confirmation_delayed","delivery_confirmation_timeout","delivery_confirmed","delivery_persist_completed","delivery_persist_failed","delivery_persist_started","device_challenge_failed","device_challenge_recovered","device_challenge_retry","failed_send_recovery_deferred","keyboard_inset_geometry","legacy_records_inspection_failed","legacy_records_notice","mobile_caret_line_break","mobile_caret_line_break_anchor","mobile_native_paste_event","mobile_paste_blocked","mobile_paste_finished","mobile_paste_started","module_recovery_probe_failed","network_offline","network_online","parked_draft_retire_failed","parked_draft_retired","react_render_error","review_read_completed","review_read_failed","sheet_keyboard_geometry","sync_durable_write_failed","sync_held_restore_failed","sync_outbox_hydrate_failed","transcript_scroll_stalled","transcript_sync_completed","transcript_sync_failed","turn_failure_surfaced","unconfirmed_send_park_failed","unconfirmed_send_parked","unhandled_rejection","websocket_bootstrap_timeout","websocket_close","websocket_connect_attempt","websocket_connect_timeout","websocket_device_proof_failed","websocket_device_proof_ready","websocket_error","websocket_probe_started","websocket_probe_succeeded","websocket_probe_timeout","websocket_ready","websocket_reconnect_coalesced","websocket_reconnect_scheduled","websocket_reconnect_triggered","websocket_transport_open","window_error","runtime_incident","signals.unknown_code","task.reconcile"] as const;
 export type OtlpSignalCode = (typeof OTLP_SIGNAL_CODES)[number];
@@ -402,6 +406,8 @@ export const UI_DOMAIN_EVENTS = {
     "anomaly.ws_error": "network.anomaly.ws_error",
     "anomaly.ws_probe_timeout": "network.anomaly.ws_probe_timeout",
     "connectivity": "network.connectivity",
+    "http_completed": "network.http_completed",
+    "http_failed": "network.http_failed",
     "load.bootstrap": "network.load.bootstrap",
     "load.delivery_options": "network.load.delivery_options",
     "load.history_page": "network.load.history_page",
@@ -411,6 +417,8 @@ export const UI_DOMAIN_EVENTS = {
     "ws.lifecycle": "network.ws.lifecycle"
   },
   "signals": {
+    "action_completed": "signals.action_completed",
+    "action_failed": "signals.action_failed",
     "client_dropped": "signals.client_dropped",
     "spool_unavailable": "signals.spool_unavailable",
     "unknown_code": "signals.unknown_code"
@@ -2016,6 +2024,20 @@ export const SIGNAL_FIELDS = {
     "visibility": "scalar",
     "ws_state": "scalar"
   },
+  "network.http_completed": {
+    "route_class": "string",
+    "status": "integer",
+    "kind": "string",
+    "duration_ms": "number",
+    "attempt": "integer"
+  },
+  "network.http_failed": {
+    "route_class": "string",
+    "status": "integer",
+    "kind": "string",
+    "duration_ms": "number",
+    "attempt": "integer"
+  },
   "network.load.bootstrap": {
     "action": "scalar",
     "attempt": "scalar",
@@ -3185,6 +3207,15 @@ export const SIGNAL_FIELDS = {
     "rate_dropped": "scalar",
     "sub_mode": "scalar"
   },
+  "signals.action_completed": {
+    "action": "string",
+    "phase": "string"
+  },
+  "signals.action_failed": {
+    "action": "string",
+    "phase": "string",
+    "error_kind": "string"
+  },
   "signals.client_dropped": {
     "count": "integer",
     "cause": "string",
@@ -4131,6 +4162,8 @@ export const SIGNAL_DESCRIPTIONS = {
   "network.anomaly.ws_error": "network anomaly ws error",
   "network.anomaly.ws_probe_timeout": "network anomaly ws probe timeout",
   "network.connectivity": "network connectivity",
+  "network.http_completed": "Product HTTP path had successful traffic",
+  "network.http_failed": "Product HTTP request or decoding failed",
   "network.load.bootstrap": "network load bootstrap",
   "network.load.delivery_options": "network load delivery options",
   "network.load.history_page": "network load history page",
@@ -4174,6 +4207,8 @@ export const SIGNAL_DESCRIPTIONS = {
   "richtext.remote_sync": "richtext remote sync",
   "richtext.vim.mode": "richtext vim mode",
   "runtime_incident": "runtime incident",
+  "signals.action_completed": "A client action completed",
+  "signals.action_failed": "A client action did not finish as requested",
   "signals.client_dropped": "Client diagnostic evidence was lost",
   "signals.spool_unavailable": "Persistent client signal spool is unavailable",
   "signals.unknown_code": "signals unknown code",

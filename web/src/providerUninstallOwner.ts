@@ -1,3 +1,4 @@
+import { apiFetchJson } from "./api/httpClient";
 import type { ProviderUiObservation } from "./providerUiOwner";
 import {
   createProviderDialogOwner,
@@ -100,7 +101,7 @@ export function createProviderUninstallOwner(
             response,
             "Could not prepare Provider uninstall",
           );
-          const plan: unknown = await response.json();
+          const plan: unknown = await apiFetchJson(response);
           if (!lease.active) return;
           if (observation?.active === false) {
             dialog.close(lease);

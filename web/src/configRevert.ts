@@ -1,3 +1,4 @@
+import { apiFetch } from "./api/httpClient";
 import { useCallback, useEffect, useState } from "react";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
 import { productSessionSignal } from "./productSessionEnd";
@@ -18,7 +19,7 @@ function url(id: string, suffix = ""): string {
 }
 
 async function request(id: string, init?: RequestInit, suffix = ""): Promise<ConfigRevert> {
-  const response = await fetch(url(id, suffix), {
+  const response = await apiFetch(url(id, suffix), {
     cache: "no-store",
     ...init,
     signal: productSessionSignal(),

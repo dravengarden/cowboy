@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "./api/httpClient";
 import { startWebKitStallProbe } from "./webkitStallProbe";
 import { networkDiagnostic } from "./networkUiTelemetry";
 import {
@@ -348,11 +349,11 @@ async function reportRuntimeIdentity(): Promise<void> {
   };
   try {
     const [versionResponse, workerResponse] = await Promise.all([
-      globalThis.fetch("/version", { cache: "no-store", signal: AbortSignal.timeout(8000) }),
-      globalThis.fetch("/sw.js", { cache: "no-store", signal: AbortSignal.timeout(8000) }),
+      apiFetch("/version", { cache: "no-store", signal: AbortSignal.timeout(8000) }),
+      apiFetch("/sw.js", { cache: "no-store", signal: AbortSignal.timeout(8000) }),
     ]);
     if (versionResponse.ok) {
-      const value = await versionResponse.json() as { version?: unknown };
+      const value = await apiFetchJson(versionResponse) as { version?: unknown };
       if (typeof value.version === "string") attributes.server_version = value.version.slice(0, 128);
     }
     if (workerResponse.ok) {
@@ -397,13 +398,16 @@ export function installObservability(): void {
     reportClientLog("error", "unhandled_rejection", event.reason);
     reportClientIncident("client_unhandled_rejection", CRASH_INCIDENT_SEVERITY, event.reason);
   });
+  let offlineSince = navigator.onLine === false ? performance.now() : undefined;
   globalThis.addEventListener("online", () => {
-    networkDiagnostic(undefined, "connectivity", { action: "online" });
+    networkDiagnostic(undefined, "connectivity", { action: "online", offline_duration_ms: offlineSince === undefined ? undefined : performance.now() - offlineSince });
+    offlineSince = undefined;
     reportClientLog("info", "network_online", "Browser network became available");
     void flushObservability();
   });
   globalThis.addEventListener("offline", () => {
-    networkDiagnostic(undefined, "connectivity", { action: "offline" });
+    offlineSince ??= performance.now();
+    networkDiagnostic(undefined, "connectivity", { action: "offline", offline_duration_ms: 0 });
     reportClientLog("warn", "network_offline", "Browser network became unavailable");
   });
   globalThis.addEventListener("pagehide", beaconFlush);

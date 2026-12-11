@@ -1,3 +1,4 @@
+import { apiFetchJson } from "../api/httpClient";
 import { deferredReceipt, type DeferredReceipt } from "../deferredReceipt";
 import { type Mutation, replicatedStore, snapshotPatch } from "@cowboy/state-sync";
 import {
@@ -433,7 +434,7 @@ async function drainOwnerOutbox(core: OwnerCore): Promise<void> {
         break;
       }
       if (core.host.isStopped() || core.sealed) break;
-      const result: unknown = await response.json().catch(() => null);
+      const result: unknown = await apiFetchJson(response).catch(() => null);
       if (!response.ok) {
         const next = await handleFailedDrainResponse(
           core,
@@ -479,7 +480,7 @@ async function refreshOwnerDocument(core: OwnerCore): Promise<void> {
       if (!response.ok) {
         throw new Error(response.status === 404 ? "Draft not found" : "Could not refresh draft");
       }
-      const document = decodeDraft(await response.json());
+      const document = decodeDraft(await apiFetchJson(response));
       core.host.assertActive();
       if (document.id !== core.id) {
         throw new Error("Draft response changed identity");

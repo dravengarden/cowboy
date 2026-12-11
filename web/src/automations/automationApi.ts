@@ -1,3 +1,4 @@
+import { apiFetch, apiParseJson } from "../api/httpClient";
 import { AuthApiError } from "../auth/authApi";
 
 export type AutomationApprovalAction = "approve" | "reject" | "resume_circuit" | "archive";
@@ -138,7 +139,7 @@ export function actionEndpointPath(automationId: string, action: AutomationAppro
 }
 
 async function fetchAutomationJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
+  const response = await apiFetch(path, {
     ...init,
     cache: "no-store",
     credentials: "same-origin",
@@ -161,7 +162,7 @@ async function fetchAutomationJson<T>(path: string, init?: RequestInit): Promise
     }
     throw new AuthApiError(message, response.status, code);
   }
-  return JSON.parse(text) as T;
+  return apiParseJson<T>(response, text);
 }
 
 export const automationApi = {

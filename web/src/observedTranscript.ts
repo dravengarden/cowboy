@@ -1,3 +1,4 @@
+import { apiFetch, apiFetchJson } from "./api/httpClient";
 // A subagent's observed full transcript (docs/subagents.md#observed-transcripts):
 // pages of the child's own ACP updates the Controller stored apart from the
 // parent timeline, merged into Envelopes the shared Transcript renders.
@@ -42,12 +43,12 @@ async function defaultTransport(
   if (cursor.after !== undefined) params.set("after_seq", String(cursor.after));
   if (cursor.before !== undefined) params.set("before_seq", String(cursor.before));
   const query = params.size > 0 ? `?${params.toString()}` : "";
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/sessions/${encodeURIComponent(sessionId)}/subagents/${encodeURIComponent(childId)}/transcript${query}`,
     { cache: "no-store" },
   );
   if (!response.ok) throw new Error(`subagent transcript failed (${String(response.status)})`);
-  const body = (await response.json()) as Partial<ObservedPage>;
+  const body = (await apiFetchJson(response)) as Partial<ObservedPage>;
   return {
     events: Array.isArray(body.events) ? body.events : [],
     more_before: body.more_before === true,

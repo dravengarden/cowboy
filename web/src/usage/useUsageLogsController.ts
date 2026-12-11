@@ -1,3 +1,4 @@
+import { apiFetchJson } from "../api/httpClient";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchDiagnosticLogDetailRaw, fetchDiagnosticLogsRaw } from "../api/providerApi";
 import {
@@ -48,7 +49,7 @@ export function useUsageLogsController() {
         if (!response.ok) {
           throw new Error((await response.text()) || `HTTP ${String(response.status)}`);
         }
-        const page = (await response.json()) as DiagnosticLogPage;
+        const page = (await apiFetchJson(response)) as DiagnosticLogPage;
         setLogs((current) => {
           if (!append) return page.items;
           const merged = new Map(current.map((item) => [item.id, item]));
@@ -109,7 +110,7 @@ export function useUsageLogsController() {
         if (!response.ok) {
           throw new Error((await response.text()) || `HTTP ${String(response.status)}`);
         }
-        return response.json() as Promise<DiagnosticLogDetail>;
+        return apiFetchJson(response) as Promise<DiagnosticLogDetail>;
       })
       .then((value) =>
         setDetails((current) => ({ ...current, [entry.id]: { loading: false, value } })),

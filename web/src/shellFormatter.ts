@@ -1,3 +1,4 @@
+import { apiFetch } from "./api/httpClient";
 interface ShellFormatResult {
   ok: boolean;
   text: string;
@@ -174,7 +175,7 @@ function loadScript(source: string): Promise<void> {
 }
 
 async function instantiate(go: GoRuntime): Promise<WebAssembly.Instance> {
-  const response = await fetch("/shellfmt.wasm");
+  const response = await apiFetch("/shellfmt.wasm");
   if (!response.ok) throw new Error(`shell formatter HTTP ${response.status}`);
   try {
     return (await WebAssembly.instantiateStreaming(response.clone(), go.importObject)).instance;

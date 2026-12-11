@@ -60,6 +60,7 @@ export function updateMachineMaintenanceRaw(
 
 export function fetchTrashPreferencesRaw(signal?: AbortSignal): Promise<Response> {
   return apiFetch("/api/preferences/trash", {
+    expectedStatuses: [409, 428],
     cache: "no-store",
     ...(signal === undefined ? {} : { signal }),
   });

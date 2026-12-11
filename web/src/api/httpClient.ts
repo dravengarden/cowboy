@@ -1,8 +1,180 @@
-/**
- * Single sanctioned HTTP transport boundary for frontend API modules.
- * UI (.tsx) components must never call fetch() directly; they import typed
- * domain operations from web/src/api/* or feature controller modules.
- */
-export function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  return globalThis.fetch(input, init);
+import { SignalCodes } from "../signalCodes.generated";
+import { recordUiEvent, type UiTelemetryFields } from "../uiTelemetry";
+
+/** Route classes never contain a user id, path, query, host or error body. */
+export type RouteClass =
+  | "auth"
+  | "session"
+  | "queue"
+  | "document"
+  | "review"
+  | "setup"
+  | "automation"
+  | "admin"
+  | "provider"
+  | "settings"
+  | "usage"
+  | "extension"
+  | "attachment"
+  | "version"
+  | "asset"
+  | "other";
+export interface ApiFetchOptions extends RequestInit {
+  routeClass?: RouteClass;
+  attempt?: number;
+  expectedStatuses?: readonly number[];
+}
+type FailureKind = "timeout" | "offline" | "abort" | "http" | "parse";
+type HttpEvidence = {
+  routeClass: RouteClass;
+  attempt: number;
+  started: number;
+  exempt: boolean;
+  signal?: AbortSignal | null;
+  report: (fields: UiTelemetryFields, expected: boolean, completed: boolean) => void;
+  clock: () => number;
+};
+interface Dependencies {
+  request?: typeof fetch;
+  clock?: () => number;
+  online?: () => boolean;
+  report?: HttpEvidence["report"];
+}
+const evidence = new WeakMap<Response, HttpEvidence>();
+const routes: Record<string, RouteClass> = {
+  auth: "auth",
+  sessions: "session",
+  sync: "session",
+  history: "session",
+  drafts: "document",
+  documents: "document",
+  "doc-translation": "document",
+  queue: "queue",
+  code: "review",
+  artifacts: "attachment",
+  machines: "setup",
+  workspaces: "setup",
+  upgrades: "setup",
+  automations: "automation",
+  workflows: "automation",
+  admin: "admin",
+  plugins: "provider",
+  providers: "provider",
+  "provider-accounts": "provider",
+  preferences: "settings",
+  "project-policies": "settings",
+  usage: "usage",
+  extensions: "extension",
+  notifications: "settings",
+};
+function requestPath(input: RequestInfo | URL): string {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  // Only the known route namespace is used, never the actual request path.
+  if (url.startsWith("/")) return url.split(/[?#]/, 1)[0] ?? "";
+  if (URL.canParse(url)) return new URL(url).pathname;
+  return "";
+}
+function classify(path: string): RouteClass {
+  if (path === "/version" || path === "/sw.js" || path === "/") return "version";
+  if (path.startsWith("/assets/")) return "asset";
+  const prefix = /^\/api\/([a-z-]+)(?:\/|$)/.exec(path)?.[1];
+  return prefix && Object.hasOwn(routes, prefix) ? routes[prefix]! : "other";
+}
+function telemetryEndpoint(path: string): boolean {
+  return path.startsWith("/api/telemetry/") || path === "/api/observability/batches";
+}
+function reportHttp(fields: UiTelemetryFields, expected: boolean, completed: boolean): void {
+  const code = completed ? SignalCodes.NetworkHttpCompleted : SignalCodes.NetworkHttpFailed;
+  recordUiEvent("network", completed || expected ? "info" : "warn", code, code, fields);
+}
+function emit(
+  meta: HttpEvidence,
+  status: number,
+  kind: FailureKind | "completed",
+  expected = false,
+): void {
+  if (meta.exempt) return;
+  meta.report(
+    {
+      route_class: meta.routeClass,
+      status,
+      kind,
+      duration_ms: Math.max(0, meta.clock() - meta.started),
+      attempt: meta.attempt,
+    },
+    expected,
+    kind === "completed",
+  );
+}
+function failureKind(
+  error: unknown,
+  signal: AbortSignal | null | undefined,
+  online: boolean,
+): FailureKind {
+  const reason = signal?.aborted ? signal.reason : error;
+  if (reason instanceof Error && reason.name === "TimeoutError") return "timeout";
+  if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) return "abort";
+  return online ? "http" : "offline";
+}
+export function createHttpClient({
+  request = (input, init) => globalThis.fetch(input, init),
+  clock = () => performance.now(),
+  online = () => globalThis.navigator?.onLine !== false,
+  report = reportHttp,
+}: Dependencies = {}) {
+  return async (input: RequestInfo | URL, options: ApiFetchOptions = {}): Promise<Response> => {
+    const { routeClass, attempt, expectedStatuses, ...init } = options;
+    const path = requestPath(input);
+    const signal =
+      init.signal ??
+      (typeof Request !== "undefined" && input instanceof Request ? input.signal : undefined);
+    const meta: HttpEvidence = {
+      routeClass: routeClass ?? classify(path),
+      attempt: Number.isSafeInteger(attempt) && attempt! > 0 ? attempt! : 1,
+      started: clock(),
+      exempt: telemetryEndpoint(path),
+      report,
+      clock,
+      ...(signal === undefined ? {} : { signal }),
+    };
+    let response: Response;
+    try {
+      response = await request(input, init);
+    } catch (error) {
+      const kind = failureKind(error, signal, online());
+      emit(meta, 0, kind, kind === "abort" && signal?.aborted === true);
+      throw error;
+    }
+    evidence.set(response, meta);
+    if (!response.ok)
+      emit(meta, response.status, "http", expectedStatuses?.includes(response.status) === true);
+    else emit(meta, response.status, "completed");
+    return response;
+  };
+}
+
+/** Single product HTTP boundary; injected test transports remain possible. */
+export const apiFetch = createHttpClient();
+
+/** Parsing is part of the request outcome. Expected non-success bodies can be
+ * plain text on older servers; only failed parsing of success is a defect. */
+export async function apiFetchJson<T = unknown>(response: Response): Promise<T> {
+  try {
+    return (await response.json()) as T;
+  } catch (error) {
+    const meta = evidence.get(response);
+    if (meta && response.ok) emit(meta, response.status, "parse");
+    throw error;
+  }
+}
+
+/** For protocols which need the body as text before interpreting the status. */
+export function apiParseJson<T = unknown>(response: Response, text: string): T {
+  try {
+    return JSON.parse(text) as T;
+  } catch (error) {
+    const meta = evidence.get(response);
+    if (meta && response.ok) emit(meta, response.status, "parse");
+    throw error;
+  }
 }

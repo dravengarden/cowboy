@@ -1,3 +1,4 @@
+import { apiFetch } from "./api/httpClient";
 /** Core durable diagnostics, not current installation truth or effect authority. */
 import {
   decodeInstallEvidence,
@@ -282,7 +283,7 @@ export async function loadLifecycleHistory(
 ): Promise<LifecycleHistory> {
   id(machine, 1);
   id(plugin, 1);
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/machines/${encodeURIComponent(machine)}/plugins/${
       encodeURIComponent(plugin)
     }/lifecycle-history`,

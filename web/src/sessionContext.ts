@@ -1,3 +1,4 @@
+import { apiFetch } from "./api/httpClient";
 import { useCallback, useEffect, useState } from "react";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
 import { productSessionSignal } from "./productSessionEnd";
@@ -258,7 +259,7 @@ export function subscribeSessionContext(
 
 class ContextHttpError extends Error {}
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, {
+  const response = await apiFetch(url, {
     cache: "no-store",
     ...init,
     signal: productSessionSignal(),

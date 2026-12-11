@@ -1,6 +1,6 @@
 import { uiResponseLabels, type UiResponseLabels } from "../uiResponseLabels";
 import { stallContextLabels, type StallContext } from "../stallContext";
-import { apiFetch } from "./httpClient";
+import { apiFetch, apiFetchJson } from "./httpClient";
 
 export const OBSERVABILITY_WINDOWS = ["1h", "24h", "7d"] as const;
 export const OBSERVABILITY_SURFACES = ["all", "desktop", "mobile"] as const;
@@ -510,7 +510,7 @@ async function readJson(
         : `Observability evidence unavailable (HTTP ${response.status}).`,
     );
   }
-  return response.json();
+  return apiFetchJson(response);
 }
 
 export async function fetchObservabilityOverview(

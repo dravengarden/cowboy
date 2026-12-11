@@ -1,4 +1,4 @@
-import { apiFetch } from "./httpClient";
+import { apiFetch, apiFetchJson } from "./httpClient";
 import type { ReviewApprovalAction } from "./pinnedDocsApi";
 
 export interface SpecMetadata {
@@ -69,14 +69,14 @@ async function specRequest<T>(sessionId: string, suffix = "", init: RequestInit 
     ...init,
   });
   if (!response.ok) {
-    const detail = (await response.json().catch(() => null)) as { error?: unknown } | null;
+    const detail = (await apiFetchJson(response).catch(() => null)) as { error?: unknown } | null;
     throw new Error(
       typeof detail?.error === "string"
         ? detail.error
         : `Spec review unavailable (${response.status})`,
     );
   }
-  return response.json() as Promise<T>;
+  return apiFetchJson(response) as Promise<T>;
 }
 
 export function fetchSpecIndex(sessionId: string, signal?: AbortSignal) {
