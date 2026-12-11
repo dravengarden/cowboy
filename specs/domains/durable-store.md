@@ -193,5 +193,13 @@ Source: `components/store/src/store/sqlite.rs`,
 `components/server-runtime/src/server/session_api/bootstrap.rs`,
 `src/core/session_residency.rs`, `src/logs/sqlite_metrics.rs`.
 
-- Verified-by: manual:planned real WAL saturated-writer and connection-recreation fixture, caller-lane and read-only cap tests, credential/revocation and per-pool observation regressions; replace with exact test anchors before close.
+- Verified-by: `test:components/store/src/store/read_reservations/tests.rs::sqlite_read_reservation_progress_before_writer_release`
+- Verified-by: `test:components/store/src/store/read_reservations/tests.rs::sqlite_read_reservation_open_recycle_and_independent_admission`
+- Verified-by: `test:components/store/src/store/read_reservations/tests.rs::sqlite_read_reservation_freshness_and_failure_are_not_fallbacks`
+- Verified-by: `test:components/store/src/store/read_reservations/tests.rs::sqlite_read_reservation_missing_marker_uses_original_locked_recheck`
+- Verified-by: `test:components/store/src/store/read_reservations/tests.rs::sqlite_read_reservation_memory_and_explicit_read_only_keep_one_handle`
+- Verified-by: `test:components/server-auth/src/server/product_continuation/tests.rs::sqlite_reserved_product_credentials_progress_and_revalidate_under_writer_contention`
+- Verified-by: `test:components/server-runtime/src/server/background_tasks_tests.rs::sqlite_reserved_focused_bootstrap_and_lookup_progress_under_writer_contention`
+- Verified-by: `test:src/core/session_residency.rs::bootstrap_joins_an_already_owned_background_flight`
+- Verified-by: `test:components/server-runtime/src/server/machine_connection/picker_hidden/tests.rs::picker_hidden_summary_is_republished_after_service_reload`
 - Verified-by: `check:check-compact`
