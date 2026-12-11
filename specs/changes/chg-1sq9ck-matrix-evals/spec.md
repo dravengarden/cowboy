@@ -302,11 +302,10 @@ within budget. Initial scorers:
   user turn, repeat-request (normalized-hash match against prior user turns
   in the episode), redo after revert. An optional small-model classifier
   (an `eval_scorer` plugin; `correction`, `redo_request`, `approval`, …)
-  runs only under the evals
-  budget and the content-scorer boundary. Both are calibrated against owner
+  runs only under the evals budget and the content-scorer boundary. Both are calibrated against owner
   labels (agreement and confusion matrix reported) before entering an OEC.
-- *Judge* (provided by an `eval_scorer` plugin): rubric-scored by a configured model on a stratified sample under
-  the evals budget; blinded to Provider, harness and model identity
+- *Judge* (provided by an `eval_scorer` plugin): rubric-scored by a
+  configured model on a stratified sample under the evals budget; blinded to Provider, harness and model identity
   (stripped transcript metadata); per-Provider bias residuals tracked
   against owner labels; admitted to primary metrics only when Cohen's κ
   (binary) or Krippendorff's α (ordinal) against owner labels has a 95% CI
