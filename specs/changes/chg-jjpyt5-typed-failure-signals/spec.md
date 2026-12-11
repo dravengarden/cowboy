@@ -319,7 +319,7 @@ a closed reason (`channel_closed`, `best_effort_cleanup`, `cancelled`,
 not end a failure branch. Per-file counts of unambiguous discard patterns may
 only decrease.
 
-- Verified-by: manual:planned check failure-signals-check (tools/check-failure-signals.ts in just check); becomes a check anchor before close
+- Verified-by: check:failure-signals-check
 
 ### ADDED req-fs2rgm: One registry declares every signal code
 
@@ -332,8 +332,8 @@ identifiers are the only emit path; generated files are fresh; field
 projection into storage is generated; emitted-but-undeclared and
 declared-but-unused non-retired codes fail the gate.
 
-- Verified-by: manual:planned check failure-signals-check; becomes a check anchor before close
-- Verified-by: manual:planned test src/logs/tests.rs::declared_signal_fields_are_stored; becomes a test anchor before close
+- Verified-by: check:failure-signals-check
+- Verified-by: test:src/logs/tests.rs::declared_signal_fields_are_stored
 
 ### ADDED req-fs3cas: Recorded failures carry their cause without content
 
@@ -342,7 +342,7 @@ kind, phase, attempt and duration, through allow-listed sanitized fields;
 never agent content, prompts, document text, credentials or raw remote
 bodies. Fingerprints are the code plus declared low-cardinality fields.
 
-- Verified-by: manual:planned test src/observability.rs::frontend_performance_write_failure_records_cause_and_last_error_code; becomes a test anchor before close
+- Verified-by: test:src/observability.rs::frontend_performance_write_failure_records_cause_and_last_error_code
 
 ### ADDED req-fs4cxt: Client network and action failures are recorded
 
@@ -354,8 +354,8 @@ elapsed time and phase. User-action failures, optimistic-send rollback,
 retry exhaustion, attachment, clipboard and service-worker failures record
 registered codes.
 
-- Verified-by: manual:planned test web/src/api/httpClient.test.ts::records_typed_http_failures_by_kind; becomes a test anchor before close
-- Verified-by: manual:planned check failure-signals-check; becomes a check anchor before close
+- Verified-by: test:web/src/api/httpClient.test.ts::records_typed_http_failures_by_kind
+- Verified-by: check:failure-signals-check
 
 ### ADDED req-fs5spn: Client signals survive offline periods within a bound
 
@@ -371,9 +371,9 @@ immutable `batch_id` deduplicated by the server. OTLP metrics and traces keep
 their short in-memory retry and report drops. Hot-path recording does no DOM
 reads, serialization, timers or network calls.
 
-- Verified-by: manual:planned test web/src/uiTelemetry.test.ts::offline_signals_are_spooled_and_flushed_after_reconnect; becomes a test anchor before close
-- Verified-by: manual:planned test web/src/uiTelemetry.test.ts::sign_out_clears_spool_and_principal_change_never_uploads_previous_records; becomes a test anchor before close
-- Verified-by: manual:planned test web/src/uiTelemetry.test.ts::overflow_evicts_low_levels_first_and_reports_client_dropped; becomes a test anchor before close
+- Verified-by: test:web/src/uiTelemetry.test.ts::offline_signals_are_spooled_and_flushed_after_reconnect
+- Verified-by: test:web/src/uiTelemetry.test.ts::sign_out_clears_spool_and_principal_change_never_uploads_previous_records
+- Verified-by: test:web/src/uiTelemetry.test.ts::overflow_evicts_low_levels_first_and_reports_client_dropped
 
 ### ADDED req-fs6dgt: A durable daily digest routes signals to owners
 
@@ -384,7 +384,7 @@ acknowledged codes repeat only on a rate change. A durable Automation runs
 it once per day across restarts and sends one Matrix notice to the
 configured triage session or retains it unread.
 
-- Verified-by: manual:planned test components/server-runtime/src/server/observability_api.rs::signal_digest_reports_new_unknown_over_budget_and_unassigned_codes; becomes a test anchor before close
+- Verified-by: test:components/server-runtime/src/server/signal_digest/tests.rs::signal_digest_reports_new_unknown_over_budget_and_unassigned_codes
 
 ### ADDED req-fs7kck: Triaged fixes are locked and confirmed by recurrence
 
@@ -396,7 +396,7 @@ absent or within budget and complete coverage with traffic on the path;
 degraded or zero-traffic windows keep it pending; records from older builds
 do not reopen it; recurrence on a newer build does.
 
-- Verified-by: manual:planned test components/server-runtime/src/server/observability_api.rs::signal_triage_confirms_only_with_complete_coverage; becomes a test anchor before close
+- Verified-by: test:components/server-runtime/src/server/signal_digest/tests.rs::signal_triage_confirms_only_with_complete_coverage
 
 ### ADDED req-fs8gmv: Signal reduction is reviewed, not assumed
 
@@ -408,7 +408,7 @@ or closed reasons; a non-empty list routes the change to `risk: high`
 review. Changes to the check script, schema, closed reasons or digest rules
 require owner approval recorded in the commit.
 
-- Verified-by: manual:planned check failure-signals-diff; becomes a check anchor before close
+- Verified-by: check:failure-signals-diff
 
 ### MODIFIED req-v10008 @ sha256:950605e97d70: UI anomaly evidence and scoped reads
 
@@ -429,7 +429,7 @@ Source: `src/ui_logs.rs`,
 - Verified-by: `test:src/ui_logs.rs::ui_anomalies_require_exact_owner_and_report_degraded_retention`
 - Verified-by: `test:src/ui_logs.rs::analytical_ui_anomalies_content_keyset_survives_rotation_and_byte_trimming`
 - Verified-by: `test:src/ui_logs.rs::analytical_ui_anomalies_fixed_validation_and_no_cursor_on_incomplete_scan`
-- Verified-by: manual:planned test src/ui_logs.rs::unknown_codes_are_retained_with_submitted_code_and_batches_dedupe; becomes a test anchor before close
+- Verified-by: test:src/ui_logs.rs::unknown_codes_are_retained_with_submitted_code_and_batches_dedupe
 
 ## Verification
 
