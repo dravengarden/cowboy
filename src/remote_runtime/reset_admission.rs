@@ -510,6 +510,15 @@ fn kept_worker_matches_hub(shared: &Shared, worker: &WorkerSnapshot) -> bool {
         && (meta.agent_session_id.is_none() || worker.agent_session_id == meta.agent_session_id)
 }
 
+fn settle_denied_steer(shared: &Shared, command: Option<&CoreCommand>, attempted: bool) {
+    if let Some(CoreCommand::Steer {
+        session_id, cmid, ..
+    }) = command
+    {
+        super::notice_recovery::settle_rejected_steer(shared, session_id, cmid, !attempted);
+    }
+}
+
 /// Admission denied `command` before writing it. Atomically claim only the
 /// exact pending `(key, version)` (and, for an adopt-only reset declaration,
 /// its exact unsent, unattempted active reset stop) before running any async
@@ -597,14 +606,7 @@ pub(super) async fn denied(
         };
         (removed, claimed_reset, attempted_delivery)
     };
-    if let Some(CoreCommand::Steer { cmid, .. }) = &removed {
-        super::notice_recovery::settle_rejected_steer(
-            shared,
-            &session_id,
-            cmid,
-            !attempted_delivery,
-        );
-    }
+    settle_denied_steer(shared, removed.as_ref(), attempted_delivery);
     let reason = if let Some((denied_session, stop_id, cancel_gen)) = claimed_reset {
         let target = (
             denied_session.provider_version.as_str(),
