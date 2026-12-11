@@ -1,5 +1,7 @@
 # Delegation Reliability, Cache Stability, and Screening-Safe Prompts Plan
 
+> **Historical delegation reliability record and remaining cross-repository acceptance tracker.** Current normative requirements: [req-rdx9ea](../../specs/domains/execution/managed-calls-and-delegation.md#req-rdx9ea-watch-recovery-uses-the-original-prompt-and-durable-turn-facts), [req-y10004](../../specs/domains/observability/sqlite-and-cache-metrics.md#req-y10004-provider-request-evidence-uses-source-semantics), [req-v8hqq5](../../specs/domains/execution/turns-steering-and-recovery.md#req-v8hqq5-advertise-only-implemented-acp-client-capabilities), [req-bmzax7](../../specs/domains/execution/turns-steering-and-recovery.md#req-bmzax7-prompt-suggestions-are-live-advice-never-submitted-work), [req-kftch1](../../specs/domains/code-workspace/workspaces-and-artifacts.md#req-kftch1-fresh-project-preparation-retries-only-transient-git-transport). The retained plan below records historical design/task evidence and outstanding acceptance work; historical defaults and task instructions are not a second normative contract. No new activation or acceptance is asserted.
+
 **Status:** Decision-complete implementation plan (2026-12-05), baseline Matrix `origin/main` `f9c7994d5` and Columbus `9b10ca7e6`. Ready for task-by-task execution via `sessions.delegate`.
 
 ---

@@ -57,7 +57,9 @@ Source: `web/src/updateIdleGate.ts`.
 
 ### req-wb8a06: Logical navigation avoids hot-path layout scans
 
-PERF-CI-07/08: ordinary vertical sidebar navigation uses DOM order without row geometry reads; visual sorting measures each row once. Paging samples nearby rows, not the entire sidebar.
+PERF-CI-07/08: ordinary vertical sidebar navigation uses DOM order;
+require 0 rect reads, for visual sort <= N total (one per item). Paging
+samples <=3 nearby rows, never scans the entire sidebar.
 
 Source: `web/src/desktop/commands/desktopCommandHelpers.ts`, `web/src/desktop/commands/desktopSurfaceKeydown.ts`.
 
@@ -66,13 +68,15 @@ Source: `web/src/desktop/commands/desktopCommandHelpers.ts`, `web/src/desktop/co
 
 ### req-wb8a07: Layer observation does not react to its own paint
 
-PERF-CI-09: layer focus observers consume their own paint records without rescanning unrelated root style or class mutations. Disconnected or explicitly hidden layers must not reach layout reads.
+PERF-CI-09: exclusive-layer and layer focus observers consume their own paint records without rescanning unrelated root style or class mutations. Disconnected or explicitly hidden layers must not reach layout reads.
 
-Source: `web/src/desktop/desktopLayerFocusStore.ts`.
+Source: `web/src/desktop/desktopLayerFocusStore.ts`,
+`web/src/desktop/commands/desktopKeyOwnership.ts`.
 
 - Verified-by: `test:web/src/desktop/desktopLayerFocusStore.test.ts::[PERF-CI-09] paint projection consumes only its own style records, not queued layer changes`
 - Verified-by: `test:web/src/desktop/desktopLayerFocusStore.test.ts::[PERF-CI-09] root scroll-lock and theme mutations do not invalidate an open layer`
 - Verified-by: `test:web/src/desktop/desktopLayerFocusStore.test.ts::disconnected and explicitly hidden layers never reach browser layout reads`
+- Verified-by: `test:web/src/desktop/commands/desktopKeyOwnership.test.ts::[PERF-CI-09] layer observer ignores ordinary content mutations but tracks candidate ancestors and marker removal`
 
 ### req-wb8a08: Use shared tokens for surface-specific hit geometry
 
@@ -106,8 +110,10 @@ Source: `site/build.ts`.
 
 PERF-CI-01/02/03: ordinary session switching preserves the tree memo key;
 folded child selection can change it. In the 524-row test only the previous
-and next active row dependencies change. Order mode, unrelated session
-updates and callback identity do not invalidate unrelated folder chrome.
+and next active row dependencies change (0 ordinary tree rebuilds, <=2
+changed rows of 524). Order mode, Move pick, drag, unrelated session
+updates and callback identity produce 0 unrelated row changes; isolate
+folder chrome and unchanged session rows.
 
 Source: `web/src/sessionTree.ts`, `web/src/sessions/sessionListRowFacts.ts`,
 `web/src/sessions/sessionListRowStyles.ts`.
@@ -118,8 +124,10 @@ Source: `web/src/sessionTree.ts`, `web/src/sessions/sessionListRowFacts.ts`,
 
 ### req-wb8a12: Large destination pickers bound mounted rows
 
-PERF-CI-06: initial rendering of 350 session choices mounts fewer than 60
-rows in the default viewport fallback, while preserving one tab stop.
+PERF-CI-06: Desktop SessionDestinationTree and MobileSessionChoices
+bound mounted rows to ceil(viewportHeight/minRowHeight) + overscan;
+at 350 or more choices mount fewer than 60 rows in the default viewport
+fallback, while preserving one tab stop.
 Logical navigation traverses unmounted rows and skips disabled targets;
 a focused row can remain mounted outside the visible window.
 
@@ -128,11 +136,14 @@ Source: `web/src/SessionDestinationTree.tsx`.
 - Verified-by: `test:web/src/SessionDestinationTree.test.ts::[PERF-CI-06] 350 session rows mount a bounded initial window and preserve a distant tab stop`
 - Verified-by: `test:web/src/SessionDestinationTree.test.ts::[PERF-CI-06] logical cursor traverses unmounted rows and skips disabled targets`
 - Verified-by: `test:web/src/SessionDestinationTree.test.ts::scrolling a long list changes the window, retaining a focused row as a disjoint range`
+- Verified-by: `test:web/src/SessionContextPicker.test.ts::[PERF-CI-06] mobile shows total selection count and pins an offscreen selected option without mounting all choices`
 
 ### req-wb8a13: Static performance findings require exact expiring waivers
 
-PERF-ST-01 forbids layout reads in sort comparators; no waivers. PERF-ST-02
-flags height transitions and MUI Collapse; findings require one-for-one
+PERF-ST-01 forbids layout reads in sort comparators (including named
+helpers and toSorted) across all web/src; no waivers. PERF-ST-02 flags
+height/max-height transitions and MUI Collapse with the same full-tree
+AST ratchet; findings require one-for-one
 waivers with rule, scope, owner, reason and future expiry. Invalid, expired
 or unused waivers fail the gate; remove unused entries rather than retaining
 a historical budget.
@@ -142,3 +153,50 @@ Source: `tools/check-perf-antipatterns.ts`, `web/perf-waivers.json`.
 - Verified-by: `test:tools/check-perf-antipatterns_test.ts::height transitions and aliased Collapse; not comments or unrelated properties`
 - Verified-by: `test:tools/check-perf-antipatterns_test.ts::waivers are consumed one-for-one, expire, and cannot waive layout reads`
 - Verified-by: `test:tools/check-perf-antipatterns_test.ts::named arrow comparator and global layout call`
+
+### req-tdvf1a: Idle row and context work is lazy and referentially stable
+
+PERF-CI-04: resting sidebar/card/dock tooltip factories perform zero work
+until hovered/focused. PERF-CI-05: DesktopStage, DesktopAttention,
+ShellAction and Agents group context values preserve reference identity
+when their effective inputs are unchanged. Unrelated fleet/session updates
+may not trigger context-wide changed-reference churn; real changed
+capabilities/status propagate.
+
+- Verified-by: `test:web/src/ui/primitives/ContextDock.test.ts::[PERF-CI-04] resting dock never calls lazy tooltip content`
+- Verified-by: `test:web/src/ui/tooltip/LayerTTooltip.test.ts::[PERF-CI-04] resting lazy hint does not allocate the tooltip widget or alter anchor name`
+- Verified-by: `test:web/src/desktop/tiling/DesktopCockpitShell.test.ts::[PERF-CI-05] cockpit controllers retain their context values across unrelated renders`
+- Verified-by: `test:web/src/desktop/attention/useDesktopAttentionController.test.ts::[PERF-CI-05] attention context is stable on unrelated renders but changes with navigation capability`
+
+### req-fmj463: Scroll and streaming avoid speculative work
+
+PERF-CI-11: detached onScroll performs zero per-frame storage writes or
+anchor DOM probes; persist the exact settled anchor. PERF-CI-13:
+incomplete Mermaid fences do not repeatedly mount loading/rendering
+surfaces; keep stable identity and cooperative/cancellable bootSnapshot
+work. Quiet-minute ticks stay outside row trees; single-session mutations
+do not trigger speculative bootstraps, full table IndexedDB writes or
+fleet-wide delivery-options refresh. No speculative cold prefetch evicts
+the opened transcript; coalesce delivery reads and replica writes.
+
+- Verified-by: `test:web/src/transcriptScrollPerf.test.ts::[PERF-CI-11] detached viewport does not observe backfill rows`
+- Verified-by: `test:web/src/MermaidDiagram.test.ts::[PERF-CI-13] a streaming Mermaid fence is not laid out until it closes`
+- Verified-by: `test:web/src/transcriptSessionCache.test.ts::[PERF-CI-13] prefetch rounds never evict the opened transcript`
+- Verified-by: `test:web/src/replica.test.ts::[PERF-CI-13] replica coalesces bursts into one write and lands immediate checkpoints`
+- Verified-by: `test:web/src/deliveryPolicy.test.ts::[PERF-CI-13] concurrent unsignaled delivery reads share one request, then refresh`
+
+### req-30a54c: Telemetry callbacks are explicitly bounded
+
+PERF-CI-14: WebKit stall capture has one 100 ms visible heartbeat, no idle
+or hidden frame loop, deduplicates overlapping signals and holds at most
+32 buffered samples within transport cap. PERF-CI-15: unclaimed input
+schedules zero response work; a claimed response uses at most two frame
+callbacks and one timeout, without DOM reads. Supersession, hidden state
+and cancellation release the outstanding observation; synthetic input
+cannot establish trusted response latency.
+
+- Verified-by: `test:web/src/webkitStallProbe.test.ts::PERF-CI-14: one heartbeat per 100ms, no idle frames, no hidden work`
+- Verified-by: `test:web/src/webkitStallProbe.test.ts::PERF-CI-14: overlapping frame and heartbeat count once with bounded context`
+- Verified-by: `test:web/src/webkitStallProbe.test.ts::PERF-CI-14: stall buffer and worst-case attributed batch fit transport cap`
+- Verified-by: `test:web/src/uiResponseCapture.test.ts::PERF-CI-15: unclaimed input uses no timer/frame; one response uses two frames and one timeout`
+- Verified-by: `test:web/src/uiResponseCapture.test.ts::PERF-CI-15: superseded, synthetic and hidden/cancelled response lifecycle stays bounded`

@@ -52,7 +52,7 @@ impl PreparedMcpBinding {
 }
 
 /// The binding is the agent's grant: tools a signed MCP Apps declaration
-/// reserves for views never reach the agent (docs/widget-apps-mcp.md §3), so
+/// reserves for views never reach the agent (req-kmv9f2), so
 /// neither native descriptors nor the process call check can carry one.
 fn ensure_agent_tools(contract: &McpServerContract, tools: &[String]) -> Result<()> {
     ensure!(

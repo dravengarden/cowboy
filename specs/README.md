@@ -37,6 +37,7 @@ normative requirements. Do not add new dated plan/design files under `docs/`.
 
 ## specs/domains
 
+- [Client resource and persistence lifetimes](domains/client-resource-lifetimes.md) — Read before changing outbox observation, local connection lease, store owner disposal or sign-out ordering.
 - [Client state synchronization](domains/client-state-sync.md) — Read before changing the product sync dataset, WebSocket sync, replicated client state, the IndexedDB outbox, draft-document CAS or client command idempotency.
 - [Document translation](domains/doc-translation.md) — Read before changing block translation, viewport scheduling, deterministic verification or the Controller translation cache.
 - [Durable store and migration policy](domains/durable-store.md) — Read before adding a migration, changing SQLite/PostgreSQL storage, load-time tolerance or a revision-guarded write in the Controller store.
@@ -88,6 +89,9 @@ normative requirements. Do not add new dated plan/design files under `docs/`.
 - [Background work and navigation](ui/web/background-work-and-navigation.md) — Read before changing task summaries, reconnect reconciliation, background traffic or new-session navigation.
 - [Composer, transcript and mobile spatial presentation](ui/web/composer-transcript-and-mobile.md) — Read before changing editor presentation, transcript scroll ownership, mobile drawers, keyboard geometry or shared sheet primitives.
 - [Desktop cockpit and keyboard ownership](ui/web/desktop-cockpit-and-shortcuts.md) — Read before changing Desktop tabs, focus layers, region shortcuts, Vim prompt keys or splitters.
+- [Desktop layout and control presentation](ui/web/desktop-layout-and-controls.md) — Read before changing Desktop geometry, design scale, chrome, modal/toolbar presentation or attention.
+- [Frontend measurement and acceptance budgets](ui/web/performance-budgets.md) — Read before changing frontend lab workload, capture, production cohorts, budget verdicts or verification policy.
 - [Shell continuity and deterministic performance](ui/web/shell-continuity-and-perf.md) — Read before changing boot, update coordination, layout continuity, shared design tokens or frontend performance gates.
+- [Structured widgets and retained compatibility](ui/web/widget-rendering.md) — Read before changing widget admission, rendering, retired app receipts or signed MCP view compatibility.
 
 <!-- vasco:auto-index:end -->

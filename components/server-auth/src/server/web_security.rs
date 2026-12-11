@@ -75,7 +75,7 @@ fn inline_element_hashes(html: &[u8], tag: &str) -> Vec<String> {
     hashes
 }
 
-/// A signed MCP Apps view (docs/widget-apps-mcp.md §5): its own policy,
+/// Retained signed-view header defense (req-934h0v): its own policy,
 /// separate from `/app-shell.html`. Only the document's own inline scripts
 /// and style blocks run (by hash), style attributes are allowed, nothing is
 /// loaded or connected, and the response sandbox keeps the document opaque
@@ -109,7 +109,7 @@ pub fn mcp_app_headers(html: &[u8]) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The full-DOM app shell (docs/widget-apps-dom.md §3): framed only by Cowboy,
+/// Retained full-DOM frame header defense (req-934h0v): framed only by Cowboy,
 /// in a frame that is always `sandbox="allow-scripts"`. Its one inline script
 /// is authorized by its hash; everything else the app runs arrives over the
 /// verified port as `blob:` URLs. No network destination is allowed, WebRTC

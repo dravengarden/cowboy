@@ -1,10 +1,11 @@
 # Matrix Machine operations
 
-Provider login belongs to Matrix Service scope. One encrypted credential
-generation is reconciled automatically to every enrolled Machine; Machine
-surfaces expose only replica and materialization health. See
-[Matrix core requirements](requirements.md) and
-[Service-scoped authentication](plugin-packages.md#service-scoped-authentication).
+Current credential scope, recipient admission and generation delivery follow
+[Provider account custody](../specs/domains/accounts/provider-account-admission-and-acceptance.md#req-9e1sep-credential-scope-and-trust-are-not-execution-placement) and
+[per-account delivery reconciliation](../specs/domains/accounts/provider-accounts-and-isolation.md#req-a8k2pf-per-account-delivery-reconciler-cr-8). The
+[Service-scoped authentication guide](plugin-packages.md#service-scoped-authentication)
+describes portable credentials; native-only profiles retain their admitted
+Machine ownership.
 
 `cowboy-machine` is an outbound-only macOS/Linux host agent. It owns machine
 identity, the detached ACP broker, signed component activation, transitional

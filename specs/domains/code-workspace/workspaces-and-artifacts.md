@@ -6,7 +6,10 @@ description: Read before changing Machine workspace discovery, project placement
 
 ### req-cw7b01: Project choices retain Machine identity
 
-Picker values encode the Machine ID and project ID, not labels or filesystem paths. Non-hosting Machines are excluded; offline locations remain labelled offline. The default workspace follows Machine inventory order.
+Picker values encode the Machine ID and project ID, not labels or filesystem paths. Non-hosting Machines are excluded; offline locations remain labelled offline. Default workspace resolution preserves explicit device/folder choice and
+current automatic eligible inventory ordering. Hidden projects remain in
+the full data set; default visibility and live picker rows follow the
+project hiding contract.
 
 Source: `web/src/projectPlacement.ts`, `web/src/newSessionWorkspace.ts`.
 
@@ -117,3 +120,51 @@ Source: `components/server-code/src/server/workspace_extensions.rs`,
 - Verified-by: `test:src/workspace_extensions/runtime/review.rs::snapshot_identity_includes_repository_base_head_and_retarget`
 - Verified-by: `test:src/workspace_extensions/runtime/review.rs::incomplete_and_binary_patches_are_never_claimed_complete`
 - Verified-by: `test:web/src/review/remoteReviewModel.test.ts::pages cannot cross PR, repository, base/head revision or file-count boundaries`
+
+### req-6dgp04: Project hiding is only a presentation filter
+
+Service-owned live `projects.picker_hidden` (default empty) accepts at
+most 64 exact project IDs or ID prefixes with one trailing '*'; case
+sensitive, never label/path, lone or embedded star/blank invalid.
+MachineSummary optionally projects matching workspace IDs; missing field
+means visible for older clients. On change republish inventory, retry on
+failure. Never remove projects from authority or admission/Code/MCP/
+preparation, session list, folder defaults or management; management labels
+hidden entries.
+
+Desktop/mobile pickers omit hidden rows by default, show current hidden
+selection, include in search with Hidden label and offer local-only
+Show N hidden projects toggle. Visible descendants of a hidden parent
+remain reachable; Review worktrees stay accessible. Automatic new-session
+fallback skips hidden projects and leaves none selected if no visible
+choice; explicit device/folder/hint may select hidden. An open form
+freezes first-seen visibility per id for default resolution, while
+picker rows follow live visibility. Reopening uses new defaults.
+Mobile Code contexts keep hidden projects with sessions (even preparing)
+or explicit current selection.
+
+Source: `src/config/schema.rs`,
+`components/server-runtime/src/server/machine_connection/picker_hidden.rs`,
+`web/src/useProjectPlacement.ts`, `web/src/newSessionProject.ts`.
+
+- Verified-by: `test:src/config/tests.rs::picker_hidden_project_patterns_accept_only_exact_ids_or_trailing_star_prefixes`
+- Verified-by: `test:components/server-runtime/src/server/machine_connection/picker_hidden/tests.rs::picker_hidden_summary_is_republished_after_service_reload`
+- Verified-by: `test:components/server-runtime/src/server/machine_connection/picker_hidden/tests.rs::picker_hidden_summary_retries_after_a_failed_inventory_read`
+- Verified-by: `test:web/src/newSessionProject.test.ts::automatic defaults skip hidden projects while explicit defaults retain them`
+- Verified-by: `test:web/src/directoryUx.test.ts::hidden rows remain searchable and selected, and visible descendants stay reachable`
+- Verified-by: `test:web/src/review/reviewContextModel.test.ts::a preparing session keeps its hidden project on the files Machine without opening a worktree`
+
+### req-kftch1: Fresh project preparation retries only transient Git transport
+
+Remote branch discovery/fetch uses the original configured identity and a
+bounded retry window (2, 5, 10, 20 second backoff within the 60-second
+budget). Retry transient connection/TLS/DNS/HTTP transport failure;
+missing ref/repository, authentication or permission refusal are
+definitive, never retried as transport noise. Failure still cannot use
+local HEAD when a remote was configured (req-cw7b03). No stable checkout
+mutation or re-targeting to recover.
+
+Source: `components/store/src/session_workspace/git_transport.rs`.
+
+- Verified-by: `test:components/store/src/session_workspace/git_transport.rs::only_transport_failures_are_retried`
+- Verified-by: `test:components/store/src/session_workspace/git_transport.rs::remote_retries_fit_the_preparation_deadline`

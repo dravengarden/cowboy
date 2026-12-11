@@ -31,12 +31,21 @@ new-window requests go through the native opener and deny the new window;
 ordinary navigation remains available. The native origin/protocol checks
 must agree with the intended page capability boundary.
 
+Native bridge handlers are main-frame gated: Apple WebKit script handlers
+(including Wry IPC registration, Passkey requests and browser close) refuse
+subframe messages; Android listeners require the trusted origin and main
+frame. Tauri capability origin scopes remain distinct from frame identity.
+No same-origin subframe, opaque sandbox or provider document inherits
+Product-native authority. Any sandbox capability marker describes the
+installed native gate, not eligibility to run a retired widget app.
+
 Source: `apps/native-shell/tauri/capabilities/`, `apps/native-shell/tauri/src/links.rs`.
 
 - Verified-by: `test:apps/native-shell/tauri/src/links.rs::links_preserve_service_navigation_and_restrict_browser_handoffs`
 - Verified-by: `test:tools/native-shell-probe_test.ts::remote settings access cannot inherit the local loader permission`
 - Verified-by: `test:tools/native-shell-probe_test.ts::local loader, foreign origin and wrong port cannot pass remote acceptance`
 - Verified-by: `test:tools/check-native-shell_test.ts::bundled Settings opener uses the actual URL argument and a closed scope`
+- Verified-by: `manual:Native conformance (apps/native-shell/apple/Conformance/main.mm) proves Wry IPC and other bridge main-frame behavior on the actual supported build; component source check alone is not device acceptance.`
 
 ### req-n9s003: Native bridge acceptance boundary
 

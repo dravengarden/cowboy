@@ -6,7 +6,7 @@ description: Proposed single-writer Session command actor, durable admission rec
 
 Status: **approved design; implementation proceeds by the phase ledger below**.
 The planner approved progressive compatibility floors after design review. This supersedes the long-term ingress portion of
-[lazy session residency](session-residency.md), not the shipped phase-one
+[lazy session residency](../../specs/domains/execution/session-residency.md), not the shipped phase-one
 implementation. In persistent deployments the Store remains the durable
 authority; the Controller owns ordered admission. Internal no-Store Hub and handler fixtures retain the process-local
 contract below, not simulated Store durability or a serving mode. Code references below refer to the inspected base
@@ -1166,7 +1166,7 @@ production-code base, plus the indexed discovery acceptance note):
 | --- | --- | --- |
 | H1 (round-one #1 residual) | `components/machine/src/machine_broker/recycle.rs:1402-1443` sends a terminal snapshot without incrementing worker seq; `src/remote_runtime/snapshot.rs:1331-1364` treats only smaller worker seq as stale | Add broker-owned lifecycle B/authority coverage/fence to O, independent of D; Busy N, disconnect N, replay and restart tests |
 | H2 (round-one #4 residual) | `components/store/src/store/provider_accounts/portable.rs:250-296` locks registry and Session binding then invokes action before commit; `src/remote_runtime/native_admission.rs:78-106,206-237` runs projection through callbacks | Phase 2b requires reservations before locks, validation/consumption inside transaction, projection after unlock; no callbacks awaiting actor under locks; preserves credential access decision |
-| H3 | `components/server-runtime/src/server/startup_restore.rs:471-486` constructs Hub with no Store/writer; `session-residency.md:92` keeps full state | Explicit process-local receipt and acceptance mode, no reboot claim or eviction; internal no-Store handler fixtures plus fail-closed serving gate every phase |
+| H3 | `components/server-runtime/src/server/startup_restore.rs:471-486` constructs Hub with no Store/writer; [req-ydt3st](../../specs/domains/execution/session-residency.md#req-ydt3st-startup-metadata-shells-do-not-load-cold-history) keeps full state in memory-only deployments | Explicit process-local receipt and acceptance mode, no reboot claim or eviction; internal no-Store handler fixtures plus fail-closed serving gate every phase |
 | H4 | `components/server-runtime/src/server/background_jobs/store_writer.rs:945-1011,1062-1068` retries FIFO head and stops on incomplete; 1133-1140 and 1431-1444 explain genuine barriers | Independently deployable phase 2a dependency-scoped persistence, ACKs and truthful barriers before mandatory durable admission; persistent local failure A + healthy B ACK test |
 | Phase 4 note | `components/store/src/store/session_widgets/interactions.rs:197-219` queries event JSON for missing CMID echoes in both backends | Indexed transactionally maintained settlement evidence, bounded migration backfill, query-plan/read-origin no-payload-scan gate plus hydration counts |
 

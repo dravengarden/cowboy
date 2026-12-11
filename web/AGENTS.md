@@ -76,7 +76,7 @@ routinely breaks another.
   renderer (`syntaxRenderer.ts`), never the library's per-token default.
 - For monitored interaction entry points, follow the [frontend performance
   monitor contract](../docs/client-opentelemetry.md#frontend-performance-monitor)
-  and the ratified [frontend performance budgets](../docs/frontend-performance-budgets.md)
+  and the ratified [frontend performance budgets](../specs/ui/web/performance-budgets.md)
   (and Columbus `conventions/performance.md`), and verify the affected Mobile and
   Desktop flows.
 - In a PR or commit review checklist, name the operation and browser fixture

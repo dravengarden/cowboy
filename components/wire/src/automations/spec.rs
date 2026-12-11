@@ -962,7 +962,7 @@ impl AutomationSpecV1 {
             "antigravity" => diags.push(Diagnostic::new(
                 "provider_not_eligible_for_automation",
                 "agent.provider",
-                "Antigravity is not offered to unattended Automations (docs/requirements.md)",
+                "Antigravity is not offered to unattended Automations (req-9d9b13)",
                 "Choose \"codex\", \"claude-code\", or \"auto\".",
             )),
             other => diags.push(Diagnostic::new(

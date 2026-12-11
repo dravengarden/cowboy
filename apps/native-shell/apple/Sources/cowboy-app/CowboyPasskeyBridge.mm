@@ -250,7 +250,7 @@ static NSString *cowboyPasskeyBrowserCallbackStatus(NSURL *url) {
       didReceiveScriptMessage:(WKScriptMessage *)message
                   replyHandler:(CowboyPasskeyReply)replyHandler {
     // Handlers are reachable from every frame of the page, including the
-    // sandboxed frames of widget apps (docs/widget-apps.md §9): only the
+    // sandboxed subframes (req-n9s002, req-934h0v): only the
     // main frame may drive the Passkey browser, including `close`.
     if (!message.frameInfo.isMainFrame ||
         ![message.body isKindOfClass:NSDictionary.class]) {
@@ -429,7 +429,7 @@ static CowboyPasskeyBrowserHandler *cowboyPasskeyBrowserHandler(void) {
 - (void)userContentController:(__unused WKUserContentController *)userContentController
       didReceiveScriptMessage:(WKScriptMessage *)message
                   replyHandler:(CowboyPasskeyReply)replyHandler {
-    // Only the main frame may ask for Passkeys (docs/widget-apps.md §9).
+    // Only the main frame may ask for Passkeys (req-n9s002).
     if (!message.frameInfo.isMainFrame ||
         ![message.body isKindOfClass:NSDictionary.class]) {
         replyHandler(cowboyFailure(@"invalid_request", @"Invalid native Passkey request."), nil);

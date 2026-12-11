@@ -1,8 +1,9 @@
 # Matrix Desktop design system specification
 
-This is the normative visual-system contract for Desktop Cockpit v4 and its
-shared UI primitives. It complements [the design primitive inventory](design-primitives.md),
-[the Desktop requirements](desktop-cockpit-v4-requirements.md),
+This is the visual-system guide for Desktop Cockpit v4 and its shared UI
+primitives. Current normative ownership is in [Desktop layout and controls](../specs/ui/web/desktop-layout-and-controls.md)
+and [Desktop keyboard ownership](../specs/ui/web/desktop-cockpit-and-shortcuts.md). It complements
+[the design primitive inventory](design-primitives.md),
 [the keyboard and focus contract](../web/src/desktop/FOCUS.md) and
 [the colour system](design/color-system.md). Efficiency is the goal: keep
 useful controls visible, keep their keycaps attached, and make state legible

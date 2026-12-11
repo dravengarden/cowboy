@@ -25,9 +25,7 @@ part of the primary phone/desktop product path.
 
 - [`architecture/00-overview.md`](architecture/00-overview.md) — Control plane, Machines, workers, storage, and client topology
 - [`architecture/extensible-engine-and-ui-system.md`](architecture/extensible-engine-and-ui-system.md) — Target architecture: Matrix microkernel vs bundled/installable extensions, `WorkspaceView` T1/T2 & Prompt binding, Side Session unification, `DocReviewSurface` (Plan/Reply/Lasso), 4-state fullscreen/capture, and shared `web/src/ui/` 24-primitive design system
-- [`desktop-cockpit-v4-requirements.md`](desktop-cockpit-v4-requirements.md) — Retained Desktop Cockpit v4 design decisions and acceptance log; see Living Specs for canonical requirements
-- [`desktop-global-scaling-and-stop-plan-2026-12-07.md`](desktop-global-scaling-and-stop-plan-2026-12-07.md) — Retained Desktop global font/icon scaling and always-visible Stop decisions; detailed browser-minimum-font-size acceptance pending Living Spec consolidation
-- [`desktop-v4-original-realignment-plan-2026-12-07.md`](desktop-v4-original-realignment-plan-2026-12-07.md) — Retained Desktop v4 realignment decisions and zero-reflow acceptance criteria, including unified top bar and work-pane chrome
+- [`desktop-cockpit-v4-requirements.md`](desktop-cockpit-v4-requirements.md) — Historical Desktop v4 decision-row pointers to the current Living Specs
 - [`configuration.md`](configuration.md) — Unified Service/Device configuration files, `cowboy config` CLI, reload classes, rolling-update pre-flight, and how to decide config file vs database vs wiring
 - [`antigravity-provider-plan.md`](antigravity-provider-plan.md) — Proposed Antigravity CLI Provider: consumer-subscription account-risk boundary, feasibility spike and phases; not implemented
 - [`antigravity-real-accounts-design.md`](antigravity-real-accounts-design.md) — Antigravity real accounts on OVH — design (account sandbox identities, split execution, controls)
@@ -63,7 +61,6 @@ part of the primary phone/desktop product path.
 - [`design/sqlite-lock-observability.md`](design/sqlite-lock-observability.md) — Controller SQLite lock hold and wait attribution, local OTLP evidence, and observe-only rollout
 - [`design/color-system.md`](design/color-system.md) — Strict semantic colour tokens, theme definition and derivation, contrast matrix, Provider brand marks, the Draven Garden default and community IDE themes, and the keyboard-first theme picker
 - [`design/artifact-browser.md`](design/artifact-browser.md) — Artifacts as directories: files column plus type-specific viewers (Markdown, item.ts metadata, images, JSON, logs, diffs), cross-file notes and the keyboard model for the Plan / artifact surface
-- [`design/vasco-sdd-and-spec-review.md`](design/vasco-sdd-and-spec-review.md) — Retained Vasco SDD and Matrix Spec Review design and migration evidence; cross-project lifecycle work and detailed decisions pending consolidation
 - [`design/session-pinned-docs-and-vasco-provider.md`](design/session-pinned-docs-and-vasco-provider.md) — Session-bound immutable Doc/Spec Review, pinned Markdown tabs, 6-state snapshot UX, Controller-owned `_cowboy.doc_card`, `docs.present` MCP, Vim fast approval, and Phase 2 `plugins/vasco/` provider guardrails
 - [`design/attention-banner.md`](design/attention-banner.md) — One place per blocking request (dock in view, attention banner elsewhere), Peek-and-answer in place, `␣AG` jump to the session with automatic return and the `⌃O`/`⌃I` jumplist
 - [`design/widget-design-system.md`](design/widget-design-system.md) — One widget kit for request cards (permission, question, call), Mobile overlays, delegated inputs, published widgets and document cards: UI face, 28 px option rows with stable digit keys, text-first answer chips, readable measure, glyph-only tone, the dialog grammar in cards and `␣AF`; audit of base `5b309c69e`
@@ -71,16 +68,13 @@ part of the primary phone/desktop product path.
 - [`design/delegation-reliability-plan.md`](design/delegation-reliability-plan.md) — Retained delegation/review reliability plan and acceptance criteria, including Columbus T5 and post-deploy measurements
 - [`design/native-first-capability-exposure-plan.md`](design/native-first-capability-exposure-plan.md) — Retained native-first capability and delegation rollout plan; fleet and worker acceptance exceptions remain
 - [`design/cowboy-mcp-skills.md`](design/cowboy-mcp-skills.md) — Matrix MCP Skills design principles and universal Skills over MCP architecture: SEP-2640 (`io.modelcontextprotocol/skills`), default/priority-only Skill Config (`review` & `delegation`), `Settings → Matrix Integration`, stateless explicit `/cowboy:<skill>` bridge, and Sol delegation toggle removal
-- [`design/cowboy-mcp-skills-plan.md`](design/cowboy-mcp-skills-plan.md) — Retained three-wave MCP Skills implementation plan and legacy-transition compatibility details pending Living Spec consolidation
 - [`design/matrix-observability-perf-and-bugs-plan.md`](design/matrix-observability-perf-and-bugs-plan.md) — Decision-complete implementation plan for 100% Clio-native Matrix observability (local `main_thread_stall` + `scope: "all"`), canonical `/matrix:*` skills prefix with `/matrix:perf` meta skill, unified strictly read-only Observability/Performance/Bugs GUI (Desktop + Mobile), and Phase 2 frontend performance gates
 - [`upgrades/README.md`](upgrades/README.md) — Stable Matrix upgrade runbook routing (S1–S7)
 - [`upgrades/agent-provider-upgrades.md`](upgrades/agent-provider-upgrades.md) — Upstream dependencies, telemetry and Recommended configuration
 - [`upgrades/plugin-publication.md`](upgrades/plugin-publication.md) — Immutable Plugin releases, reader floors, publication and convergence
 - [`upgrades/claude-remote-and-remote-checks.md`](upgrades/claude-remote-and-remote-checks.md) — Claude Remote compatibility and change-selected checks
 - [`upgrades/core-and-machine-rollouts.md`](upgrades/core-and-machine-rollouts.md) — Core activation, resident/worker maintenance and trailing sessions
-- [`design/matrix-upgrade-skill-and-gui-plan.md`](design/matrix-upgrade-skill-and-gui-plan.md) — Retained /matrix:upgrade and read-only Upgrades & Rollouts implementation plan, with convergence-parity and compatibility decisions pending Living Spec consolidation
 - [`design/matrix-analytical-mcp-query-contract.md`](design/matrix-analytical-mcp-query-contract.md) — Normative analytical MCP query contract balancing expressiveness and agent safety (`TimeRangeQuery` flexible durations + `from_ms`/`to_ms`, scalar CSV multi-filters, server-owned coverage/privacy invariants, retryable 429 admission, content-keyset pagination, echoed `resolved_query`, and fixed self-correcting errors across the migrated `/matrix:perf` and `/matrix:upgrade` reads, with guidance for future `/matrix:evals`)
-- [`design/sidebar-tasks-fold-mvp-plan.md`](design/sidebar-tasks-fold-mvp-plan.md) — Retained sidebar child-session folding, persisted Detach and parent-side input design; detailed behavior pending Living Spec consolidation
 - [`design/antigravity-cache-and-delegation-plan.md`](design/antigravity-cache-and-delegation-plan.md) — Antigravity prompt cache and delegation optimization plan: split-execution resume prefix stability, signed `executor_v1` delegation launch without wire/SDK changes, direct-native ambient MCP skipping, and 60-minute `context_rollover` threshold
 - [`design/unified-multi-provider-cache-strategy.md`](design/unified-multi-provider-cache-strategy.md) — Unified multi-provider prompt cache strategy (Antigravity, Claude Code, Codex): Phase 0/Wave 1 zero-cost fixes (completion-notice 2s projection race, Provider-aware delegated executor retention, independent cold-resume UI projection), first-request observability, Codex 240m promotion, and bounded Phase 3 active-wait keep-warm criteria
 - [`antigravity-remote-freeze.md`](antigravity-remote-freeze.md) — Owner decision on Antigravity remote maintenance and the move to native mode
@@ -117,9 +111,9 @@ part of the primary phone/desktop product path.
 - [`call-capabilities.md`](call-capabilities.md) — Call capabilities: per-capability session policy, versioned identity and discovery state over the existing Calls lifecycle (background tasks Phase 4, first slice)
 - [`subagents.md`](subagents.md) — ACP subagents: child-session routing, one bounded live row per subagent, attributed permission requests, stopping one subagent (Machine protocol 40), not-reporting rows, per-model usage, ACP bridge forwarding and adapter behavior
 - [`tool-results.md`](tool-results.md) — Provider-independent MCP result retention, Cowboy/Matrix tool presentation and Desktop/Mobile inspection
-- [`widget-apps.md`](widget-apps.md) — Widget apps design: agent-written TSX compiled and run in a bounded QuickJS VM inside a Worker in an opaque-origin sandbox, rendered with host Matrix components under budgets, MCP Apps bridge semantics with product confirmation, phases A–C and per-engine release gates
-- [`widget-apps-dom.md`](widget-apps-dom.md) — Widget apps phase B design: full-DOM apps in an opaque sandboxed frame from a same-origin `/app-shell` route with its own headers (empty Connection-Allowlist, strict CSP), network-free boot, per-engine admission proven by egress probes, best-effort containment, and phase C trust tiers
-- [`widget-apps-mcp.md`](widget-apps-mcp.md) — Widget apps phase C design (draft): signed static MCP Apps views from bound Plugin MCP servers, owner-granted per-session capabilities, a per-grant `/mcp-app/` route, the MCP Apps bridge over the existing relay, and acceptance
+- [`widget-apps.md`](widget-apps.md) — Retired executable-widget design route; current JSON rendering and historical compatibility pointers
+- [`widget-apps-dom.md`](widget-apps-dom.md) — Retired full-DOM widget design route; frame-defense and historical evidence pointers
+- [`widget-apps-mcp.md`](widget-apps-mcp.md) — Retired MCP Apps design route; signed metadata, retained compatibility and historical evidence pointers
 - [`widgets.md`](widgets.md) — Matrix Widgets design (for review): agent-authored structured UI documents over Matrix MCP, anchored transcript rows, a MUI renderer with Mobile/Desktop behaviour per component, actions that become user messages, measured token budget and phases
 - [`session-extension-plugins.md`](session-extension-plugins.md) — `memory_backend` (Zion) and `call_profile` (Review) Plugin kinds, Machine-private memory bindings and staged delivery to sessions
 - [`machine-browser.md`](machine-browser.md) — Design: optional `machine_browser` Plugin, owner-operated Chromium on a Machine for account sign-in, core instance manager, stream channel, viewer and acceptance matrix
@@ -135,7 +129,7 @@ part of the primary phone/desktop product path.
 - [`releases/antigravity-facade-rtt-3-135-rollout-2026-11-22.md`](releases/antigravity-facade-rtt-3-135-rollout-2026-11-22.md) — Component release 3.135.0 rollout (Antigravity facade round trips) — 2026-11-22
 - [`releases/antigravity-subagents-3-134-rollout-2026-11-22.md`](releases/antigravity-subagents-3-134-rollout-2026-11-22.md) — Component release 3.134.0 rollout (Antigravity subagents) — 2026-11-22
 - [`releases/native-calls-images-2026-10-18.md`](releases/native-calls-images-2026-10-18.md) — Native image Calls source, signed Plugin closure, exact-artifact validation, worker maintenance and recovery boundaries
-- [`requirements.md`](requirements.md) — Pre-Vasco Provider platform contract retained for historical reference and contracts pending consolidation; canonical ownership is in [Living Specs](../specs/README.md)
+- [`requirements.md`](requirements.md) — Canonical CR and named-section pointer table; historical contract preserved in Git
 - [`secure-connectivity-design.md`](secure-connectivity-design.md) — Option 1 security/reliability priorities and deferred Option 2 roadmap with unresolved PWA bootstrap questions
 - [`plugin-spatiotemporal-design.md`](plugin-spatiotemporal-design.md) — Target architecture: fixed core, typed components and Plugin composition across Service/Machine; first read-only structural slice implemented
 - [`plugin-composition-checker.md`](plugin-composition-checker.md) — Implemented core diagnostic, generated Rust/TS contracts, graph rules and remaining authority/recovery work
@@ -191,10 +185,11 @@ part of the primary phone/desktop product path.
 - [`architecture/03-supervisor.md`](architecture/03-supervisor.md) — Machine routing, detached-worker lifetime, and restart recovery
 - [`architecture/04-providers.md`](architecture/04-providers.md) — Provider packages, launch generations, behavior, and compatibility fallback
 - [`architecture/05-storage.md`](architecture/05-storage.md) — PostgreSQL/SQLite store, write-behind, pagination, and retention
+- [`architecture/session-residency.md`](architecture/session-residency.md) — Canonical session residency requirements and historical phase/acceptance record
 - [`persistence-admission.md`](persistence-admission.md) — Bounded FIFO admission, oversized/control reservations, shutdown drain and explicit loss limits
 - [`releases/persistence-admission-2026-09-16.md`](releases/persistence-admission-2026-09-16.md) — Controller admission repair, healthy new persistence epoch, retained worker/native processes and historical loss limits
 - [`architecture/06-server-api.md`](architecture/06-server-api.md) — REST, WebSocket, runtime SPA files, and session reload
-- [`architecture/08-memory.md`](architecture/08-memory.md) — Matrix long-term memory and native Provider-state boundaries
+- [`architecture/08-memory.md`](architecture/08-memory.md) — Canonical Zion integration and native-memory boundary pointers
 - [`architecture/09-frontend.md`](architecture/09-frontend.md) — React state, durable draft delivery, transcript, composer, PWA, and native-shell contracts
 - [`usage-refresh-http-errors.md`](usage-refresh-http-errors.md) — Session account-usage identity and actionable HTTP failures
 - [`architecture/10-deploy-build.md`](architecture/10-deploy-build.md) — Pinned builds and component-scoped releases
@@ -218,8 +213,7 @@ part of the primary phone/desktop product path.
 
 ### Core documents
 
-- [`queue-delivery-design-2026-10-19.md`](queue-delivery-design-2026-10-19.md) — Retained queue-delivery design and activation evidence, including Pause-before-send, native checkpoints and durable interrupt holds; physical-device limits remain
-- [`requirements.md`](requirements.md) — Retained pre-Vasco core requirements log and migration context; see [Living Specs](../specs/README.md) for normative contracts
+- [`requirements.md`](requirements.md) — Canonical CR and named-section pointer table; historical contract preserved in Git
 - [`device-transport-security.md`](device-transport-security.md) — Implemented mandatory HTTPS/device binding, proxy boundary and enrollment
 - [`secure-connectivity-design.md`](secure-connectivity-design.md) — Current security baseline, acceptance priorities and WireGuard roadmap
 - [`wireguard-transport.md`](wireguard-transport.md) — Deferred research: Rust implementations and native interoperability evidence
@@ -332,7 +326,6 @@ part of the primary phone/desktop product path.
 - [`ui-continuity.md`](ui-continuity.md) — Uninterrupted UI contract: always responsive, progressive and never blank, stable layout, no flicker, natural pace; loading timeline, motion timing and field signals
 - [`design-primitives.md`](design-primitives.md) — Cowboy-level vs Provider-level component architecture, design tokens, and standalone Storybook 11 CSF 4 workbench (`storybook/`)
 - [`design-system-spec.md`](design-system-spec.md) — Normative Desktop typography, icon and geometry tokens, shared loading patterns, and UI layer guardrails
-- [`desktop-ui-polish-and-spec-plan-2026-12-07.md`](desktop-ui-polish-and-spec-plan-2026-12-07.md) — Retained Desktop UI polish decisions and acceptance criteria for queue containment, global scaling and IME-stable controls
 - [`explore-transcript-design.md`](explore-transcript-design.md) — Explore's read-only transcript projection
 - [`mobile-spatial-presentation.md`](mobile-spatial-presentation.md) — Jank-free drawers, pager, transcript, CodeMirror, iPhone PWA status material, iPad standalone chrome, and iOS compositor contract
 - [`offline-first-sync.md`](offline-first-sync.md) — Offline-first design: local replica boot, prioritized hydration, one sync status, outbox classes, conflict catalog and required server changes
@@ -398,7 +391,7 @@ part of the primary phone/desktop product path.
 ### Telemetry notes
 
 - [`client-opentelemetry.md`](client-opentelemetry.md) — Client OpenTelemetry
-- [`frontend-performance-budgets.md`](frontend-performance-budgets.md) — Normative frontend performance budgets, deterministic count invariants, zero-overhead Clio auto-rotation contract, and phased enforcement plan
+- [`frontend-performance-budgets.md`](frontend-performance-budgets.md) — Canonical frontend performance budget pointers and machine-readable PERF-CI inventory
 - [`machine-telemetry-writer-preflight.md`](machine-telemetry-writer-preflight.md) — Machine telemetry writer-policy preflight
 - [`resolved-telemetry-ports.md`](resolved-telemetry-ports.md) — Finite live telemetry resolution
 - [`telemetry-background-policy.md`](telemetry-background-policy.md) — Explicit managed background export policy
@@ -423,7 +416,7 @@ part of the primary phone/desktop product path.
 
 ### Product and runtime notes
 
-- [`atomic-idb-outboxes.md`](atomic-idb-outboxes.md) — Atomic browser outbox deltas
+- [`atomic-idb-outboxes.md`](atomic-idb-outboxes.md) — Atomic outbox and persistence lifetime pointers with historical release evidence
 - [`branding-and-app-icons.md`](branding-and-app-icons.md) — Matrix brand and app icons
 - [`catalog-reader-bridge.md`](catalog-reader-bridge.md) — Pre-cutover Catalog reader bridge
 - [`claude-stream-recovery.md`](claude-stream-recovery.md) — Recovering after a partial Claude response
@@ -431,10 +424,9 @@ part of the primary phone/desktop product path.
 - [`core-security-ownership.md`](core-security-ownership.md) — CoreSecurity namespace ownership
 - [`core-web-plugin-host.md`](core-web-plugin-host.md) — Core-owned Web Plugin presentation
 - [`native-projects.md`](native-projects.md) — Native projects and AI placement
-- [`project-picker-hidden-design.md`](project-picker-hidden-design.md) — Implemented project-picker visibility design retained for presentation-only filtering and live-update behavior pending Living Spec consolidation
 - [`ovh-machine-maintenance.md`](ovh-machine-maintenance.md) — OVH Machine host maintenance
-- [`owned-component-scopes.md`](owned-component-scopes.md) — Owned component lifetimes
-- [`owned-idb-connections.md`](owned-idb-connections.md) — Owned IndexedDB connections
+- [`owned-component-scopes.md`](owned-component-scopes.md) — Canonical process-local resource ownership and state-sync consumer pointers
+- [`owned-idb-connections.md`](owned-idb-connections.md) — Canonical IndexedDB connection lease and owner-disposal pointers
 - [`pending-disclosure-performance.md`](pending-disclosure-performance.md) — Pending panel disclosure during live updates
 - [`provider-credential-observation.md`](provider-credential-observation.md) — Provider credential observation
 - [`provider-management-ownership.md`](provider-management-ownership.md) — Core-owned Provider sign-in and confirmation

@@ -4,7 +4,8 @@
  * Drives the real CowboyLiveApp DesktopApp in Hawk Chrome (anonymous, isolated
  * BrowserContext) with real `Input.dispatchKeyEvent` keys through a scripted
  * set of states, at each reading scale, and asserts the keyboard-ownership
- * rules of docs/desktop-cockpit-v4-requirements.md:
+ * rules of specs/ui/web/desktop-cockpit-and-shortcuts.md and
+ * specs/ui/web/desktop-layout-and-controls.md (historical L-row labels):
  *
  *   I1  one live binding per key (L70/L74/L79): at most one visible
  *       `available`/`active` keycap for each of Esc, ↵ and ⌘↵

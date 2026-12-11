@@ -1,5 +1,7 @@
 # Native-First Capability Exposure, Code Intelligence, and Cross-Provider Delegation Plan
 
+> **Historical rollout record and remaining native-first acceptance tracker.** Current normative requirements: [req-g10007](../../specs/domains/agent-api/skills-and-bindings.md#req-g10007-native-first-capability-exposure), [req-md6j3y](../../specs/domains/agent-api/skills-and-bindings.md#req-md6j3y-native-first-defaults-are-not-new-capability-grants), [req-2e2834](../../specs/domains/execution/worker-and-machine-lifecycle.md#req-2e2834-native-background-activity-is-an-independent-retention-pin). The retained plan below records historical design/task evidence and outstanding acceptance work; historical defaults and task instructions are not a second normative contract. No new activation or acceptance is asserted. See [the bounded release record](../releases/native-first-capability-exposure-2026-12-05.md).
+
 **Status:** Revision 2 (2026-12-05), decision-complete. Revision 1 (Gemini
 Neon Extra, commit `3af4ea72e`) was reviewed against the code, production data
 and live probes by an independent Opus Max reviewer; §0 records every finding

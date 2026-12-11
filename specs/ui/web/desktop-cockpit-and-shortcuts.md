@@ -6,10 +6,16 @@ description: Read before changing Desktop tabs, focus layers, region shortcuts, 
 
 ### req-wb8b01: Desktop working set keeps stable numeric slots
 
-At most nine visible top tabs; overflow remains open. Preserve active tab even if nine or more tabs are pinned. Active work and pins outrank idle frecency; promoting overflow replaces the coldest idle slot without renumbering peers.
+At most nine visible top tabs (digits 1–9), fewer on a narrow strip;
+overflow remains open and accessible by the Tabs menu. The legacy
+10-slot lookup/registration does not create a live tenth top tab. The
+registration must test the committed visible working set. Preserve active tab even if nine or more tabs are pinned. Active work and pins outrank idle frecency; promoting overflow replaces the coldest idle slot without renumbering peers.
 
-Source: `web/src/desktop/desktopTabWorkingSet.ts`.
+Source: `web/src/desktop/desktopTabWorkingSet.ts`,
+`web/src/desktop/DesktopTabStrip.tsx`,
+`web/src/desktop/shell/useDesktopTabActions.ts`.
 
+- Verified-by: `test:web/src/desktop/desktopTabWorkingSet.test.ts::keeps all tabs visible when within the 9-tab working set`
 - Verified-by: `test:web/src/desktop/desktopTabWorkingSet.test.ts::reserves a visible slot for an unpinned active tab even when 9 or more tabs are pinned`
 - Verified-by: `test:web/src/desktop/desktopTabWorkingSet.test.ts::the current tab, pins and live work outrank even the hottest idle tabs`
 - Verified-by: `test:web/src/desktop/desktopTabWorkingSet.test.ts::promoting an overflow tab replaces exactly the coldest idle slot and leaves all other digits unchanged`
@@ -89,3 +95,32 @@ Source: `web/src/desktop/desktopSplitterKeyboard.ts`.
 - Verified-by: `test:web/src/desktop/desktopSplitterKeyboard.test.ts::Tab cycles visible splitters in both directions`
 - Verified-by: `test:web/src/desktop/desktopSplitterKeyboard.test.ts::width resize keeps a selected bar and otherwise follows the focused pane`
 - Verified-by: `test:web/src/desktop/desktopSplitterKeyboard.test.ts::splitter adjustment accepts only the typed DOM contract`
+
+### req-qgg26n: Reader follow and request attention never become duplicate actions
+
+Reader Follow/Held mode is view state, not agent Pause/Stop. One bounded
+floating reader dock holds Follow and message actions in the corresponding
+mode; it reserves space without in-flow banner shifts or covering a bubble.
+A request draws once by exact origin: in the visible owning dock, elsewhere
+through the attention banner/Peek; no foreign request in another
+session's dock. Answer paths use actual Provider option kinds (AY/AA/
+AN/AC/AX, bounded mnemonic fallback excluding reserved letters and
+tab digits); changing the request disables stale armed keys. A question
+does not inherit a write-risk tier; conservative classification for
+unknown permission effect. Form submission is a distinct action.
+
+Go to request and return only after its matching answer receipt; manual
+navigation, changed request or disappearance without confirmation cannot
+auto-return. A Change course answer declines first, then stages guidance
+for that target. One authoritative request/receipt remains independent of
+which surface is visible.
+
+Source: `web/src/desktop/attention/`,
+`web/src/ui/workbench/PaneControlDock.tsx`.
+
+- Verified-by: `test:web/src/desktop/prompt/promptToolbarPolish.test.ts::PaneControlDock is a single out-of-flow row with a bounded overlay anchor`
+- Verified-by: `test:web/src/desktop/attention/attentionQueue.test.ts::one draw per origin across tiled panes, child vs parent and identical wire ids`
+- Verified-by: `test:web/src/desktop/DesktopApprovalCommands.test.ts::actual ACP kinds, not wording or order, choose semantic Answer letters`
+- Verified-by: `test:web/src/desktop/DesktopApprovalCommands.test.ts::a request replacement cannot inherit a leader already aimed elsewhere`
+- Verified-by: `test:web/src/desktop/attention/attentionJump.test.ts::Go pushes the exact origin, focuses the request and returns only on its confirmed answer`
+- Verified-by: `test:web/src/desktop/attention/attentionJump.test.ts::a disappearance without an answer receipt cannot auto-return`

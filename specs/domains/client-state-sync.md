@@ -115,7 +115,10 @@ read-write transaction.
   explicit version reset.
 - The decoder rejects the record (`snapshot_invalid`) if it has more than
   4096 pending entries, duplicate IDs, or non-JSON or oversized arguments.
-- A save during load, a failed read or an invalid merge fences later writes.
+- A save during unresolved load handoff, exhausted failed-read recovery
+  or invalid merge fences the affected record; other records keep working.
+  Baseline advances only after incorporated exact load or terminal commit.
+  Peer order and canonical JSON identity are retained.
 
 - Verified-by: `test:web/src/idbOutbox.test.ts::outbox delta retains unseen peer additions and removes only observed ids`
 - Verified-by: `test:web/src/idbOutbox.test.ts::outbox peer confirmations cannot be resurrected by stale saves or disposal`
@@ -127,7 +130,9 @@ read-write transaction.
 
 ### req-6d3c5g: IndexedDB failures degrade, never destroy
 
-The product opens schema version 2, with one connection per transaction.
+The product opens dataset schema version 2, with one connection per
+transaction. The generic owner has its own captured schema/lifetime;
+borrowed persistence cannot close the dataset.
 
 - An upgrade only creates the missing store. A schema mismatch closes
   without deleting a database or store.
@@ -135,7 +140,9 @@ The product opens schema version 2, with one connection per transaction.
   native open.
 - Value reads fall back to `null` and value writes are best-effort unless
   strict. Outbox writes are always strict and never replayed.
-- Only the outbox's initial read retries, once.
+- Only the outbox's initial failed read retries, once after the native
+  request/transaction has settled. A pre-transaction InvalidStateError
+  permits one fresh-open retry; never replay a submitted transaction.
 - Strict key listing fails closed rather than reporting a partial or empty
   list.
 - Error diagnostics carry only an allow-listed native error name, never
@@ -157,9 +164,16 @@ decode failure falls back to the initial value without rewriting storage.
 An owned scope moves from `active` to `draining` to `disposed` or
 `needs_reconcile`.
 
-- It seals synchronously, drains admitted tasks, then releases resources in
-  reverse registration order.
-- A failed finalizer stays visible without blocking the other finalizers.
+- Construction is resource-free. The owner registers cleanup before
+  acquisition, providers before consumers; guard fences callbacks, run
+  admits tasks. Instances have separate authority and resource counts.
+- Dispose seals synchronously, requests cooperative abort, returns one
+  stable promise, drains admitted tasks, then releases resources in
+  reverse registration order. Early release is idempotent.
+- A failed finalizer stays visible as needs_reconcile without blocking
+  other finalizers; pending work stays draining, not success. This is
+  process-local lifetime ordering, never a distributed undo or proof of
+  arbitrary external effect completion.
 
 - Verified-by: `test:components/state-store/store.test.ts::quota and serializer failures still commit and notify coherent in-memory state`
 - Verified-by: `test:components/state-store/store.test.ts::getItem/decode failures fall back without throwing or rewriting stored data`
@@ -167,6 +181,7 @@ An owned scope moves from `active` to `draining` to `disposed` or
 - Verified-by: `test:components/state-store/owned-scope.test.ts::owned scope seals synchronously and releases consumer before provider`
 - Verified-by: `test:components/state-store/owned-scope.test.ts::owned scope drains admitted tasks before releasing their dependencies`
 - Verified-by: `test:components/state-store/owned-scope.test.ts::early release is idempotent and failures stay visible without preventing other cleanup`
+- Verified-by: `test:components/state-store/owned-scope.test.ts::two instances have separate resources, task counts and callback generations`
 
 ### req-6d3c5j: Draft documents use per-clock CAS and receipts
 

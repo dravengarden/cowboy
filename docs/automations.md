@@ -22,8 +22,8 @@ Owner decisions incorporated:
 - **Goals**: Cowboy-owned recurring and on-demand autonomous tasks across enrolled Machines and unattended-eligible Providers (`codex`, `claude-code`), with deterministic 0-token preflight gating, immutable verified execution inputs, two-phase CoW state checkpoints, dual-Machine launch-ledger admission, structured outcome triage (`quiet` / `completed` / `needs_attention` / `failed`), Web Push notifications, and interactive handoff.
 - **Non-Goals (v1)**:
   - No TypeScript durable workflow runtime; no live filesystem watcher auto-activating edits.
-  - **No Antigravity**: `docs/requirements.md` excludes Antigravity from unattended background jobs and auto-continue loops; fail closed at `check`, `stage`, `apply`, dispatch, and child-call delegation.
-  - **No cross-account rotation or fallback** (`docs/requirements.md`).
+  - **No Antigravity**: [the Antigravity admission contract](../specs/domains/accounts/provider-account-admission-and-acceptance.md#req-9d9b13-antigravity-work-remains-owner-scoped-and-bounded-by-admission) excludes Antigravity from unattended background jobs and auto-continue loops; fail closed at `check`, `stage`, `apply`, dispatch, and child-call delegation.
+  - **No cross-account rotation or fallback** ([stable account identity](../specs/domains/accounts/provider-account-admission-and-acceptance.md#req-wnx0qs-stable-account-identity-is-independent-of-placement)).
   - No generic event/webhook triggers in v1 (Phase 3).
 - **Disambiguation**:
   - `src/scheduler.rs` (`ScheduleWakeup` / `ArmDraft`): unchanged.

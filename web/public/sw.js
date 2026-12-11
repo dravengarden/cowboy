@@ -588,7 +588,7 @@ self.addEventListener("fetch", (event) => {
       event.respondWith(fetch(request));
       return;
     }
-    // The full-DOM app shell (docs/widget-apps-dom.md §3) carries its own
+    // Retained frame-route defense (req-934h0v) carries its own
     // network-denying headers; never answer it with, or cache it as, a shell.
     // (Chromium already skips workers for its opaque sandboxed frame.)
     if (url.pathname.startsWith("/app-shell") || url.pathname.startsWith("/mcp-app/")) return;

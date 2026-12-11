@@ -422,12 +422,10 @@ the sender and target. The `peer_watches_updated` WebSocket event names the
 sender so clients can refresh the list. After a restart the pane repopulates
 as Matrix re-arms watches for still-queued or running prompts.
 
-Antigravity sessions are paced like every other Provider's
-([requirements](requirements.md), owner decision 2026-11-22): Agent API
-commands dispatch into them, and call, peer and scheduled notices start their
-turns. The denial of native subagents and schedules names the Matrix path:
-read-only delegation through calls, file-editing delegation through another
-session.
+Antigravity uses ordinary session delivery for owner-admitted work. The
+current [owner-scoped work and admission contract](../specs/domains/accounts/provider-account-admission-and-acceptance.md#req-9d9b13-antigravity-work-remains-owner-scoped-and-bounded-by-admission)
+reconciles the 2026-11-22 pacing decision with current supported native
+subagents, owner-scheduled drafts, managed Calls and unattended exclusions.
 
 Selection `path` values are JSON pointers; a missing leading slash (`"plugins"`,
 `"0"`) is read as the same pointer. Each broker operation rechecks the live

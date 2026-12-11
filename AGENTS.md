@@ -302,8 +302,9 @@ list and the affected paths, and give a reason for `high`.
 - Matrix does not own the memory store. Standard Codex and Claude can enroll
   in the separately versioned Zion service through their signed Provider
   adapters; enrolled sessions disable native long-term memory and use explicit
-  project/executor bindings. See `docs/architecture/08-memory.md`.
-  Unenrolled runtimes retain their native behavior. Provider variants such as
+  project/executor bindings. See [the current native-memory launcher boundary](specs/domains/memory-integration.md#req-6d3m8f-enrolled-sessions-disable-native-long-term-memory).
+  The enrolled guarantee is not a claim that every unenrolled launcher
+  restores automatic memory. Provider variants such as
   `codex-deepseek` use a fully separate provider-owned `CODEX_HOME` and must not
   read, link, or mutate standard Codex config, auth, history, memory, rules,
   plugins, or skills. Required project guidance stays in `AGENTS.md`, docs,

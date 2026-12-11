@@ -1,0 +1,167 @@
+---
+description: Read before changing frontend lab workload, capture, production cohorts, budget verdicts or verification policy.
+---
+
+# Frontend measurement and acceptance budgets
+
+### req-0nj8ry: Reference workload and five independent acceptance tracks
+
+Lab defaults to 500 retained active non-trashed sessions, a multi-folder
+120/80/80/220-unfoldered tree and tool-heavy transcripts. Preserve the
+separate 250-session A/B overhead fixture via explicit session-count
+parameter, not a changed baseline. Sidebar ordinary navigation uses DOM
+order with paint isolation/content visibility; do not JS-virtualize the
+SessionList in a way that loses keyboard/drag ownership.
+
+Every budget has one track: ci-count (deterministic Bun), ci-static (AST),
+lab (quiet, unprofiled real browser receipt), device (physical WebKit
+experience) or prod (approved aggregate). Use
+`contracts/frontend-performance-budgets.json` for machine-readable
+numeric thresholds; the normative interpretation here must agree with
+those values. Do not turn noisy lab results or physical-device timings
+into host-CPU-flaky CI assertions.
+
+Source: `web/src/desktopPerfBrowserFixture.tsx`,
+`tools/desktop-performance-ab.ts`, `tools/desktop-perf-profile.ts`.
+
+- Verified-by: `test:tools/frontend-performance-contract_test.ts::shared production threshold edges are admitted histogram bounds and Lab IDs are complete`
+- Verified-by: `test:web/src/desktop/sidebar/DesktopNavigator.test.ts::desktop sidebar skips offscreen row work except during drag and preserves clickability`
+
+### req-msws1v: Quiet unprofiled Lab verdicts measure the required scenarios
+
+Use a profiler-off verdict pass, separate 250us CPU profile attribution
+pass. Record at least five repeated trials per scenario on the 500-session
+fixture. Sample loadavg1m and CPU PSI some avg10 before and after every
+scenario; >=4 load or pressure beyond the configured 5 threshold invalidates
+the verdict. Single-trial smoke and profiled runs are not acceptance.
+Directly measure PerformanceMonitor shell/first_screen; separate prewarmed
+memory/replica from network-delayed switches net of the artificial delay.
+Prefer p95 frame gaps/missed vsync counts to single max-frame outliers.
+Calibrate hard fails from a clean baseline median plus max(off/off 95th
+paired noise bound, one frame); retain the explicit initial bounds until
+accepted calibration. Measurements live in revisioned receipts.
+
+| ID / scenario | Target | Initial hard-fail boundary |
+| --- | --- | --- |
+| PERF-LAB-01 idle/churn/stream/type | median 0 long tasks (>50ms), p95 gap <=16.8ms | >1 median long task or p95 >33.4ms |
+| PERF-LAB-02 switch, warm | shell <=33ms, first_screen <=75ms | warm first_screen >150ms |
+| PERF-LAB-03 new-from, net of synthetic delay | open <=200ms, menu <=33ms | open >400ms |
+| PERF-LAB-04 type, trusted keydown | 0% >=50ms; dispatch delay <=16ms | >=1% slow keys (>=50ms) |
+| PERF-LAB-05 sidebar-nav, 30 consecutive motions | p50 gap <=16ms, p95 <=25ms, 0 long tasks | p95 >33ms or >0 long tasks |
+| PERF-LAB-06 sidebar-menu, five open/closes | median open <=33ms, 0 long tasks | >80ms |
+| PERF-LAB-07 sidebar-drag across 15 rows | p95 gap <=16.8ms | >33.4ms |
+| PERF-LAB-08 restore-deadlock with no scroll | mask <=800ms | mask visible at 1,500ms |
+| PERF-LAB-09 transcript geometry | abs drift <=2px; blank gap <=16px; 0 streaming collapses | any violation on fixed viewport/DPR/font matrix |
+| PERF-LAB-10 boot/reconnect/growth | boot-ready, non-increasing entry gzip ceiling, DOM growth <=5% after GC across 20 switches; report heap/catch-up | tracked gap; calibrate with workload |
+
+A receipt uses `cowboy.desktop-perf-budget/v1`, revision, host noise
+pre/post, workload, trials and per-ID pass/warn/fail/invalid. Current
+interactive runner covers 01–08; 09/10 are explicitly unmeasured there,
+not passes. An invalid measured scenario needs a rerun on a quiet host.
+
+- Verified-by: `manual:Run just desktop-perf-profile on a quiet isolated browser (parameterized recipe); require a valid receipt for its measured scenarios.`
+- Verified-by: `test:tools/frontend-performance-contract_test.ts::shared production threshold edges are admitted histogram bounds and Lab IDs are complete`
+
+### req-3hc0rg: Physical-device track has its own criteria
+
+Device budgets (not claims of completed acceptance):
+
+| ID / flow | Target / hard fail |
+| --- | --- |
+| PERF-DEV-01 mobile drawer/pager on iPhone/iPad | zero missed vsyncs at actual refresh (16.67ms at 60Hz, 8.33ms at 120Hz); state write or style invalidation before first tracking frame fails (read-only clean-layout guard allowed) |
+| PERF-DEV-02 mobile long-session scroll, restore and OS IME | no stuck mask or WKWebView reload under 500-session pressure; blank deadlock/content crash fails |
+| PERF-DEV-03 Desktop WebKit scrollback and switch | separate engine cohort; no uncompensated prepend jump >2px or stuck restore mask |
+
+Use actual supported device flow evidence (XCUITest/Instruments for physical
+iOS/iPadOS, Safari/WebKit Desktop). Shared logic and isolated Chromium
+CDP, WebKitGTK or Simulator cannot certify physical compositing/IME.
+The owner still requires smooth swipe/scroll without interrupted input.
+
+- Verified-by: `test:web/src/mobileSpatialDrawer.test.ts::mobile drawer keeps clipping and shadows off the heavy surface`
+- Verified-by: `manual:Physical iOS/iPadOS and Desktop WebKit flow/geometry acceptance for PERF-DEV-01 through 03; isolated browser tests cover logic only.`
+
+### req-9f6aka: Only eligible aggregate cohorts produce field verdicts
+
+Closed cohorts are desktop-blink, desktop-webkit, mobile-webkit (tablet
+included) and all as their union, with live principal-bound admission.
+WebKit expansion requires same-build overhead acceptance first. Legacy
+01–05 are Blink-calibrated; do not apply Blink criteria to WebKit by
+pooling. The shared UI-response 06 applies separately by engine/surface/
+kind/trigger, not as a physical-device smoothness assertion.
+
+Percentiles are fixed histogram bucket upper bounds (5,10,16,33,50,75,
+100,150,200,250,300,400,500,750,1000 ms), only if samples >=20, observed
+delivery coverage >=80% and complete/non-conflicting evidence supports the
+estimate. Missing/invalid/overflow-only populations are not pass.
+
+| ID | Target / escalation |
+| --- | --- |
+| PERF-PROD-01 warm memory/replica switch | shell p95 <=33ms, first_screen <=100ms (75ms target after optimization); >150ms escalates |
+| PERF-PROD-02 scrollback | end p95 <=400ms, mount_wait <=100ms; >750ms or >300ms escalates; source split only when admitted |
+| PERF-PROD-03 long input >=50ms | compare count per active typing hour; baseline advisory until denominator available |
+| PERF-PROD-04 cached viewport restore | p95 <=150ms, timeout rate <0.5%; timeout spike or >1,500ms escalates |
+| PERF-PROD-05 active main-thread stall (Blink) | recurring >500ms outside cold boot = P0 triage; legacy long-task export stays advisory without correct population/denominator |
+| PERF-PROD-06 shared ui.response paint | overlay/view p95 <=100ms; >250ms escalates, action observed only |
+
+Keep production receipts and changing measurements outside specs.
+
+- Verified-by: `test:tools/frontend-performance-report_test.ts::suppresses percentiles for losses, conflicts, incomplete, tiny or overflow-only data`
+- Verified-by: `test:tools/frontend-performance-contract_test.ts::shared production threshold edges are admitted histogram bounds and Lab IDs are complete`
+- Verified-by: `test:web/src/frontendPerformancePolicy.test.ts::the performance pilot requires a matching live authenticated status`
+- Verified-by: `test:web/src/frontendPerformancePolicy.test.ts::closed WebKit cohorts recognize native-shell UA without a version token`
+
+### req-qqtn73: Zero hot-path cost and bounded local aggregate evidence
+
+Capture uses in-memory bounds (MAX_ACTIVE=32, MAX_PENDING_PER_OPERATION=32),
+no DOM/storage reads in the interaction path. Drain at five-minute cadence
+in idle slices <=16 samples and <=4 callbacks, or one sample per quiet
+on-time timer turn on WebKit without native idle scheduling. Yield to
+scroll, composition, hidden/offline state. Same-build paired A/B before
+enabling or widening `telemetry.frontend_performance_pilot/scope`: zero
+added long tasks and latency within the agreed paired-median bounds,
+live toggle for rollback. Do not infer field admission from the isolated
+WebKit microbenchmark alone.
+
+Use only Hawk-local PerformanceMonitor histograms and closed Clio aggregate
+reports or bounded UI anomaly queries; no raw per-page OTLP/principal hashes
+for agent triage and no histogram export to VictoriaMetrics. Owner-ratified
+dual-cap rotation (host-owned archive/timer policy distinct from code):
+
+| Store | Retention and bounds |
+| --- | --- |
+| Local frontend histograms | 30 days, one-day rotation, 1MiB segment, 16MiB total (128MiB host ceiling), no runtime forwarding |
+| Daily Clio aggregates | 90 days, 32MiB total, 2MiB max/report |
+| UI diagnostic logs | 14 days, one-day rotation, 8MiB segment, 64MiB total, zstd level 3 |
+
+Do not widen capture or retain raw/private content to improve measurements.
+
+Source: `web/src/services/performanceMonitor.ts`,
+`web/src/performanceCapture.ts`, `web/src/performanceIdle.ts`,
+`docs/client-opentelemetry.md`.
+
+- Verified-by: `check:desktop-performance-ab`
+- Verified-by: `test:tools/frontend-performance-contract_test.ts::each frontend operation is documented, admitted, reported and exercised by a browser fixture`
+- Verified-by: `test:tools/frontend-performance-contract_test.ts::the optional stall capability is live and principal-bound, and observed durations keep their phase`
+- Verified-by: `manual:Inspect aggregate retention and A/B receipts for the exact admitted host/build before expanding field scope.`
+
+### req-cwqqab: Performance policy separates deterministic gates, release evidence and triage
+
+CI count/static contracts block the complete gate. PERF-ST-01/02
+apply the AST policy over all web/src with one-for-one expiring waivers
+only for the allowed static rule (never waive sort layout reads, never
+carry expired or unused waivers). PERF-ST-03 keeps every PERF-CI-* ID
+mapped to active not skipped/todo test title(s), with no orphan tests;
+PERF-ST-04 matches each operation to docs, Controller admission,
+report support and exercising fixture. New emission requires Controller
+admission first or gated capability, no silent drops at old Controllers.
+
+For hot-path changes (SessionList, Transcript, DesktopCockpitShell,
+desktop/commands, SessionDestinationTree or store fan-out) require the
+appropriate unprofiled lab receipt before release; invalid measured
+receipts must be rerun, not marked passing. Physical device flows retain
+their separate track. Production anomalies trigger aggregate triage;
+when root-caused add a deterministic count or lab regression guard.
+
+- Verified-by: `test:tools/frontend-performance-contracts.test.ts::PERF-ST-03: every documented count contract has active tests and no orphan IDs`
+- Verified-by: `test:tools/frontend-performance-contract_test.ts::each frontend operation is documented, admitted, reported and exercised by a browser fixture`
+- Verified-by: `test:tools/check-perf-antipatterns_test.ts::waivers are consumed one-for-one, expire, and cannot waive layout reads`

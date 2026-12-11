@@ -891,8 +891,8 @@ static void cowboyRepairAuthenticationBrowserBridge(WKWebView *webView) {
 }
 
 // Wry's `ipc` script handler (pinned Wry 0.57) forwards every frame's message
-// with that frame's URL. Widget apps run in sandboxed subframes
-// (docs/widget-apps.md §9), so every handler registered as `ipc` is wrapped
+// with that frame's URL. Keep the main-frame boundary for subframes
+// (req-n9s002, req-934h0v); every handler registered as `ipc` is wrapped
 // at registration and hears only the main frame. Wrapping the registration,
 // not Wry's class, holds whatever order Wry creates its delegate in.
 @interface CowboyMainFrameOnlyHandler : NSObject <WKScriptMessageHandler>
@@ -1014,10 +1014,10 @@ __attribute__((constructor)) static void cowboyInstallHapticBridge(void) {
                         // hacks. document-start, so it's set before the page's own
                         // boot script reads it. (cowboy-native-keyboard-ime)
                         @"window.__cowboyNativeShell=true;"];
-                    // Widget apps (docs/widget-apps.md §9): every script
-                    // handler of this shell, Wry's `ipc` included, answers
-                    // only the main frame, so the web may enable apps on a
-                    // tested OS. Reported only when the Wry gate is in place.
+                    // Retained frame-defense marker (req-n9s002, req-934h0v):
+                    // every script handler, Wry's `ipc` included, answers only
+                    // the main frame. Reported only with the Wry gate in place;
+                    // this marker does not admit retired executable widgets.
                     if (gCowboyIpcGated) {
                         js = [js stringByAppendingFormat:
                             @"window.__cowboyAppsSandbox=Object.freeze({v:1,os:'%@'});",

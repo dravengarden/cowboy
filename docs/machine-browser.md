@@ -8,7 +8,7 @@ are folded in and cross-referenced in
 the remaining medium items resolvable during implementation review behind
 the disabled gates, and they are addressed below. The owner decided the
 policy boundary the same day; see the
-[credential rule](requirements.md#named-provider-accounts-isolation-acceptance)
+[current account-browser isolation contract](../specs/domains/accounts/provider-account-admission-and-acceptance.md#req-z3w7sn-owner-operated-browser-transit-is-not-credential-custody)
 amendment. The owner also stated strict isolation between the browsers of
 different account cards as a core requirement; see
 [Account isolation](#account-isolation-core-requirement).
@@ -1823,7 +1823,7 @@ Machine's egress address, timezone and locale, the runtime version, the
 host network namespace, and the Machine user identity, under which the
 trusted Machine supervisor and any same-user host process can reach the
 sockets directory and the snapshot files (the trust boundary recorded in
-`requirements.md`). The design does not manufacture per-account device
+[req-9e1sep](../specs/domains/accounts/provider-account-admission-and-acceptance.md#req-9e1sep-credential-scope-and-trust-are-not-execution-placement)). The design does not manufacture per-account device
 differences; separate, persistent, honestly distinct profiles are the
 isolation. It prevents automatic inheritance of one account's browser state
 by another; it cannot stop the owner from typing one account's upstream credentials into
@@ -2131,14 +2131,15 @@ shared: every card keeps its own browser exactly as above.
   it, and the viewer examines nothing beyond framing and the clipboard text
   the owner explicitly copies to the device. This is the owner's
   remote-display path to their own browser on their own Machine. The policy
-  text in `requirements.md` records it as the owner's accepted interpretation,
+  text in the [archived owner decision](https://github.com/dravengarden/matrix/blob/68fa6edae9e525ce66d550eb02c406847f5a7e8f/docs/requirements.md#antigravity-consumer-subscription-boundary)
+  records it as the owner's accepted interpretation,
   not as established vendor permission.
 - Credentials: the native login's OAuth files stay Machine-local and
   native-owned exactly as today. The browser's cookies live in the account's
   published snapshot on the Machine and in the instance's private tmpfs while
   it runs. No other browser instance can reach them; the trusted Machine
   supervisor and the host administrator can, as they can reach every other
-  account file (`requirements.md`, trust boundary). An authorization code
+  account file (see [the trust boundary](../specs/domains/accounts/provider-account-admission-and-acceptance.md#req-9e1sep-credential-scope-and-trust-are-not-execution-placement)). An authorization code
   travels only through the existing owner-submitted path: the person pastes
   it into the sign-in dialog.
 - Same-user processes on the Machine (other workers) could reach the RFB

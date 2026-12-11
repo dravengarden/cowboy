@@ -35,7 +35,7 @@ Check overview.sqlite before blaming network. Align complete exports; see docs/d
 Correlate runtime faults with diagnostics.incidents and diagnostics.logs
 (query: {window:"24h",severity:"error"}). Respect access denials; unavailable
 evidence is not a healthy system. Record exact bounds, surface, operation,
-build and sample count. Use docs/frontend-performance-budgets.md as contract.
+build and sample count. Use specs/ui/web/performance-budgets.md as contract.
 Act on RUM p95_upper_ms as budget evidence ONLY when local_query_complete ==
 true, row coverage_status == "valid" (delivery_ratio >= 0.80) and sample_count
 >= 20. Response omissions/response_budget_exhausted, UI-log and incident

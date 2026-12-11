@@ -9,7 +9,8 @@ Keep this skill canonical in the Cowboy repository at
 `.agents/skills/frontend-performance`. Follow the ratified normative specs:
 
 - App budgets, verification tracks, and Clio auto-rotation contract:
-  [frontend-performance-budgets.md](../../../docs/frontend-performance-budgets.md)
+  [Frontend measurement and acceptance budgets](../../../specs/ui/web/performance-budgets.md)
+  and [deterministic shell performance](../../../specs/ui/web/shell-continuity-and-perf.md)
 - Monitor operations, admission, and same-build A/B acceptance:
   [client-opentelemetry.md](../../../docs/client-opentelemetry.md#frontend-performance-monitor)
 - Mobile swipe/compositor contract:

@@ -71,7 +71,7 @@
         "current_default_strategy": "idle_context_rollover_60m"
       },
       "policy_boundaries": [
-        "docs/requirements.md consumer-account boundary and named_only custody apply.",
+        "Living Specs req-zvd62w and req-9d9b13 govern consumer-account scope and named_only custody.",
         "Default idle context rollover is enabled at 60m (user-configurable).",
         "Low-frequency official `agy` ACP TTL checks and bounded opt-in active-wait keep-warm are permitted per owner decision 2026-12-09, subject to transcript/digest safety and positive net token economics; unattended idle polling remains off."
       ]

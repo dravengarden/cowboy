@@ -116,7 +116,7 @@ retry behavior, DTOs, pagination, and error contracts do not expose the backend.
 count + queue/drafts for compatibility callers. Controller startup uses the
 separate metadata index and selective bounded-tail reader. SQLite obtains last activity from a
 partial event index maintained on event writes, rather than decoding payloads
-on restart. Index construction is a one-time migration scan. The eager tail reader remains a compatibility API during the [lazy residency migration](session-residency.md).
+on restart. Index construction is a one-time migration scan. The eager tail reader remains a compatibility API during the [lazy residency migration](../../specs/domains/execution/session-residency.md).
 Mutations mirror the `StoreWrite`
 variants: `insert_session`, batched event UPSERT, `update_status`, `update_title`,
 `update_agent_session_id`, `delete_session`, `update_pending`,

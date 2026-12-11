@@ -1,7 +1,7 @@
 //! Unmodified Codex App Server zero-refresh ephemeral translation transport.
 //!
 //! Enforces Matrix's single-refresh-token-consumer invariant
-//! (`docs/requirements.md:200-213`, `docs/usage-execution.md:48-57`):
+//! (req-9e1sep, req-9d4t6e; `docs/usage-execution.md:48-57`):
 //! - Reads `auth.json` expiry read-only before launch and returns
 //!   `TranslateError::AuthRefreshRequired` immediately if expired or missing.
 //! - Spawns the pinned unmodified `codex app-server --stdio` with

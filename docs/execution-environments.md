@@ -74,7 +74,7 @@ an explicit host-access scope; a repository binding alone does not grant it.
 
 ## OVH Remote audit, 2026-10-11
 
-The [deployment invariants](requirements.md#ovh-remote-deployment-invariants)
+The [deployment invariants](../specs/domains/execution/worker-and-machine-lifecycle.md#req-q4fgdy-remote-runtime-and-target-maintain-truthful-independent-authority)
 are normative. This is a point-in-time audit, not a claim about future sessions
 or every possible tool result. No network policy or live session was changed.
 
@@ -674,7 +674,7 @@ the executable for a disposable target probe.
 
 ## Sources
 
-- [Core requirements](requirements.md) and
+- [Core Living Specs](../specs/README.md) and
   [core/Plugin ownership](plugin-spatiotemporal-design.md)
 - [Existing ACP transport](architecture/01-acp-transport.md)
 - [Workspace extension boundary](workspace-extensions.md)

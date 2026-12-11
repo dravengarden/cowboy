@@ -76,3 +76,60 @@ Source: `web/src/app/AppDialogsHost.tsx`, `web/src/sessionSelection.ts`, `web/sr
 - Verified-by: `test:web/src/newSessionWorkspace.test.ts::a session with its first message on the way drops the setup form`
 - Verified-by: `test:web/src/newSessionWorkspace.test.ts::a replaced session reopens its continuation, not the first session`
 - Verified-by: `test:web/src/newSessionWorkspace.test.ts::mobile new session actions stay in the non-overlay sheet footer`
+
+### req-etq43n: Durable Detach and device-local folding preserve surviving roots
+
+Eligible same-owner ordinary descendants (spawned/delegated or forked)
+fold under the surviving sidebar root (including the Server-resolved
+Replace continuation), not merely immediate creation provenance. Use
+bounded cycle protection, exclude managed/orchestrated/Trigger, closing
+and trashed rows. Persist Detach through the scoped Controller writer and
+broadcast it; cutting a root's own parent link preserves its subtree.
+Hoist orphaned/cyclic or separately explicitly filed children to their
+own row; an unplaced descendant follows its root's folder.
+
+One visual depth; collapsed by default, expanded parent IDs device-local
+(`cowboy:session-children:expanded`), auto-expand when a selected child
+opens and always include it past the cap. Order by live work/actionable
+inputs, then interrupted/crashed or other attention, then idle/completed,
+then failed first launches; stable creation order within a bucket.
+Passive-only tasks are idle. Show at least five or all live/attention
+children (whichever exceeds it), with Show more/fewer; no hidden active
+counts. Expansion and presentation never change lineage, delete or stop.
+Top-level drag/reorder must not mistake a child/overflow row for a root.
+
+Source: `src/core/session_parent.rs`,
+`web/src/sessions/sessionChildGroups.ts`,
+`web/src/sessions/useSessionChildFold.ts`.
+
+- Verified-by: `test:src/core/session_parent.rs::session_parent_settings_priority_and_live_projection`
+- Verified-by: `test:src/core/session_parent.rs::replace_chain_rehomes_children_across_trash_and_purge_and_back_on_restore`
+- Verified-by: `test:web/src/sessions/sessionChildGroups.test.ts::surviving roots flatten descendants, hoist orphans and cycles, and respect detach and folders`
+- Verified-by: `test:web/src/sessions/sessionChildGroups.test.ts::stable buckets retain urgent and active children and reveal the selected idle child`
+- Verified-by: `test:web/src/sessions/sessionChildGroups.test.ts::working children outrank newer errors, with stable recency ordering and distinct summary counts`
+- Verified-by: `test:web/src/sessions/sessionChildGroups.test.ts::detaching a group preserves its own nested sub-sessions on both surfaces`
+
+### req-qc4hfz: Folded-child attention stays actionable without waking parent
+
+The watches read adds `child_inputs` for accessible eligible folded
+descendants, even without an explicit watch. Same-owner/visibility/root
+and explicit folder placement rules match sidebar grouping. Invalidate the
+surviving root on input/request/revision changes without polling.
+Merge watch inputs and child projections by exact child/kind/request
+identity; use newest call approval revision, no double-counting attention.
+Answer the actual child's permission/question/call, not the main agent.
+
+A parent's input strip remembers dismissed keys by session; any new pending
+key reopens it, while same keys stay collapsed after manual dismissal.
+Attention navigation to a folded child can reveal/answer at the owning root
+in place. Keep paint-only density and bounded height, preserving mobile
+swipe continuity. No parent agent wake or write authority from grouping.
+
+Source: `components/server-runtime/src/server/peer_notices/registry.rs`,
+`web/src/delegation/DelegatedInputsStrip.tsx`, `web/src/sessionAttentionModel.ts`.
+
+- Verified-by: `test:src/core/session_parent.rs::session_parent_pending_requests_and_call_approvals_wake_the_root_without_watches`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/registry.rs::folded_child_inputs_include_all_relations_without_open_watches`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/registry.rs::delegated_watch_inputs_update_and_invalidate_the_parent_live`
+- Verified-by: `test:web/src/delegation/delegatedInputs.test.ts::folded inputs merge with watches and retain the projected relation`
+- Verified-by: `test:web/src/delegation/delegatedInputs.test.ts::the parent's action badge counts its executors' inputs`

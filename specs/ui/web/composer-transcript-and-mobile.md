@@ -59,7 +59,12 @@ Source: `web/src/transcriptRestorePolicy.ts`.
 
 ### req-wb8c06: Restore has bounded seeking and a separate watchdog
 
-PERF-CI-10/12: live desktop append defers geometry, while detached history prepend recovers synchronously. Seek at most two older pages, once per cursor; slow seek or stalled animation frames reveal the settled offset without requiring user scroll.
+PERF-CI-10/12: live desktop append defers geometry, while detached history
+prepend recovers synchronously. Live-follow append performs zero synchronous
+scrollHeight/clientHeight reads in the layout effect. Seek at most two
+older pages, once per cursor; at <=800ms soft budget reveal non-destructive
+settled/clamped offset. A separate <=1500ms watchdog works even with
+stalled animation frames and no user scroll.
 
 Source: `web/src/transcript/useTranscriptAnchorEffects.ts`.
 

@@ -4,7 +4,7 @@ Status: core product contract. Applies to every Matrix surface (Desktop,
 Mobile, PWA, native shells). It specializes
 [the core UX principles](ux-principles.md) for time and motion: a Matrix
 user's work is never interrupted by the interface itself. Quantitative
-budgets live in [the frontend performance budgets](frontend-performance-budgets.md);
+budgets live in [the frontend performance budgets](../specs/ui/web/performance-budgets.md);
 the visual primitives live in [the design system specification](design-system-spec.md)
 §3.1 and §4.
 
