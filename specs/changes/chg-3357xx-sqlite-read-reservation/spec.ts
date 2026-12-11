@@ -11,4 +11,10 @@ export default defineSpecChange({
     "specs/domains/observability/sqlite-and-cache-metrics.md",
   ],
   created: "2026-12-11T06:04:18.595Z",
+  approved: {
+    digest: "sha256:1ee619eb0f06d0fc1779896f43b980652ffa204f321de29a37e860f37e348ed5",
+    blob: "9ade1804b85049210d44ff3cf9cefca2162ef819",
+    at: "2026-12-11T07:09:53.202Z",
+    by: "draven <dravengarden@gmail.com>",
+  },
 });
