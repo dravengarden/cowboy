@@ -1673,3 +1673,10 @@ test("initialize runs only readiness probe (no repo guidance) and first session/
   await rt.projection(join(setup.virtual, "sub"));
   assert.equal(countProbes(), beforeDirect + 3, "subdirectory projection probes fresh");
 });
+
+test("only the signed executor choice reaches the hook environment", () => {
+  const env = { HOME: "/h", COWBOY_HOOK_EXECUTOR: "executor-v1" };
+  assert.equal(agyEnvironment(env, "/rt").COWBOY_HOOK_EXECUTOR, undefined);
+  assert.equal(agyEnvironment(env, "/rt", { executor: true }).COWBOY_HOOK_EXECUTOR, "executor-v1");
+  assert.equal(agyEnvironment(env, "/rt", { managed: true }).COWBOY_HOOK_EXECUTOR, undefined);
+});

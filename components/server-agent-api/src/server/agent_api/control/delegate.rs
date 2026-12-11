@@ -127,10 +127,14 @@ impl Delegate {
                     "memory_recall and web_search are only valid for codex",
                 ));
             }
-            return Ok((provider == "antigravity").then_some(DelegationLaunchSpec {
-                profile: DelegationRuntimeProfile::ExecutorV1,
-                codex: None,
-            }));
+            return Ok(
+                matches!(provider, "antigravity" | "claude-code" | "claude-deepseek").then_some(
+                    DelegationLaunchSpec {
+                        profile: DelegationRuntimeProfile::ExecutorV1,
+                        codex: None,
+                    },
+                ),
+            );
         }
         let config = CodexDelegationConfig {
             memory_recall: self.memory_recall,
@@ -1387,14 +1391,17 @@ mod tests {
         assert_eq!(empty["delegation_launch"], json!({"profile":"executor_v1"}));
         assert!(empty["delegation_goal"].get("tokenBudget").is_none());
 
-        for provider in ["claude-code", "codex-deepseek"] {
+        for provider in ["claude-code", "claude-deepseek", "codex-deepseek"] {
             let preset = format!("{provider}/default");
-            assert!(
-                prepare(&preset, json!({}))
-                    .unwrap()
-                    .get("delegation_launch")
-                    .is_none()
-            );
+            let setting = prepare(&preset, json!({})).unwrap();
+            if provider == "codex-deepseek" {
+                assert!(setting.get("delegation_launch").is_none());
+            } else {
+                assert_eq!(
+                    setting["delegation_launch"],
+                    json!({"profile":"executor_v1"})
+                );
+            }
             for overrides in [
                 json!({"memory_recall":false}),
                 json!({"web_search":"disabled"}),

@@ -274,6 +274,8 @@
           "-c",
           "features.image_generation=false",
           "-c",
+          "tools.experimental_request_user_input.enabled=false",
+          "-c",
           "features.tool_suggest=false",
           "-c",
           "features.daemon_updates=false",

@@ -1404,6 +1404,7 @@ test("the adapter runs target tool hooks around facade tools", async (t) => {
     await call({ tool: "Bash", tool_use_id: "t3", command: "x" });
     const ask = posts.find(({ path }) => path === "/permission");
     assert.equal(ask.body.reason, "CONFIRM");
+    assert.equal(ask.body.source, "hook");
     assert.equal(
       posts.some(({ path }) => path === "/tool"),
       false,

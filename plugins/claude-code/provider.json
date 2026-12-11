@@ -287,6 +287,13 @@
         ]
       }
     },
+    "delegation_profiles": {
+      "executor_v1": {
+        "arguments": [
+          "--cowboy-delegation-profile=executor-v1"
+        ]
+      }
+    },
     "environment": {
       "CLAUDE_CODE_EXECUTABLE": {
         "source": "component_command",

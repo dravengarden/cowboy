@@ -155,7 +155,7 @@ fn specific_reason(name: &str) -> &'static str {
 }
 
 pub fn decide(input: Option<&str>, managed: bool, url_fetch_confined: bool) -> Value {
-    decide_with_profile(input, managed, url_fetch_confined, false)
+    decide_with_profile(input, managed, url_fetch_confined, false, false)
 }
 
 fn decide_with_profile(
@@ -163,6 +163,7 @@ fn decide_with_profile(
     managed: bool,
     url_fetch_confined: bool,
     is_direct_native: bool,
+    executor: bool,
 ) -> Value {
     let parsed = input
         .filter(|text| text.len() <= MAX_INPUT)
@@ -173,6 +174,9 @@ fn decide_with_profile(
         .and_then(Value::as_str);
     let args = tool_call.and_then(|tc| tc.get("args"));
 
+    if executor && name == Some("ask_question") {
+        return json!({ "decision": "deny", "reason": "Stop and report STATUS: needs_context with the question for your planner." });
+    }
     if is_direct_native {
         return direct_native::decide(name, args);
     }
@@ -265,8 +269,16 @@ pub fn run() -> i32 {
     let managed = profile.as_deref() != Some(HOOK_PROFILE_ORDINARY);
     let url_fetch_confined = std::env::var(URL_FETCH_CONFINED_ENV).ok().as_deref() == Some("1");
     let input = read_fd_bounded(libc::STDIN_FILENO, MAX_INPUT, READ_TIMEOUT);
-    let decision = if profile.as_deref() == Some("direct-native") {
-        decide_with_profile(input.as_deref(), managed, url_fetch_confined, true)
+    let executor = std::env::var("COWBOY_HOOK_EXECUTOR").ok().as_deref() == Some("executor-v1");
+    let direct = profile.as_deref() == Some("direct-native");
+    let decision = if executor || direct {
+        decide_with_profile(
+            input.as_deref(),
+            managed,
+            url_fetch_confined,
+            direct,
+            executor,
+        )
     } else {
         decide(input.as_deref(), managed, url_fetch_confined)
     };
@@ -282,6 +294,26 @@ mod tests {
 
     fn call(name: &str, args: Value) -> String {
         json!({ "toolCall": { "name": name, "args": args } }).to_string()
+    }
+
+    #[test]
+    fn executor_question_refused_with_planner_directive() {
+        let input = call("ask_question", json!({}));
+        for direct in [false, true] {
+            let result = decide_with_profile(Some(&input), false, false, direct, true);
+            assert_eq!(result["decision"], "deny");
+            assert!(
+                result["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("STATUS: needs_context")
+            );
+        }
+        assert_eq!(decide(Some(&input), false, false)["decision"], "allow");
+        assert_eq!(
+            decide(Some(&input), true, false)["reason"],
+            MANAGED_DENIAL_REASON
+        );
     }
 
     #[test]

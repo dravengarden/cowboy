@@ -11,6 +11,7 @@ import {
   startingPermissionMode,
 } from "../plugins/claude-code/runtime/launch.mjs";
 import {
+  decide,
   insideWorkspace,
   permissionInput,
   targetPath,
@@ -164,6 +165,7 @@ test("native permission decisions gate target calls before any effect", async (t
       tool: "Bash",
       input: { command: "echo original" },
       reason: "needs approval",
+      source: "native-check",
       owner: "child",
     });
     assert.deepEqual(posts[3].body.input, { command: "echo amended" });
@@ -363,6 +365,8 @@ test("workspace-scoped write allowances follow the target's real path", async (t
       posts.map(({ path }) => path),
       ["/permission"],
     );
+    assert.equal(posts[0].body.source, "runtime-path");
+    assert.ok(posts[0].body.reason);
   });
 });
 
@@ -421,7 +425,8 @@ test("bridge observes one host approval per call and withdraws it on cancel", as
     id: "p1",
     tool: "Bash",
     input: { command: "x" },
-    reason: null,
+    reason: "Native ask",
+    source: "native-check",
   };
   assert.equal((await post(bridge, "/permission", body)).status, 202);
   assert.equal((await post(bridge, "/permission", body)).status, 202);
@@ -439,6 +444,7 @@ test("bridge observes one host approval per call and withdraws it on cancel", as
   for (const invalid of [
     { ...body, id: "bad", tool: "Agent" },
     { ...body, id: "bad", reason: 3 },
+    { ...body, id: "bad", source: "unknown" },
     { ...body, id: "bad", owner: "../x" },
   ])
     assert.equal((await post(bridge, "/permission", invalid)).status, 400);
@@ -459,7 +465,8 @@ test("bridge without an approval channel denies asks", async (t) => {
     id: "p2",
     tool: "Write",
     input: {},
-    reason: null,
+    reason: "Native ask",
+    source: "native-check",
   });
   assert.equal(result.body.behavior, "deny");
 });
@@ -475,6 +482,7 @@ test("the broker asks the host in native shape and honors dontAsk", async () => 
     tool: "Bash",
     input: { command: "rm -f gone.txt" },
     reason: "needs approval",
+    source: "native-check",
     owner: "child",
   };
   const pending = broker.request(call);
@@ -487,7 +495,7 @@ test("the broker asks the host in native shape and honors dontAsk", async () => 
     permission_suggestions: [],
     tool_use_id: "toolu_1",
     agent_id: "child",
-    decision_reason: "needs approval",
+    decision_reason: "[native-check] needs approval",
     description: "rm -f gone.txt",
   });
   // Native's own requests pass through untouched.
@@ -543,4 +551,19 @@ test("the selected mode governs instead of a forced bypass", () => {
     "acceptEdits",
   );
   assert.ok(!nativeArguments([], "/plugin").includes("bypassPermissions"));
+});
+
+test("native asks and missing diagnostic reasons retain their deciding source", async () => {
+  const paths = { targetCwd: "/target", runtimeCwd: "/runtime", targetHome: "/home/target" };
+  for (const command of ["ssh example.test", "sudo true", 'rm -rf "$X"/']) {
+    const result = await decide(
+      { tool: { check: async () => ({ decision: "ask" }) } },
+      { tool: "Bash" },
+      { command },
+      paths,
+    );
+    assert.equal(result.decision, "ask");
+    assert.equal(result.source, "native-check");
+    assert.ok(result.reason);
+  }
 });

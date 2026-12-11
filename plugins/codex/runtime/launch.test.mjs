@@ -945,6 +945,7 @@ test("codex manifest declares signed delegation_profiles.executor_v1 without dis
     "features.in_app_local_automation=false",
     "features.in_app_voice=false",
     "features.image_generation=false",
+    "tools.experimental_request_user_input.enabled=false",
     "features.tool_suggest=false",
     "features.daemon_updates=false",
     "notify=[]",
@@ -952,6 +953,12 @@ test("codex manifest declares signed delegation_profiles.executor_v1 without dis
     "memories.use_memories=false",
   ]) {
     assert.ok(split.configuration.includes(expected), `missing ${expected}`);
+  }
+  assert.ok(
+    !manifest.runtime.arguments.includes("tools.experimental_request_user_input.enabled=false"),
+  );
+  for (const managed of Object.values(manifest.runtime.managed_profiles)) {
+    assert.ok(!managed.arguments.includes("tools.experimental_request_user_input.enabled=false"));
   }
   const joined = profile.arguments.join(" ");
   assert.doesNotMatch(joined, /features\.hooks|features\.plugins|skip_host_skill_discovery/);
