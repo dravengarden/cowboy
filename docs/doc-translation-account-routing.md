@@ -1,6 +1,7 @@
 # Document translation on a named Codex account
 
-Status: design, pending review. Amends [`req-9d4t6e`](../specs/domains/doc-translation.md#req-9d4t6e-translation-is-opt-in-and-refresh-free).
+Status: implemented (Machine protocol 75, Codex Plugin 3.6.109); the signed
+Codex release and the Machine rollout are pending. Amends [`req-9d4t6e`](../specs/domains/doc-translation.md#req-9d4t6e-translation-is-opt-in-and-refresh-free).
 
 ## Problem
 
