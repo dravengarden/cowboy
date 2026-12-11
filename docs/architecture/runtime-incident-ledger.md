@@ -138,6 +138,16 @@ network recovery, loaded bundle identity, server and Service Worker versions,
 and the update-detected to reload-completed transition. Metrics keep only
 bounded dimensions; client, session, and trace identity remain log fields.
 
+`Machine runtime writer stopped` with `writing Machine runtime frame timed
+out` refers to the Controller's local Unix runtime tunnel, not the external
+Machine WebSocket. On failure, the journal includes `reader_phase`,
+`reader_phase_ms` and `reader_recent_slow` (at most one completed phase
+taking at least two seconds and ending within the preceding thirty
+seconds). These are bounded, content-free processing stages. A
+`waiting` phase can mean a frame/read wait or a task not polled;
+correlate the evidence with source-attributed SQLite waits and host
+scheduling observations before changing transaction or transport policy.
+
 ## Privacy and cardinality
 
 Do not collect prompts, responses, tool output, clipboard or attachment
