@@ -1874,6 +1874,114 @@ mod tests {
         assert_eq!(slo.p95_upper_ms, None);
     }
 
+    #[test]
+    fn frontend_performance_coalesced_context_batches_keep_distinct_histograms() {
+        // The Web encoder coalesces by the complete closed labels, so a
+        // single operation/page/sequence can have multiple context points
+        // of the same milestone/outcome/source. A retry still contributes
+        // each distinct point exactly once.
+        let input = fixture();
+        let from = input["from_ms"].as_i64().unwrap();
+        let to = input["to_ms"].as_i64().unwrap();
+        let base = input["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| {
+                item["event"] == "cowboy.client.performance.main_thread_stall.duration"
+                    && item["attributes"]["milestone"] == "end"
+            })
+            .unwrap();
+        let make = |instrument: &str, dimensions: &[(&str, &str)], count: u64, bucket: usize| {
+            let mut attrs = base["attributes"].clone();
+            for (key, value) in [
+                ("sequence", 1),
+                ("begun", 20),
+                ("begun_before", 0),
+                ("ended", 20),
+                ("dropped_active", 0),
+                ("dropped_active_before", 0),
+                ("dropped_buffer", 0),
+                ("dropped_buffer_before", 0),
+                ("pending", 0),
+                ("pending_before", 0),
+            ] {
+                attrs[key] = json!(value);
+            }
+            for (key, value) in dimensions {
+                attrs[*key] = json!(value);
+            }
+            let mut metric = base["metric"].clone();
+            metric["name"] = json!(instrument);
+            let point = &mut metric["histogram"]["dataPoints"][0];
+            point["count"] = json!(count);
+            let mut buckets = vec![0; crate::otlp::PERFORMANCE_TEST_BOUNDS.len() + 1];
+            buckets[bucket] = count;
+            point["bucketCounts"] = json!(buckets);
+            parse_point(
+                from + 1000,
+                &serde_json::from_value(attrs).unwrap(),
+                instrument,
+                operation(instrument).unwrap(),
+                &metric,
+            )
+            .unwrap()
+        };
+        let stall = "cowboy.client.performance.main_thread_stall.duration";
+        let response = "cowboy.client.performance.ui_response.duration";
+        let context = |interaction: &'static str, detector: &'static str| {
+            [
+                ("milestone", "context"),
+                ("interaction", interaction),
+                ("mounted", "1-49"),
+                ("ws_messages", "1-4"),
+                ("react_commits", "0"),
+                ("stream", "inactive"),
+                ("visibility", "visible"),
+                ("detector", detector),
+            ]
+        };
+        let mut points = vec![
+            make(stall, &[], 20, 12),
+            make(stall, &context("idle", "heartbeat"), 10, 12),
+            make(stall, &context("scroll", "frame_gap"), 10, 6),
+            make(response, &[("kind", "overlay"), ("trigger", "key")], 10, 5),
+            make(response, &[("kind", "view"), ("trigger", "pointer")], 10, 8),
+        ];
+        points.extend(points.clone());
+        let performance = aggregate(
+            &[Arc::new(Evidence {
+                points,
+                ..Default::default()
+            })],
+            &range(from, to),
+            BTreeSet::new(),
+            &OverviewFilters::default(),
+        );
+        assert!(
+            performance.cohort_issues.is_empty(),
+            "{:?}",
+            performance.cohort_issues
+        );
+        assert_eq!(performance.rows.len(), 5);
+        for row in &performance.rows {
+            assert_eq!(row.coverage_status, CoverageStatus::Valid);
+            assert_eq!(row.delivery_ratio, Some(1.0));
+            assert_eq!(
+                serde_json::to_value(&row.delivery).unwrap()["delivered_ends"],
+                20
+            );
+            assert_eq!(
+                row.sample_count,
+                if row.labels.operation == "main_thread_stall" && row.labels.milestone == "end" {
+                    20
+                } else {
+                    10
+                }
+            );
+        }
+    }
+
     fn cached_fixture() -> OverviewData {
         let (from, to, performance) = fixture_performance();
         OverviewData {

@@ -507,9 +507,11 @@ pub(crate) mod evidence {
     #[derive(Debug)]
     struct Batch {
         snapshot: Snapshot,
-        // Point key includes phase, source and outcome; all points of a sequence
-        // have one delivery snapshot but are not interchangeable histograms.
-        points: BTreeMap<(&'static str, &'static str, &'static str), Histogram>,
+        // All points of a sequence share one delivery snapshot. Point
+        // identity is the complete admitted label tuple, including stall
+        // context and UI response kind/trigger. Coalesced batches can have
+        // several distinct contexts for the same phase, source and outcome.
+        points: BTreeMap<Labels, Histogram>,
         received: u64,
     }
 
@@ -556,12 +558,11 @@ pub(crate) mod evidence {
                 self.invalid = true;
                 return false;
             }
-            let key = (labels.milestone, labels.source, labels.outcome);
-            if let Some(previous) = batch.points.get(&key) {
+            if let Some(previous) = batch.points.get(labels) {
                 self.invalid |= previous != histogram;
                 return false;
             }
-            batch.points.insert(key, histogram.clone());
+            batch.points.insert(labels.clone(), histogram.clone());
             if labels.milestone == "end" {
                 batch.received += histogram.count();
             }

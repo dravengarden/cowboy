@@ -93,6 +93,11 @@ Percentiles are fixed histogram bucket upper bounds (5,10,16,33,50,75,
 100,150,200,250,300,400,500,750,1000 ms), only if samples >=20, observed
 delivery coverage >=80% and complete/non-conflicting evidence supports the
 estimate. Missing/invalid/overflow-only populations are not pass.
+Deduplicate retried histogram points within a page/operation/sequence by
+the complete admitted label tuple, including stall context and UI-response
+kind/trigger. Different contexts within a coalesced batch remain distinct;
+conflicting repetitions of the same point or delivery snapshot still make
+coverage incomplete.
 
 | ID | Target / escalation |
 | --- | --- |
@@ -106,6 +111,7 @@ estimate. Missing/invalid/overflow-only populations are not pass.
 Keep production receipts and changing measurements outside specs.
 
 - Verified-by: `test:tools/frontend-performance-report_test.ts::suppresses percentiles for losses, conflicts, incomplete, tiny or overflow-only data`
+- Verified-by: `test:src/observability_overview.rs::frontend_performance_coalesced_context_batches_keep_distinct_histograms`
 - Verified-by: `test:tools/frontend-performance-contract_test.ts::shared production threshold edges are admitted histogram bounds and Lab IDs are complete`
 - Verified-by: `test:web/src/frontendPerformancePolicy.test.ts::the performance pilot requires a matching live authenticated status`
 - Verified-by: `test:web/src/frontendPerformancePolicy.test.ts::closed WebKit cohorts recognize native-shell UA without a version token`
