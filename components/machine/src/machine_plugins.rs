@@ -358,6 +358,9 @@ pub struct MachinePluginStore {
     lifecycle: std::sync::Arc<tokio::sync::Mutex<()>>,
     last_inventory: std::sync::Arc<parking_lot::Mutex<Option<Vec<PluginInventory>>>>,
     native_observations: std::sync::Arc<native_usage::Observations>,
+    /// One document translation per (account, this Machine): its slot, cancel
+    /// channel and running collector; a wipe, fence or removal drains it.
+    translation_slots: std::sync::Arc<native_usage::Observations>,
     auth_candidates: std::sync::Arc<parking_lot::Mutex<()>>,
     /// Exact refresh candidates whose native auth probe failed, with their
     /// retry deadline. A rejected projection stays on disk until replaced, so
@@ -468,6 +471,7 @@ impl MachinePluginStore {
             lifecycle: std::sync::Arc::new(tokio::sync::Mutex::new(())),
             last_inventory: std::sync::Arc::new(parking_lot::Mutex::new(None)),
             native_observations: std::sync::Arc::default(),
+            translation_slots: std::sync::Arc::default(),
             auth_candidates: std::sync::Arc::default(),
             refresh_probe_failures: std::sync::Arc::default(),
             antigravity_renewal_bypass: std::sync::Arc::default(),
@@ -1292,6 +1296,13 @@ impl MachinePluginStore {
             operation,
             payload,
         } = request;
+        // A translation turn holds the account's credential guard only while
+        // its private copy is staged, never across the model turn: refresh
+        // deliveries and usage reads are not blocked. Its own translation
+        // slot keeps a wipe, fence or removal from overlapping it.
+        if operation == PluginHostOperation::TranslateBlocks {
+            drop(account_guard.take());
+        }
         let mut environment = resolved.environment;
         let mut prepared_sidecars = if operation == PluginHostOperation::CollectUsage {
             self.prepare_usage_sidecars(
@@ -1331,10 +1342,13 @@ impl MachinePluginStore {
         let preparation_ms = admitted_at.elapsed().as_millis();
         tracing::info!(%plugin_id, ?operation, queue_ms, preparation_ms, "Plugin host preparation completed");
         let command_started = Instant::now();
-        let output = crate::account_admission::run_plugin(
+        let output = crate::account_admission::run_plugin_with_timeout(
             program,
             command_args,
             &input,
+            admission
+                .and_then(native_usage::HostAdmission::command_timeout)
+                .unwrap_or(crate::plugin_process::PLUGIN_COMMAND_TIMEOUT),
             &environment,
             || {
                 // Read-only observations may finish after a lifecycle change,
@@ -1468,6 +1482,7 @@ impl MachinePluginStore {
             PluginHostOperation::ResetUsage => (&usage.reset_argv, "consume_reset"),
             PluginHostOperation::DecorateActivity => (&usage.collector_argv, "decorate_activity"),
             PluginHostOperation::RenewCredential => (&usage.collector_argv, "renew"),
+            PluginHostOperation::TranslateBlocks => (&usage.collector_argv, "translate"),
             PluginHostOperation::ExportTelemetry | PluginHostOperation::ExportOtlp => {
                 bail!("telemetry cannot use executable Plugin hosts")
             }
@@ -1962,6 +1977,16 @@ impl MachinePluginStore {
         // Native observations can release the installation fence after spawn,
         // but a wipe must wait until this account's process has stopped. Acquire
         // in the same account -> lifecycle order as the observation path.
+        // A wipe first stops and drains this account's document translation
+        // (its process group and private copy) and keeps the slot until the
+        // projections are gone; a translation that does not exit fails the
+        // wipe closed instead of reporting it applied.
+        let translation =
+            if !self.account_id.is_default() && envelope.action == ProviderAuthAction::Wipe {
+                Some(self.cancel_and_drain_translation(&self.account_id).await?)
+            } else {
+                None
+            };
         let native_observation = if self.account_id.is_default() {
             None
         } else {
@@ -1972,6 +1997,7 @@ impl MachinePluginStore {
         let envelope = envelope.clone();
         let admission = crate::account_admission::current();
         tokio::task::spawn_blocking(move || {
+            let _translation = translation;
             let _native_observation = native_observation;
             let _lifecycle = lifecycle;
             if let Some(lease) = &admission {

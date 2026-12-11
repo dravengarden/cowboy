@@ -39,6 +39,7 @@ impl MachineCommand {
             | Self::CollectPortableUsage { .. }
             | Self::ConsumePortableReset { .. }
             | Self::RenewPortableCredential { .. }
+            | Self::TranslatePortableBlocks { .. }
             | Self::AccountSandboxFence { .. }
             | Self::AccountSandboxRemove { .. }
             | Self::PrepareColocatedWorkspace { .. }
@@ -129,6 +130,12 @@ impl MachineCommand {
                 operation: PluginHostOperation::RenewCredential,
                 ..
             } => u16::MAX,
+            // Translation runs only through `TranslatePortableBlocks`'
+            // admission (private credential copy, translation slot).
+            Self::InvokePluginHost {
+                operation: PluginHostOperation::TranslateBlocks,
+                ..
+            } => u16::MAX,
             // Uninstall is destructive and its Controller saga relies on
             // exact-generation reactivation for compensation. Never let a
             // protocol-three Machine begin removal that it cannot undo.
@@ -201,6 +208,9 @@ impl MachineCommand {
             Self::ConsumePortableReset { .. } => portable_usage::PORTABLE_RESET_PROTOCOL_VERSION,
             Self::RenewPortableCredential { .. } => {
                 portable_usage::PORTABLE_RENEWAL_PROTOCOL_VERSION
+            }
+            Self::TranslatePortableBlocks { .. } => {
+                portable_usage::PORTABLE_TRANSLATION_PROTOCOL_VERSION
             }
             Self::AccountSandboxFence { .. } | Self::AccountSandboxRemove { .. } => {
                 ACCOUNT_FENCE_PROTOCOL_VERSION

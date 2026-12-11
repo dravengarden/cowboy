@@ -594,11 +594,35 @@ pub async fn run_plugin(
     crate::plugin_process::PluginCommandOutput,
     crate::plugin_process::PluginCommandFailure,
 > {
-    let lease = current();
-    crate::plugin_process::run_plugin_command_with_containment_on_started(
+    run_plugin_with_timeout(
         program,
         args,
         input,
+        crate::plugin_process::PLUGIN_COMMAND_TIMEOUT,
+        environment,
+        on_started,
+    )
+    .await
+}
+
+/// As [`run_plugin`] with an operation-scoped command timeout.
+pub async fn run_plugin_with_timeout(
+    program: &str,
+    args: &[String],
+    input: &[u8],
+    timeout: std::time::Duration,
+    environment: &std::collections::BTreeMap<String, String>,
+    on_started: impl FnOnce(),
+) -> std::result::Result<
+    crate::plugin_process::PluginCommandOutput,
+    crate::plugin_process::PluginCommandFailure,
+> {
+    let lease = current();
+    crate::plugin_process::run_plugin_command_with_containment_timeout_on_started(
+        program,
+        args,
+        input,
+        timeout,
         environment,
         lease
             .as_ref()

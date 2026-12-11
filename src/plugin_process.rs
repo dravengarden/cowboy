@@ -16,7 +16,7 @@ use tokio::process::Command;
 pub const MAX_PLUGIN_COMMAND_INPUT_BYTES: usize = 1024 * 1024;
 const MAX_PLUGIN_COMMAND_STDOUT_BYTES: usize = 1024 * 1024;
 const MAX_PLUGIN_COMMAND_STDERR_BYTES: usize = 64 * 1024;
-const PLUGIN_COMMAND_TIMEOUT: Duration = Duration::from_secs(12);
+pub const PLUGIN_COMMAND_TIMEOUT: Duration = Duration::from_secs(12);
 static PLUGIN_COMMAND_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 /// Own a freshly spawned process group across success, failure and future
@@ -135,11 +135,35 @@ pub async fn run_plugin_command_with_containment_on_started(
     containment: Option<&dyn ContainedPluginSpawn>,
     on_started: impl FnOnce(),
 ) -> Result<PluginCommandOutput, PluginCommandFailure> {
-    run_plugin_command_admitted(
+    run_plugin_command_with_containment_timeout_on_started(
         program,
         args,
         input,
         PLUGIN_COMMAND_TIMEOUT,
+        environment,
+        containment,
+        on_started,
+    )
+    .await
+}
+
+/// As [`run_plugin_command_with_containment_on_started`] with an
+/// operation-scoped command timeout (a translation turn's 90 s).
+#[cfg(feature = "machine-host")]
+pub async fn run_plugin_command_with_containment_timeout_on_started(
+    program: &str,
+    args: &[String],
+    input: &[u8],
+    timeout: Duration,
+    environment: &BTreeMap<String, String>,
+    containment: Option<&dyn ContainedPluginSpawn>,
+    on_started: impl FnOnce(),
+) -> Result<PluginCommandOutput, PluginCommandFailure> {
+    run_plugin_command_admitted(
+        program,
+        args,
+        input,
+        timeout,
         Some(environment),
         containment,
         on_started,

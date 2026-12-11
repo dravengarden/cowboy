@@ -15,10 +15,12 @@
 //! starts.
 use super::*;
 mod antigravity;
+mod translation;
 use crate::machine_protocol::portable_usage::{
     PortableRenewalRequest, PortableResetRequest, PortableUsageRequest, REFRESH_FREE_DECLARATION,
     RefreshFree, portable_usage_error_code,
 };
+pub use translation::PortableTranslationInvocation;
 
 /// Every portable invocation must start within this bound of its receipt: the
 /// Controller abandons its wait after 45 seconds.
@@ -39,6 +41,9 @@ pub struct HostAdmission {
     /// collector, under the lifecycle lock after the exact release resolved;
     /// `true` when the invocation cannot run without one (a reset).
     private_home: Option<(u64, bool)>,
+    /// The collector command's own bound, when the operation has one (a
+    /// translation turn's 90 s); otherwise the ordinary Plugin command bound.
+    command_timeout: Option<Duration>,
 }
 
 impl HostAdmission {
@@ -49,7 +54,13 @@ impl HostAdmission {
             sidecars: None,
             expires_at_unix_ms: None,
             private_home: None,
+            command_timeout: None,
         }
+    }
+
+    /// The operation-scoped collector command timeout, if any.
+    pub(in crate::machine_plugins) fn command_timeout(&self) -> Option<Duration> {
+        self.command_timeout
     }
 
     /// An admission that stages a private home of `generation`.
@@ -323,6 +334,18 @@ impl MachinePluginStore {
         request: &PortableUsageRequest,
         admission: &HostAdmission,
     ) -> Result<(Self, tokio::sync::OwnedMutexGuard<()>, RefreshFree)> {
+        self.admit_portable_waiting(request, admission, None).await
+    }
+
+    /// As [`Self::admit_portable`]; with `guard_wait`, the account's
+    /// credential guard is awaited at most that long and a busy account is
+    /// refused `account_busy` (a translation never queues behind an apply).
+    async fn admit_portable_waiting(
+        &self,
+        request: &PortableUsageRequest,
+        admission: &HostAdmission,
+        guard_wait: Option<Duration>,
+    ) -> Result<(Self, tokio::sync::OwnedMutexGuard<()>, RefreshFree)> {
         portable_account(
             &request.account_id,
             &request.plugin_id,
@@ -331,9 +354,17 @@ impl MachinePluginStore {
         let scoped = self
             .for_account(&request.account_id)
             .context("portable_usage_account_required")?;
-        let guard = tokio::time::timeout(admission.remaining()?, scoped.native_observation_guard())
+        let guard = match guard_wait {
+            Some(wait) => tokio::time::timeout(
+                wait.min(admission.remaining()?),
+                scoped.native_observation_guard(),
+            )
             .await
-            .map_err(|_| anyhow::anyhow!("portable_usage_busy"))?;
+            .map_err(|_| anyhow::anyhow!("account_busy"))?,
+            None => tokio::time::timeout(admission.remaining()?, scoped.native_observation_guard())
+                .await
+                .map_err(|_| anyhow::anyhow!("portable_usage_busy"))?,
+        };
         let lifecycle = tokio::time::timeout(admission.remaining()?, self.lock_lifecycle_owned())
             .await
             .map_err(|_| anyhow::anyhow!("portable_usage_busy"))?;
@@ -933,6 +964,7 @@ mod tests {
             sidecars: None,
             expires_at_unix_ms: None,
             private_home: None,
+            command_timeout: None,
         };
         assert_eq!(
             expired.remaining().unwrap_err().to_string(),

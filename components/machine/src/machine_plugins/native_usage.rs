@@ -8,6 +8,7 @@ mod named_native;
 mod portable;
 pub use portable::{
     HostAdmission, PortableInvocation, PortableRenewalInvocation, PortableResetInvocation,
+    PortableTranslationInvocation,
 };
 pub(in crate::machine_plugins) use portable::{PRIVATE_HOMES, remove_private_home};
 

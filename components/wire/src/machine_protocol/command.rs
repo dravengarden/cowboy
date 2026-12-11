@@ -99,6 +99,12 @@ pub enum MachineCommand {
         request_id: String,
         request: Box<portable_usage::PortableRenewalRequest>,
     },
+    /// Answered only by `PluginHostResponse`; see
+    /// [`portable_usage::PortableTranslationRequest`].
+    TranslatePortableBlocks {
+        request_id: String,
+        request: Box<portable_usage::PortableTranslationRequest>,
+    },
     NativeLogout {
         request_id: String,
         logout: crate::provider_account::NativeLogoutRequest,

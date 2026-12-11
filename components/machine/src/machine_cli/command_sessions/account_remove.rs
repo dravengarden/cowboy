@@ -63,6 +63,10 @@ async fn remove(
             .cancel_and_drain_native_usage(&remove.account_id)
             .await?;
         let _usage_guard = providers.try_lock_native_usage(&remove.account_id)?;
+        // Held until the account is removed: no translation starts meanwhile.
+        let _translation_slot = providers
+            .cancel_and_drain_translation(&remove.account_id)
+            .await?;
         durable_state
             .stop_account_sessions(&remove.provider_id, &remove.account_id)
             .await?;
