@@ -189,6 +189,50 @@ enum Ended {
     Cancelled,
 }
 
+type Pipes = (
+    Option<tokio::process::ChildStdin>,
+    Option<tokio::process::ChildStdout>,
+    Option<tokio::process::ChildStderr>,
+);
+
+/// Spawn the command as the leader of a new process group (in its own
+/// cgroup where available), pinned and never killed or reaped on drop.
+fn spawn_pinned(
+    program: &str,
+    args: &[String],
+    environment: &BTreeMap<String, String>,
+) -> anyhow::Result<(GroupPin, Pipes)> {
+    let mut command = plugin_command(program);
+    configure_plugin_command(&mut command, program, args, Some(environment))?;
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // The pin decides when the leader dies and is reaped.
+        .kill_on_drop(false);
+    command.as_std_mut().process_group(0);
+    let mut child = command.spawn().context("spawn plugin command")?;
+    let leader = child.id().context("spawned plugin command has no PID")?;
+    let cgroup = crate::cgroup::create(&format!(
+        "plugin-{}-{}",
+        std::process::id(),
+        PLUGIN_COMMAND_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    if let Some(directory) = &cgroup {
+        crate::cgroup::add_pid(directory, leader);
+    }
+    let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    Ok((
+        GroupPin {
+            child: Some(child),
+            leader,
+            cgroup,
+            signals: 0,
+        },
+        pipes,
+    ))
+}
+
 /// Run a signed Plugin command in its own process group with a closed
 /// environment, settle the whole group (within `settle_within`) before
 /// reaping its leader, and return its output. `cancel` (a watch whose change
@@ -222,44 +266,11 @@ pub async fn run_plugin_command_settled(
             None,
         );
     }
-    let mut command = plugin_command(program);
-    if let Err(error) = configure_plugin_command(&mut command, program, args, Some(environment)) {
-        return (Err(refused(error)), None);
-    }
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // The pin decides when the leader dies and is reaped.
-        .kill_on_drop(false);
-    command.as_std_mut().process_group(0);
-    let mut child = match command.spawn().context("spawn plugin command") {
-        Ok(child) => child,
+    let (mut pin, pipes) = match spawn_pinned(program, args, environment) {
+        Ok(spawned) => spawned,
         Err(error) => return (Err(refused(error)), None),
     };
-    let Some(leader) = child.id() else {
-        return (
-            Err(refused(anyhow::anyhow!(
-                "spawned plugin command has no PID"
-            ))),
-            None,
-        );
-    };
-    let cgroup = crate::cgroup::create(&format!(
-        "plugin-{}-{}",
-        std::process::id(),
-        PLUGIN_COMMAND_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    if let Some(directory) = &cgroup {
-        crate::cgroup::add_pid(directory, leader);
-    }
-    let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
-    let mut pin = GroupPin {
-        child: Some(child),
-        leader,
-        cgroup,
-        signals: 0,
-    };
+    let leader = pin.leader;
     on_started(Some(leader));
     let ended = {
         let run = async {

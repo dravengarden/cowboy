@@ -1373,44 +1373,14 @@ impl MachinePluginStore {
                 drop(lifecycle.take());
             }
         };
-        let output = match admission.and_then(native_usage::HostAdmission::tracker) {
-            // A translation turn settles its whole process group before its
-            // leader is reaped, and hands an unsettled group to its slot.
-            Some(tracker) => {
-                if crate::account_admission::current().is_some() {
-                    // Never through a contained (serialized) account; refused
-                    // before admission too.
-                    prepared_sidecars.stop_and_settle(self).await;
-                    return Err(anyhow::anyhow!("portable_translation_unsupported").into());
-                }
-                let (output, unsettled) = crate::plugin_process::run_plugin_command_settled(
-                    program,
-                    command_args,
-                    &input,
-                    timeout,
-                    &environment,
-                    Some(tracker.cancel_receiver()),
-                    native_usage::RUN_SETTLE_TIMEOUT,
-                    on_started,
-                )
-                .await;
-                if let Some(unsettled) = unsettled {
-                    tracker.keep_unsettled(unsettled);
-                }
-                output
-            }
-            None => {
-                crate::account_admission::run_plugin_with_timeout(
-                    program,
-                    command_args,
-                    &input,
-                    timeout,
-                    &environment,
-                    on_started,
-                )
-                .await
-            }
-        };
+        let output = run_host_command(
+            (program, command_args, &input),
+            timeout,
+            &environment,
+            admission,
+            on_started,
+        )
+        .await;
         tracing::info!(%plugin_id, ?operation, command_ms = command_started.elapsed().as_millis(), total_ms = admitted_at.elapsed().as_millis(), completed = output.is_ok(), "Plugin host command completed");
         prepared_sidecars.stop_and_settle(self).await;
         native_usage::remove_private_home(private, operation)?;
@@ -5238,6 +5208,58 @@ pub fn telemetry_release(
         publisher_public_key: publisher.public_key().to_owned(),
         host_bundle_base64: None,
     }
+}
+
+/// Run one resolved host command. A translation turn settles its whole
+/// process group before its leader is reaped
+/// ([`crate::plugin_process::run_plugin_command_settled`]) and hands a group
+/// it could not settle to its slot, still pinned; every other operation runs
+/// as before.
+async fn run_host_command(
+    (program, args, input): (&str, &[String], &[u8]),
+    timeout: Duration,
+    environment: &BTreeMap<String, String>,
+    admission: Option<&native_usage::HostAdmission>,
+    on_started: impl FnOnce(Option<u32>),
+) -> std::result::Result<
+    crate::plugin_process::PluginCommandOutput,
+    crate::plugin_process::PluginCommandFailure,
+> {
+    let Some(tracker) = admission.and_then(native_usage::HostAdmission::tracker) else {
+        return crate::account_admission::run_plugin_with_timeout(
+            program,
+            args,
+            input,
+            timeout,
+            environment,
+            on_started,
+        )
+        .await;
+    };
+    if crate::account_admission::current().is_some() {
+        // Never through a contained (serialized) account; refused before
+        // admission too.
+        return Err(crate::plugin_process::PluginCommandFailure {
+            started: false,
+            timed_out: false,
+            error: anyhow::anyhow!("portable_translation_unsupported"),
+        });
+    }
+    let (output, unsettled) = crate::plugin_process::run_plugin_command_settled(
+        program,
+        args,
+        input,
+        timeout,
+        environment,
+        Some(tracker.cancel_receiver()),
+        native_usage::RUN_SETTLE_TIMEOUT,
+        on_started,
+    )
+    .await;
+    if let Some(unsettled) = unsettled {
+        tracker.keep_unsettled(unsettled);
+    }
+    output
 }
 
 #[cfg(test)]
