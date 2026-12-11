@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "matrix-pi-openai",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.9.0",
   "display": {
@@ -200,9 +200,9 @@
     "dependencies": [
       {
         "id": "matrix-pi",
-        "version": "0.2.2",
+        "version": "0.3.0",
         "source": "cowboy:components/provider-runtime/packages/matrix-pi",
-        "integrity": "sha256:3fcb68f1e01063fd0d43e021b1a1667567dd298f827edc1a765ab525a6c16ada",
+        "integrity": "sha256:168ea72ef51031bcf13278e627addda68a90ca4d21396a12e13d96276695e331",
         "private": true
       },
       {

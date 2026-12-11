@@ -48,7 +48,7 @@ export function targetAgentResult(result, outputFile, handle) {
 // Native background task id -> the target command it stands for.
 const shellTasks = new Map();
 // Target job id -> its native background task, and the calls in flight that
-// start or stop one (they pass to native untouched).
+// start one (they pass to native untouched).
 const jobMirrors = new Map();
 const mirrorCalls = new Set();
 
@@ -644,29 +644,15 @@ async function notifyOnEnd($, event, task, result, input = event, next) {
   return result;
 }
 
-// Natively a stopped background command sends no notification: stop the
-// native task standing for it too.
+// Join the launcher's single-flight native stop. If target exit is still
+// unconfirmed, its later reconciliation will drive the same stop.
 async function stopMirror($, jobId) {
   const nativeId = jobMirrors.get(jobId);
   if (nativeId === undefined) return;
-  const target = { id: jobId, nativeTaskId: nativeId };
-  const observation = await bridgePost($, "/task-mirror-state", target)
+  const receipt = await bridgePost($, "/task-mirror-stop", { id: jobId, nativeTaskId: nativeId })
     .then((response) => (response?.ok ? JSON.parse(response.text) : null))
     .catch(() => null);
-  if (observation?.state !== "confirmed_cancelled") return;
-  mirrorCalls.add(nativeId);
-  try {
-    const stopped = await $.tool.call({ tool: "TaskStop", task_id: nativeId });
-    if (!stopped || stopped.isError === true || stopped.deny !== undefined) return;
-    const receipt = await bridgePost($, "/task-mirror-stop-ack", target).then((response) =>
-      response?.ok ? JSON.parse(response.text) : null,
-    );
-    if (receipt?.acknowledged) jobMirrors.delete(jobId);
-  } catch {
-    // Keep the mapping available for another attempt.
-  } finally {
-    mirrorCalls.delete(nativeId);
-  }
+  if (receipt?.acknowledged) jobMirrors.delete(jobId);
 }
 
 // The session id and effort native puts in a Bash command's environment.
@@ -1745,13 +1731,7 @@ export function register(on) {
   // The native task standing for a target command is part of a call the
   // session already decided; it is never put to the user again.
   on("tool.check", (_$, event, next) =>
-    mirrorCalls.has(
-      event.tool === "Bash"
-        ? event.input?.command
-        : event.tool === "TaskStop"
-          ? event.input?.task_id
-          : undefined,
-    )
+    event.tool === "Bash" && mirrorCalls.has(event.input?.command)
       ? { decision: "allow" }
       : next(event),
   );
@@ -1772,12 +1752,9 @@ export function register(on) {
     if (event.tool === "Skill") {
       return context ? skillCall($, event, next) : { deny: unavailable };
     }
-    // This module's own native background task for a target command, or its
-    // TaskStop: native runs the runtime-local waiter itself.
-    if (
-      event.agentId === undefined &&
-      mirrorCalls.has(event.tool === "Bash" ? event.command : event.task_id)
-    )
+    // This module's own native background task for a target command:
+    // native runs the runtime-local waiter itself.
+    if (event.tool === "Bash" && event.agentId === undefined && mirrorCalls.has(event.command))
       return next(event);
     if (
       context?.memory === "zion" &&
