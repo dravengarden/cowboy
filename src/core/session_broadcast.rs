@@ -14,6 +14,16 @@ use super::*;
 /// before coalescing into a single full `Outbound::Sessions` frame.
 pub(super) const SESSION_DELTA_BATCH_LIMIT: usize = 8;
 
+fn visible_provider_offer<'a>(
+    session: &Session,
+    offers: &'a HashMap<String, ProviderUpdateOffer>,
+) -> Option<&'a ProviderUpdateOffer> {
+    offers.get(&session.meta.id).filter(|offer| {
+        session.meta.provider_update.is_none()
+            && offer.digest != session.meta.provider_generation_digest
+    })
+}
+
 fn derive_session_meta(
     session: &Session,
     offers: &HashMap<String, ProviderUpdateOffer>,
@@ -29,12 +39,8 @@ fn derive_session_meta(
         .iter()
         .filter_map(|m| m.schedule.as_ref().map(|sc| sc.fire_at_ms))
         .min();
-    meta.provider_update_available = offers
-        .get(&session.meta.id)
-        .filter(|offer| {
-            meta.provider_update.is_none() && offer.digest != meta.provider_generation_digest
-        })
-        .map(|offer| ProviderUpdateAvailable {
+    meta.provider_update_available =
+        visible_provider_offer(session, offers).map(|offer| ProviderUpdateAvailable {
             version: offer.version.clone(),
             digest: offer.digest.clone(),
             when_idle: offer.when_idle,
@@ -72,6 +78,40 @@ fn build_session_list(
 }
 
 impl Hub {
+    fn with_ordered_session_read<R>(
+        &self,
+        read: impl FnOnce(
+            &HashMap<String, Session>,
+            &HashMap<String, ProviderUpdateOffer>,
+            &[String],
+        ) -> R,
+    ) -> R {
+        let sessions = self.inner.sessions.lock();
+        let offers = self.inner.provider_update_offers.lock();
+        let order = self.inner.order.lock();
+        read(&sessions, &offers, &order)
+    }
+
+    /// The frequent update-readiness poll is a borrowed predicate, not a
+    /// full list projection. Evaluate pins, prompt admission and the visible
+    /// offer together under the ordinary session/offer lock ordering.
+    pub fn provider_update_poll_ready(&self) -> bool {
+        self.with_ordered_session_read(|sessions, offers, order| {
+            sessions
+                .values()
+                .any(|session| session.provider_generation_missing)
+                || order.iter().any(|id| {
+                    sessions.get(id).is_some_and(|session| {
+                        visible_provider_offer(session, offers).is_some_and(|offer| offer.when_idle)
+                            && matches!(session.meta.status, Status::Running | Status::Exited)
+                            && (session.meta.status == Status::Exited
+                                || session.worker_background.worker_pins() == Some(0))
+                            && !session.in_flight
+                    })
+                })
+        })
+    }
+
     /// Current session list (insertion order), retaining internal Provider
     /// behavior contracts for Controller-side callers.
     #[must_use]
@@ -83,11 +123,14 @@ impl Hub {
     /// retaining internal Provider behavior contracts for Controller callers.
     #[must_use]
     pub fn session_list_filtered(&self, keep: impl Fn(Option<&str>) -> bool) -> Vec<SessionMeta> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.inner
+            .full_session_list_snapshots
+            .fetch_add(1, Ordering::Relaxed);
         let now = now_ms();
-        let sessions = self.inner.sessions.lock();
-        let offers = self.inner.provider_update_offers.lock();
-        let order = self.inner.order.lock();
-        build_session_list(&sessions, &order, &offers, now, keep, false)
+        self.with_ordered_session_read(|sessions, offers, order| {
+            build_session_list(sessions, order, offers, now, keep, false)
+        })
     }
 
     /// Client-projected session list (`provider_behavior` stripped) after
@@ -229,14 +272,8 @@ impl Hub {
         }
         let mut affected: Vec<String> = Vec::new();
         for (id, session) in sessions.iter() {
-            let old = current.get(id).filter(|offer| {
-                session.meta.provider_update.is_none()
-                    && offer.digest != session.meta.provider_generation_digest
-            });
-            let new = offers.get(id).filter(|offer| {
-                session.meta.provider_update.is_none()
-                    && offer.digest != session.meta.provider_generation_digest
-            });
+            let old = visible_provider_offer(session, &current);
+            let new = visible_provider_offer(session, &offers);
             if old != new {
                 affected.push(id.clone());
             }
@@ -530,6 +567,51 @@ mod tests {
         ));
         assert!(hub.memory_stats().broadcast_last_bytes > 2_000);
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn provider_update_poll_preserves_offer_and_worker_admission() {
+        let hub = Hub::new();
+        register_owned(&hub, "s1", Some("u1"));
+        let offer = |digest: &str, when_idle| ProviderUpdateOffer {
+            version: "2.0.0".into(),
+            digest: digest.into(),
+            when_idle,
+            on_open: false,
+            automatic_after: None,
+        };
+        let replace = |digest, when_idle| {
+            hub.publish_provider_update_offers(HashMap::from([(
+                "s1".to_owned(),
+                offer(digest, when_idle),
+            )]));
+        };
+        replace("sha256:new", true);
+        assert!(!hub.provider_update_poll_ready()); // Starting
+        hub.inner.sessions.lock().get_mut("s1").unwrap().meta.status = Status::Exited;
+        assert!(hub.provider_update_poll_ready());
+        hub.inner.sessions.lock().get_mut("s1").unwrap().in_flight = true;
+        assert!(!hub.provider_update_poll_ready());
+        hub.inner.sessions.lock().get_mut("s1").unwrap().in_flight = false;
+        replace("sha256:old", true);
+        assert!(!hub.provider_update_poll_ready());
+        replace("sha256:new", false);
+        assert!(!hub.provider_update_poll_ready());
+        replace("sha256:new", true);
+        hub.inner.sessions.lock().get_mut("s1").unwrap().meta.status = Status::Running;
+        assert!(!hub.provider_update_poll_ready()); // Unknown worker pins
+        let mut worker = super::runtime_reconciliation_tests::worker_snapshot("s1", "epoch");
+        worker.state = crate::runtime_wire::WorkerState::Running;
+        worker.background_tasks = Some(0);
+        hub.observe_worker_background_snapshot(&worker);
+        assert!(hub.provider_update_poll_ready());
+        worker.background_tasks = Some(1);
+        hub.observe_worker_background_snapshot(&worker);
+        assert!(!hub.provider_update_poll_ready());
+        hub.note_provider_generation_missing("s1");
+        assert!(hub.provider_update_poll_ready());
+        hub.clear_provider_generation_missing("s1");
+        assert!(!hub.provider_update_poll_ready());
     }
 
     #[test]

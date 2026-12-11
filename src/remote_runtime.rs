@@ -54,6 +54,7 @@ mod notice_recovery;
 mod pending_commands;
 mod prompt_tracking;
 mod protocol_gate;
+mod pump_observation;
 mod reset_admission;
 mod reset_lifecycle;
 pub mod session_agent_advance;
@@ -240,6 +241,7 @@ pub struct Shared {
     rejected_worker_epochs: Mutex<HashSet<(String, String)>>,
     transient_snapshot_failures: Mutex<HashSet<(String, String)>>,
     notify: mpsc::UnboundedSender<()>,
+    pump_observation: pump_observation::PumpObservation,
     command_counter: AtomicU64,
     turn_counter: AtomicU64,
     connected: AtomicBool,
@@ -394,6 +396,7 @@ impl RemoteRuntime {
                 rejected_worker_epochs: Mutex::new(HashSet::new()),
                 transient_snapshot_failures: Mutex::new(HashSet::new()),
                 notify,
+                pump_observation: pump_observation::PumpObservation::default(),
                 command_counter: AtomicU64::new(seed_counter()),
                 turn_counter: AtomicU64::new(seed_counter()),
                 connected: AtomicBool::new(false),
@@ -503,6 +506,7 @@ impl RemoteRuntime {
                 rejected_worker_epochs: Mutex::new(HashSet::new()),
                 transient_snapshot_failures: Mutex::new(HashSet::new()),
                 notify,
+                pump_observation: pump_observation::PumpObservation::default(),
                 command_counter: AtomicU64::new(seed_counter()),
                 turn_counter: AtomicU64::new(seed_counter()),
                 connected: AtomicBool::new(false),
@@ -593,8 +597,15 @@ impl RemoteRuntime {
                 return;
             }
             shared.protocol.store(bootstrap.protocol, Ordering::Release);
-            merge_worker_snapshots_with_protocol(&shared, bootstrap.workers, bootstrap.protocol)
-                .await;
+            pump_observation::observe_phase!(
+                shared.pump_observation,
+                "startup_inventory",
+                merge_worker_snapshots_with_protocol(
+                    &shared,
+                    bootstrap.workers,
+                    bootstrap.protocol
+                )
+            );
             if shared.shutdown.load(Ordering::Acquire) {
                 return;
             }
@@ -628,6 +639,11 @@ impl RemoteRuntime {
                 runtime.refresh_wrap_up_steering();
             }
         });
+    }
+
+    /// Content-free reader-stage evidence when the local runtime tunnel stalls.
+    pub fn pump_progress(&self) -> pump_observation::PumpProgress {
+        self.shared.pump_observation.snapshot()
     }
 
     /// Refresh admission evidence on a live but quiet connection. Adoption only
@@ -1955,26 +1971,42 @@ async fn connected(
     buffered: Vec<Frame>,
     notify_rx: &mut mpsc::UnboundedReceiver<()>,
 ) -> Result<()> {
-    write_broker_frame(
-        &mut writer,
-        &Frame::CoreCommand {
-            command: CoreCommand::SetDesiredGeneration {
-                generation: shared.desired_generation.clone(),
-                worker_command: shared.desired_worker_command.clone(),
+    let pump = &shared.pump_observation;
+    pump_observation::observe_phase!(
+        pump,
+        "generation_write",
+        write_broker_frame(
+            &mut writer,
+            &Frame::CoreCommand {
+                command: CoreCommand::SetDesiredGeneration {
+                    generation: shared.desired_generation.clone(),
+                    worker_command: shared.desired_worker_command.clone(),
+                },
             },
-        },
-    )
-    .await?;
-    send_declarations(shared, &mut writer).await?;
+        )
+    )?;
+    pump_observation::observe_phase!(
+        pump,
+        "send_declarations",
+        send_declarations(shared, &mut writer)
+    )?;
     let mut buffered = VecDeque::from(buffered);
     while let Some(frame) = buffered.pop_front() {
         if shared.shutdown.load(Ordering::Acquire) {
             return Ok(());
         }
-        inventory::drain_ready_ingress(shared, &mut writer).await?;
-        handle_frame(shared, frame, &mut writer).await?;
+        pump_observation::observe_phase!(
+            pump,
+            "drain_ready_ingress",
+            inventory::drain_ready_ingress(shared, &mut writer)
+        )?;
+        pump_observation::observe_phase!(
+            pump,
+            pump_observation::frame_phase(&frame),
+            handle_frame(shared, frame, &mut writer)
+        )?;
     }
-    send_pending(shared, &mut writer).await?;
+    pump_observation::observe_phase!(pump, "send_pending", send_pending(shared, &mut writer))?;
     let mut heartbeat = tokio::time::interval(Duration::from_secs(10));
     let mut last_broker_frame = tokio::time::Instant::now();
     loop {
@@ -1987,8 +2019,8 @@ async fn connected(
                     return Ok(());
                 }
                 last_broker_frame = tokio::time::Instant::now();
-                inventory::drain_ready_ingress(shared, &mut writer).await?;
-                handle_frame(shared, frame, &mut writer).await?;
+                pump_observation::observe_phase!(pump, "drain_ready_ingress", inventory::drain_ready_ingress(shared, &mut writer))?;
+                pump_observation::observe_phase!(pump, pump_observation::frame_phase(&frame), handle_frame(shared, frame, &mut writer))?;
             }
             notified = notify_rx.recv() => {
                 if shared.shutdown.load(Ordering::Acquire) {
@@ -1997,16 +2029,16 @@ async fn connected(
                 if notified.is_none() {
                     anyhow::bail!("runtime command channel closed");
                 }
-                inventory::drain_ready_ingress(shared, &mut writer).await?;
-                send_pending(shared, &mut writer).await?;
+                pump_observation::observe_phase!(pump, "drain_ready_ingress", inventory::drain_ready_ingress(shared, &mut writer))?;
+                pump_observation::observe_phase!(pump, "send_pending", send_pending(shared, &mut writer))?;
             }
             _ = heartbeat.tick() => {
                 if last_broker_frame.elapsed() > Duration::from_secs(35) {
                     anyhow::bail!("Machine broker heartbeat timed out");
                 }
-                inventory::drain_ready_ingress(shared, &mut writer).await?;
-                send_pending(shared, &mut writer).await?;
-                write_broker_frame(&mut writer, &Frame::Heartbeat).await?;
+                pump_observation::observe_phase!(pump, "drain_ready_ingress", inventory::drain_ready_ingress(shared, &mut writer))?;
+                pump_observation::observe_phase!(pump, "send_pending", send_pending(shared, &mut writer))?;
+                pump_observation::observe_phase!(pump, "heartbeat_write", write_broker_frame(&mut writer, &Frame::Heartbeat))?;
             }
         }
     }

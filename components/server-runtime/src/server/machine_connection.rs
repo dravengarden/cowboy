@@ -813,6 +813,16 @@ where
     Ok(())
 }
 
+fn report_runtime_writer_failure(machine: &str, runtime: &RemoteRuntime, error: &anyhow::Error) {
+    let pump = runtime.pump_progress();
+    tracing::warn!(
+        %error, machine,
+        reader_phase = pump.phase, reader_phase_ms = pump.duration_ms,
+        reader_recent_slow = ?pump.recent_slow,
+        "Machine runtime writer stopped"
+    );
+}
+
 fn queue_outbound_machine_command(
     machine_control: &MachineControl,
     connection: &crate::machine_control::ConnectionToken,
@@ -1115,7 +1125,7 @@ pub async fn handle_machine_ws(
                 match written {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => {
-                        tracing::warn!(%error, machine = %hello.machine_id, "Machine runtime writer stopped");
+                        report_runtime_writer_failure(&hello.machine_id, &connected_runtime, &error);
                     }
                     Err(error) => {
                         tracing::warn!(%error, machine = %hello.machine_id, "Machine runtime writer task failed");

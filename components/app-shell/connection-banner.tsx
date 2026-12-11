@@ -50,6 +50,7 @@ import {
   updatePercentLabel,
   updateShowsHairline,
 } from "./update-presentation.ts";
+import { createReconnectBackoff } from "./reconnect-backoff.ts";
 
 export type BannerKind = "down" | "reconnected" | "update";
 export interface Banner {
@@ -227,8 +228,9 @@ export function createConnectionStore(opts: ConnectionStoreOptions): ConnectionS
   // ─── Per-instance closure state (was module-level in liveview's store) ─────
   let banner: Banner | undefined = undefined;
   const listeners = new Set<() => void>();
-  // Consecutive failed (re)connect cycles; reset to 0 on a successful open.
+  // Banner failures reset on admission; transport backoff needs stability.
   let attempts = 0;
+  const backoff = createReconnectBackoff(reconnectBackoffMaxMs);
   // Whether the current outage actually surfaced the red banner — so the reopen
   // only flashes green for outages the user was told about, not a sub-threshold
   // blip.
@@ -294,6 +296,7 @@ export function createConnectionStore(opts: ConnectionStoreOptions): ConnectionS
   function connectionReady(): void {
     const recovered = outageSurfaced;
     attempts = 0;
+    backoff.ready();
     outageSurfaced = false;
     // Recovered from a surfaced outage → flash green, but never stomp a sticky
     // blue update banner (it outranks everything). The async probe may replace
@@ -324,16 +327,10 @@ export function createConnectionStore(opts: ConnectionStoreOptions): ConnectionS
       outageSurfaced = true;
       setBanner({ kind: "down" });
     }
-    // Probe the build on EVERY drop, not just on a successful reconnect. A deploy
-    // restarts the server, which is often WHY we just disconnected — and if the WS
-    // reconnect then wedges, connectionReady (the only other probe trigger besides
-    // tab-foreground) never fires, so the new build would otherwise stay invisible
-    // and the tab sits on "reconnecting…" forever. Probing here means: once the
-    // server is back as a new build, the next drop detects it → update banner →
-    // auto-reload onto the fresh bundle. The fetch just fails (no-op) while the
-    // server is still down mid-restart.
+    // Probe each drop, even if reconnect never succeeds: a deployment may
+    // require a new client bundle. In-flight version probes already coalesce.
     void probeVersion("connection_lost");
-    return Math.min(reconnectBackoffMaxMs, 1000 * 2 ** Math.max(0, attempts - 1));
+    return backoff.failed();
   }
 
   function updateAvailable(): void {

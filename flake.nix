@@ -16,7 +16,7 @@
 
   # Machine host fixes retain the separately accepted detached-worker bundle.
   # Advance this exact source only with worker/adapter maintenance acceptance.
-  inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/matrix.git?rev=80e30835a2f7445a3773419dd9c904336a8f859a";
+  inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/matrix.git?rev=7efaed126b9318d168eefbca8144c384ee0fe63e";
 
   # Pinned Blitz MCP v2 protocol libraries, also used for Cargo vendoring.
   inputs.blitz-mcp = {

@@ -1706,6 +1706,17 @@ mod tests {
             (old, next)
         }
 
+        /// Rewrite the recorded account, bypassing the reader's validation.
+        pub(crate) fn set_worker_exit_account_for_test(
+            &self,
+            key: &SessionAgentKey,
+            account: ProviderAccountId,
+        ) {
+            let mut receipt = self.account_worker_exit(key).unwrap().unwrap();
+            receipt.account = account;
+            self.persist_worker_exit(key, &receipt).unwrap();
+        }
+
         pub(crate) fn set_worker_exit_boot_for_test(&self, session: &str, boot: uuid::Uuid) {
             let mut receipt = self.account_worker_exit_current(session).unwrap().unwrap();
             assert!(!receipt.tree_exited && receipt.containment.is_none());

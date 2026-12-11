@@ -153,6 +153,13 @@ async function until(condition: () => boolean, timeoutMs = 3000): Promise<void> 
 }
 const settle = (ms: number): Promise<void> => advanceTime(ms);
 
+async function fireScheduledRetry(before: number): Promise<FakeSocket> {
+  await until(() => store.getSyncStatus().retryAt !== undefined);
+  await settle(store.getSyncStatus().retryAt! - virtualNow);
+  await until(() => FakeSocket.all.length === before + 1, 4_000);
+  return FakeSocket.all.at(-1)!;
+}
+
 test("foreground recovery, connect and user retry before principal binding do not start sync", async () => {
   expect(productSyncPrincipal()).toBeUndefined();
   const ready = spyOn(database, "ready");
@@ -387,9 +394,7 @@ test("active queue edit holds re-declare after socket reconnect until cleared", 
   // Drop and reconnect: the store must automatically re-declare the active hold.
   const before = FakeSocket.all.length;
   first.drop();
-  await settle(3_000);
-  await until(() => FakeSocket.all.length === before + 1, 4_000);
-  const reconnected = FakeSocket.all.at(-1)!;
+  const reconnected = await fireScheduledRetry(before);
   reconnected.accept();
   reconnected.receive({ type: "bootstrap_complete" });
   await until(() => store.getSyncStatus().phase === "live");
@@ -404,9 +409,7 @@ test("active queue edit holds re-declare after socket reconnect until cleared", 
   store.setQueueEditing("s-hold", null);
   const beforeClear = FakeSocket.all.length;
   reconnected.drop();
-  await settle(3_000);
-  await until(() => FakeSocket.all.length === beforeClear + 1, 4_000);
-  const afterClear = FakeSocket.all.at(-1)!;
+  const afterClear = await fireScheduledRetry(beforeClear);
   afterClear.accept();
   afterClear.receive({ type: "bootstrap_complete" });
   await until(() => store.getSyncStatus().phase === "live");
@@ -635,9 +638,7 @@ for (const matchingRecovery of [true, false]) {
     // lists hold, so no later frame names the original send again.
     const before = FakeSocket.all.length;
     first.drop();
-    await settle(3_000);
-    await until(() => FakeSocket.all.length === before + 1, 4_000);
-    const second = FakeSocket.all.at(-1)!;
+    const second = await fireScheduledRetry(before);
     second.accept();
     const recoveredText = matchingRecovery ? text : "a different parked message";
     const draft = { id: "recovery-1", text: recoveredText, content: [{ type: "text", text: recoveredText }] };
@@ -724,6 +725,62 @@ for (const alreadyVisible of [true, false]) {
     expect(storeState.qClients.get(sessionId)?.pending()).toEqual([]);
   });
 }
+
+test("bootstrap watchdog retires a stalled socket into one automatic backoff", async () => {
+  const before = FakeSocket.all.length;
+  store.retrySyncNow();
+  await until(() => FakeSocket.all.length === before + 1);
+  const stalled = FakeSocket.all.at(-1)!;
+  stalled.accept();
+  const admission = Promise.withResolvers<realDatabase.SyncDataset>();
+  const lookup = spyOn(database, "connection").mockImplementationOnce(() => admission.promise);
+  await settle(11_999);
+  expect(FakeSocket.all.length).toBe(before + 1);
+  await settle(1);
+  expect(stalled.readyState).toBe(FakeSocket.CLOSED);
+  expect(FakeSocket.all.length).toBe(before + 1);
+  recoverSocket("network_online");
+  recoverSocket("delivery_unconfirmed");
+  connect();
+  await settle(10);
+  expect(FakeSocket.all.length).toBe(before + 1);
+  admission.resolve(dataset);
+  lookup.mockRestore();
+  await until(() => store.getSyncStatus().retryAt !== undefined);
+  const retryAt = store.getSyncStatus().retryAt!;
+  // The failed socket's late close and automatic recovery hints must not
+  // cancel the countdown or dispatch another connection ahead of it.
+  stalled.drop();
+  recoverSocket("foreground_stale");
+  recoverSocket("network_online");
+  recoverSocket("delivery_unconfirmed");
+  await settle(retryAt - virtualNow - 1);
+  expect(FakeSocket.all.length).toBe(before + 1);
+  expect(store.getSyncStatus().retryAt).toBe(retryAt);
+  await settle(1);
+  await until(() => FakeSocket.all.length === before + 2);
+}, 15_000);
+
+test("a failed foreground liveness probe and a stuck upgrade both back off", async () => {
+  const live = FakeSocket.all.at(-1)!;
+  live.accept();
+  live.receive({ type: "bootstrap_complete" });
+  await until(() => store.getSyncStatus().phase === "live");
+  const before = FakeSocket.all.length;
+  recoverSocket("foreground_stale");
+  expect(live.sent.some((raw) => JSON.parse(raw).type === "connection_probe")).toBe(true);
+  await settle(4_000);
+  expect(live.readyState).toBe(FakeSocket.CLOSED);
+  expect(FakeSocket.all.length).toBe(before);
+  const stuck = await fireScheduledRetry(before);
+  // FakeSocket.close does not invoke onclose: the guard itself must retire
+  // the failed attempt and schedule the next one.
+  await settle(8_000);
+  expect(stuck.readyState).toBe(FakeSocket.CLOSED);
+  expect(FakeSocket.all.length).toBe(before + 1);
+  stuck.drop();
+  await fireScheduledRetry(before + 1);
+}, 15_000);
 
 // Last: an auth-required close pauses the product socket until the sign-in
 // cookie changes, which this harness never signals.

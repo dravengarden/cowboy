@@ -59,6 +59,15 @@ events over a hole.
   by `(session_id, seq)`.
 - A bootstrap contains only global state plus the focused session.
 - A stalled write times out so the connection can reconcile.
+- Automatic reconnects use one owned admission check or scheduled retry,
+  including upgrade, bootstrap and liveness failures. Failed guards retire
+  the socket without waiting for its late close callback. Foreground,
+  network and delivery-recovery hints coalesce with pending retry work.
+  Exponential backoff uses jitter (first 1–1.25 s, capped at 15 s with
+  a spread); admission alone does not reset retry pressure until the
+  admitted socket has remained stable for 60 s. Explicit user retry or
+  credential change may bypass the wait; capacity retry hints and
+  authentication-required pauses retain their existing semantics.
 - On reconnect the client resends pending mutations, except rows still
   waiting on their durability barrier.
 
@@ -67,6 +76,9 @@ events over a hole.
 - Verified-by: `test:components/server-runtime/src/server/bootstrap_tests.rs::focused_bootstrap_does_not_replay_another_session`
 - Verified-by: `test:components/server-runtime/src/server/websocket_send_tests.rs::stalled_websocket_write_times_out_so_the_connection_can_reconcile`
 - Verified-by: `test:web/src/stateSyncLifecycle.test.ts::reconnect and reentrant observers cannot send an optimistic row before its durability barrier`
+- Verified-by: `test:web/src/reconnectBackoff.test.ts::briefly admitted sockets retain exponential reconnect pressure and jitter`
+- Verified-by: `test:web/src/storeConnection.isolated.ts::bootstrap watchdog retires a stalled socket into one automatic backoff`
+- Verified-by: `test:web/src/storeConnection.isolated.ts::a failed foreground liveness probe and a stuck upgrade both back off`
 
 ### req-6d3c5d: Durable mutations commit before transport
 
