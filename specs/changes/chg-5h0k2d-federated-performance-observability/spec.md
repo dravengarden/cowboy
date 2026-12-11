@@ -53,7 +53,7 @@ Queue submissions with notify were accepted for:
 | Owner/session | Boundary |
 | --- | --- |
 | `sess-q25qeb5x` / chg-kaszke | Desktop/iOS/PWA/native client sources, independent admission and capture/transport/report/query budgets, ownership/resource ceilings and regression gates. Provisional manifest verified at `415c4132e2622c337b12d4a2cbb7369706228151` (req-cm6m02/04/06/07/08), not an approved wire; consume only accepted semantic contract. |
-| `sess-9w3615m6` / chg-tcfw39 | Server process/runtime/channel/DB and owned-unit instruments, resource budget/verdict/cohort/alert rules, host-infrastructure requirements to Columbus (not implementation). Verified provisional tracked draft `c66ab662550d76b5e48b68ccb9f12d1090795160` (req-sre001–008), under separate Neon review, not approved. This change alone owns generic Clio **query/trace** requests. No Clio host collector or mandatory profile signal. The server owner's separate `sess-g3cmw59r` is only deferred generic OTLP Profiles assessment, not an implementation dependency. |
+| `sess-9w3615m6` / chg-tcfw39 | Server process/runtime/channel/DB and owned-unit instruments, resource budget/verdict/cohort/alert rules, host-infrastructure requirements to Columbus (not implementation). Verified provisional tracked draft `c66ab662550d76b5e48b68ccb9f12d1090795160` (req-sre001–008), under separate Neon review, not approved. This change alone owns generic Clio **query/trace** requests. No Clio host collector or mandatory profile signal. The server owner's separate `sess-g3cmw59r` / chg-rms3km is only deferred generic OTLP Profiles assessment, not an implementation dependency. |
 | `sess-8xtekz5t` / chg-mtg03g, chg-q9hvcn/chg-s8y7kc | SQLite scheduling and field-evidence reliability. Completed coordination confirms exact current coverage and histogram contracts below; additional prospective fields remain unsupported until accepted/shipped. |
 | `sess-ch2s8zn5` (created in Clio workspace; initial prompt `initial:sess-ch2s8zn5`, notify accepted) | Generic, versioned offline caller query/trace/metric-interval/aggregate interface: exact IDs and bounded windows, stable keys/continuations, per-source coverage and clock metadata, mergeable results; distinct output vs work caps, tests across rotation and stopped collector. Clio owner must approve its own new contracts. No consumer topology, auth, client ingest, skew algorithm, resource collection/profiling, forwarding or deployment. |
 
@@ -193,7 +193,15 @@ disabled/unavailable/incomplete/insufficient/observed/pass/warn/breach
 remain distinct. Exact thresholds, episode/alert policy, capture and optional
 profile limits remain entirely in the producer's own approved package.
 The adapter can return nonmergeable summaries when histogram distributions
-are unavailable and then withhold a global merge/rank.
+are unavailable and then withhold a global merge/rank. Use the proposed
+single producer-owned `contracts/resource-telemetry-instruments.json`
+name/type/unit/label manifest shared with chg-kaszke after both approvals;
+this consumer maps its versioned dictionary and tests compatible decoding,
+does not create another manifest or assume responsibility for its writer.
+Carry exact nullable extrema and gauge last timestamp vs sampled max,
+covered monotonic duration and counter-lifetime/reset semantics, complete
+histogram edges/counts/sum when available, gap ranges and producer-issued
+budget/rule revision, verdict and alert episode.
 
 The provisional client manifest uses service.name/service.version, os.type,
 closed matrix.component, matrix.resource.source/coverage; preserve the
@@ -271,7 +279,14 @@ effective/emitter or interval clock and precision. For Matrix retained logs
 use observed time for selection (client relay observed at Controller), preserving
 original event/span start/end and monotonic duration for display. Resource
 points retain measured interval and labels; convert units only losslessly or
-declare approximation. Clio may lack observation timestamps; distinguish that,
+declare approximation. The requested reference window is not a replacement
+for a producer's interval convention (e.g. resource `(from,to]` or
+Clio's inclusive effective-time record filter). Translate with the stated
+endpoint/precision semantics, keep original bounds and actual covered
+monotonic duration, use only eligible source intervals for aggregation.
+An interval crossing an unsound boundary stays labelled partial/unmapped;
+never shift a right-inclusive bucket into another population or split it
+without source evidence. Clio may lack observation timestamps; distinguish that,
 do not re-label emitter time as receive time.
 
 A negotiated heartbeat echo can carry Controller send/receive wall and
