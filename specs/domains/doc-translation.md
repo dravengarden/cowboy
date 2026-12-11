@@ -107,7 +107,9 @@ copy of the sealed credential that the Machine removes on every exit.
 - The generic Plugin host route never starts a translation; only the
   account-admitted `TranslatePortableBlocks` (Machine protocol 75) does. A
   credential wipe, account fence or removal kills a running translation and
-  drains it before its own receipt, or fails closed.
+  drains it before its own receipt, or fails closed: its slot is released
+  only once the collector's process group is gone and its private copy is
+  removed.
 - A Machine-produced translation is untrusted input to the deterministic
   validator ([req-9d4t6c](#req-9d4t6c-deterministic-verification)).
 - An OpenAI-compatible endpoint's HTTP 401 degrades with `invalid_api_key`.
@@ -127,6 +129,9 @@ copy of the sealed credential that the Machine removes on every exit.
 - Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::a_release_without_the_translation_declaration_never_translates`
 - Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::a_wipe_during_a_turn_kills_the_collector_and_drains_the_slot_first`
 - Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::a_fence_or_removal_drain_kills_the_collector_and_holds_the_slot`
+- Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::a_drain_returns_only_after_a_sigterm_ignoring_descendant_is_gone`
+- Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::a_private_copy_that_cannot_be_removed_fails_the_drain_closed`
+- Verified-by: `test:components/wire/src/machine_protocol/portable_usage.rs::translation_codes_survive_the_closed_classification`
 - Verified-by: `test:components/machine/src/machine_cli/command_sessions.rs::renewal_and_translation_are_refused_on_the_generic_host_route`
 - Verified-by: `test:plugins/collector-sidecars.test.js::Codex translate runs one ephemeral read-only turn that can reach no refresh endpoint`
 - Verified-by: `test:plugins/collector-sidecars.test.js::Codex translate maps a rejected or unrefreshable token to authentication required without retry`
