@@ -1105,6 +1105,8 @@ process.stdout.write("[]");
         "approval_policy=never",
         "-c",
         "sandbox_mode=danger-full-access",
+        "-c",
+        "tools.experimental_request_user_input.enabled=false",
         "--forwarded-arg",
       ],
       {
@@ -1123,6 +1125,7 @@ process.stdout.write("[]");
     assert.ok(process.env.COWBOY_PRIVATE_CODEX_BRIDGE, "delegated launch keeps ordinary bridge");
     const delegatedArgs = JSON.parse(process.env.COWBOY_PRIVATE_CODEX_ARGUMENTS);
     assert.ok(delegatedArgs.includes("approval_policy=never"));
+    assert.ok(delegatedArgs.includes("tools.experimental_request_user_input.enabled=false"));
     assert.ok(delegatedArgs.includes('web_search="disabled"'));
     assert.ok(delegatedArgs.includes('service_tier="fast"'));
     assert.ok(
@@ -1167,6 +1170,10 @@ process.stdout.write("[]");
     assert.equal(process.env.COWBOY_CODEX_PROMPT_SUGGESTIONS, "1");
     const ordinaryArgs = JSON.parse(process.env.COWBOY_PRIVATE_CODEX_ARGUMENTS);
     assert.equal(ordinaryArgs.includes('web_search="disabled"'), false);
+    assert.equal(
+      ordinaryArgs.includes("tools.experimental_request_user_input.enabled=false"),
+      false,
+    );
     assert.ok(
       ordinaryArgs.includes(`developer_instructions=${JSON.stringify(AGENT_CALLS_PROMPT)}`),
     );

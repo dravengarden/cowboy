@@ -735,7 +735,10 @@ async function permit($, event, input, run, hook = {}) {
     check = {
       decision: "ask",
       source: "hook",
-      reason: hook.ask || "PreToolUse hook requested approval.",
+      reason:
+        typeof hook.ask === "string" && hook.ask.trim()
+          ? hook.ask
+          : "PreToolUse hook requested approval.",
     };
   }
   if (check?.decision === "allow") return { input };

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   MANAGED_PROFILE_FLAG,
@@ -161,6 +162,14 @@ test("managed configuration and native commands are refused", () => {
 });
 
 test("executor profile disallows only questions and preserves the normal disallowed list", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../provider.json", import.meta.url), "utf8"));
+  assert.deepEqual(manifest.runtime.delegation_profiles.executor_v1.arguments, [
+    EXECUTOR_PROFILE_FLAG,
+  ]);
+  assert.ok(!manifest.runtime.arguments.includes(EXECUTOR_PROFILE_FLAG));
+  assert.ok(
+    !manifest.runtime.managed_profiles.read_only_v1.arguments.includes(EXECUTOR_PROFILE_FLAG),
+  );
   assert.deepEqual(executorArguments(["--x"]), { executor: false, args: ["--x"] });
   assert.deepEqual(executorArguments([EXECUTOR_PROFILE_FLAG, "--x"]), {
     executor: true,

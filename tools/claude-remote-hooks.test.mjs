@@ -1410,6 +1410,18 @@ test("the adapter runs target tool hooks around facade tools", async (t) => {
       false,
     );
   });
+  await t.test("a hook ask without a diagnostic still prompts", async () => {
+    const { call, posts, responses } = await modFixture(hooks, {
+      "pre.sh": () =>
+        out({ hookSpecificOutput: { permissionDecision: "ask", permissionDecisionReason: "  " } }),
+      "post.sh": () => ({ exitCode: 0, stdout: "" }),
+    });
+    responses.set("/permission", reply({ behavior: "deny", message: "no" }));
+    await call({ tool: "Bash", tool_use_id: "empty-reason", command: "x" });
+    const ask = posts.find(({ path }) => path === "/permission");
+    assert.equal(ask.body.source, "hook");
+    assert.equal(ask.body.reason, "PreToolUse hook requested approval.");
+  });
   await t.test("continue:false runs the tool, then ends the turn", async () => {
     const { call, posts, responses } = await modFixture(hooks, {
       "pre.sh": () => ({ exitCode: 0, stdout: "" }),

@@ -85,6 +85,83 @@ index 043a6ed9cd5682db683472945da44ede041ad9c0..b943076719deeca73939481a7517101e
 +    },
 +  );
 +});
+diff --git a/src/tests/v1/acp-agent.test.ts b/src/tests/v1/acp-agent.test.ts
+index ce67e082841839989527a6b4a7988acb853e28ce..f2943dffc10a614c5528b2036e3132bda526cdd1 100644
+--- a/src/tests/v1/acp-agent.test.ts
++++ b/src/tests/v1/acp-agent.test.ts
+@@ -6272,7 +6272,7 @@ describe("permission request cancellation", () => {
+       title: "Claude wants to read /outside/a.ts",
+       displayName: "Read file",
+       description: "Read a.ts",
+-      decisionReason: "Needed to inspect the dependency.",
++      decisionReason: "[native-check] Needed to inspect the dependency.",
+       blockedPath: "/outside/a.ts",
+     });
+ 
+@@ -6283,7 +6283,7 @@ describe("permission request cancellation", () => {
+           permission: {
+             version: 1,
+             title: "Read /outside/a.ts",
+-            description: "Reason: Needed to inspect the dependency.",
++            description: "Reason: [native-check] Needed to inspect the dependency.",
+           },
+         },
+       },
+@@ -6293,6 +6293,14 @@ describe("permission request cancellation", () => {
+       toolCallId: "tool-1",
+       title: "Read /outside/a.ts",
+       rawInput: input,
++      _meta: {
++        claudeCode: {
++          permissionDecision: {
++            source: "native-check",
++            reason: "Needed to inspect the dependency.",
++          },
++        },
++      },
+     });
+     expect(request?.toolCall.rawInput).toBe(input);
+     expect(result?.behavior === "allow" && result.updatedInput).toBe(input);
+diff --git a/src/tests/v2/v2.test.ts b/src/tests/v2/v2.test.ts
+index d0eb7ff5fa5dc7492dc2d1dd0723101160e1d75e..488be79335cd702c9687b0cbfb2cd706ff3dcac6 100644
+--- a/src/tests/v2/v2.test.ts
++++ b/src/tests/v2/v2.test.ts
+@@ -6267,7 +6267,7 @@ describe("ACP v2 core", () => {
+           {
+             agentID: "child",
+             mcpServer: { name: "docs", source: "sdk" },
+-            decisionReason: "Asks every time",
++            decisionReason: "[hook] Asks every time",
+           },
+         );
+       });
+@@ -6276,22 +6276,23 @@ describe("ACP v2 core", () => {
+       expect(request.sessionId).toBe("child");
+       const subject = request.subject as { toolCall: { _meta?: unknown } };
+       const mcpServer = { name: "docs", source: "sdk" };
++      const permissionDecision = { source: "hook", reason: "Asks every time" };
+       if (airClient) {
+         expect(request._meta).toEqual(
+           airMeta({
+             permission: {
+               version: 1,
+               title: request.title,
+-              description: "Reason: Asks every time",
++              description: "Reason: [hook] Asks every time",
+             },
+           }),
+         );
+         // AIR's rule (`permissionToolCallMeta`): no Agent call of the subagent.
+-        expect(subject.toolCall._meta).toEqual({ claudeCode: { mcpServer } });
++        expect(subject.toolCall._meta).toEqual({ claudeCode: { mcpServer, permissionDecision } });
+       } else {
+         expect(request._meta).toBeUndefined();
+         expect(subject.toolCall._meta).toEqual({
+-          claudeCode: { parentToolUseId: "toolu_launch", mcpServer },
++          claudeCode: { parentToolUseId: "toolu_launch", mcpServer, permissionDecision },
+         });
+       }
+     });
 diff --git a/src/v1/acp-agent.ts b/src/v1/acp-agent.ts
 index 3286aefe3c0feeb29b7287f564a471685c9fe688..d3e94d0fee38eefbc61eadd23648788566855913 100644
 --- a/src/v1/acp-agent.ts

@@ -60,7 +60,7 @@ No Matrix-caused false ask was established, so no permission decision was
 relaxed. The five replay-allowed commands cannot be attributed to a Matrix
 rule: native version, filesystem, configured rule or hook state may differ.
 The Read row is a native ask for the saved unparsed input, not a reproduction
-of its lost original arguments. All 65 reproducible asks remain asks.
+of its lost original arguments. All 64 reconstructable Bash asks and the saved unparsed Read input remain asks.
 Four historical compound commands containing ssh or sudo (rows 6, 42, 43,
 67) remain native asks. Independent synthetic native controls returned
 allow, allow, ask for simple ssh, simple sudo, and an unresolved destructive
