@@ -1040,7 +1040,7 @@ retained-worker-interface-check:
 
 # Registry, generated tables, static and real type-aware per-file debt.
 failure-signals-check:
-    bun x --no-install biome format tools/check-failure-signals.ts tools/failure-signals-scan.ts tools/failure-signals-typecheck.ts tools/signal-registry.ts tools/generate-signal-codes.ts tools/check-failure-signals_test.ts tools/failure-signals-diff.ts
+    bun x --no-install biome format tools/check-failure-signals.ts tools/failure-signals-scan.ts tools/failure-signals-typecheck.ts tools/signal-registry.ts tools/generate-signal-codes.ts tools/check-failure-signals_test.ts tools/failure-signals-diff.ts tools/review-signal-risk.ts
     bun test tools/check-failure-signals_test.ts
     bun tools/check-failure-signals.ts --type-aware
 

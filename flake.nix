@@ -805,11 +805,32 @@
       cowboy-controller-preBuild = ''
         test -e ${worker-registry-check}
       '';
+      # Trusted review evaluator: only these reviewed sources are bundled,
+      # never a script from the review's target worktree.
+      review-signal-checker-src = pkgs.lib.fileset.toSource {
+        root = ./.;
+        fileset = pkgs.lib.fileset.unions [
+          ./tools/review-signal-risk.ts
+          ./tools/failure-signals-diff.ts
+          ./tools/failure-signals-scan.ts
+          ./tools/signal-registry.ts
+          ./tools/check-structure.ts
+          ./tools/lib/command.ts
+        ];
+      };
       # current_exe resolves the release symlink to this package, so the
       # closed Plugin runtime must be beside the real executable too.
       cowboy-controller-postInstall = ''
         mv "$out/bin/cowboy-controller" "$out/bin/cowboy"
         ln -s ${bun}/bin/bun "$out/bin/cowboy-plugin-js"
+        mkdir -p "$out/libexec"
+        ${bun}/bin/bun build ${review-signal-checker-src}/tools/review-signal-risk.ts --target=bun --outfile="$out/libexec/review-signal-risk.js"
+        cat >"$out/bin/cowboy-review-signal-risk" <<EOF
+        #!${pkgs.runtimeShell}
+        export PATH=${pkgs.git}/bin
+        exec ${bun}/bin/bun "$out/libexec/review-signal-risk.js" "\$@"
+        EOF
+        chmod +x "$out/bin/cowboy-review-signal-risk"
       '';
       cowboy-controller-deps = craneLib.buildDepsOnly (cowboy-controller-common // {
         cargoVendorDir = cowboy-crane-vendor;
