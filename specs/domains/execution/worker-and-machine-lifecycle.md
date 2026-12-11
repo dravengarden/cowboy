@@ -37,10 +37,14 @@ binds an execution Machine, workspace and target lifetime. Native colocated
 execution does not require a remote keeper. The target keeper, not the
 transport connection, owns the split executor and its jobs. A lost keeper
 requires a new admitted incarnation, not a restart under its old identity.
+Placement belongs to the session: a session agent advance keeps the keeper
+and the worktree, and Close is sent only when the session is deleted.
 
 Source: `components/machine/src/execution_host.rs`,
 `components/machine/src/machine_broker/worker_launch.rs`,
 `src/worker/execution_launch.rs`.
+
+- Verified-by: `test:components/server-runtime/src/server/execution/sessions.rs::split_binding_survives_agent_advance_and_close_stays_deletion_only`
 
 ### req-e10003: Recover only proven lost lifetimes
 

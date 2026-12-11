@@ -1,4 +1,5 @@
 import type { MachinePluginInventory } from "@cowboy/provider-ui";
+import type { DraftDocument } from "@cowboy/web/documents/model";
 import type {
   ConfigOption,
   Envelope,
@@ -22,7 +23,7 @@ import {
   type DemoProviderId,
 } from "../fixtures/providerFacts";
 
-export type LiveScenarioId = "workspace" | "approval" | "empty";
+export type LiveScenarioId = "workspace" | "approval" | "empty" | "palette";
 
 export interface MockCodeFile {
   path: string;
@@ -67,6 +68,20 @@ export const STORYBOOK_DATASET_ID = `dataset-${BOOT_HEX}`;
 
 export const DEMO_NOW = Date.UTC(2026, 11, 3, 7, 55, 0);
 const NOW = DEMO_NOW;
+
+export const PALETTE_DRAFT: DraftDocument = {
+  id: "draft-live-palette-release",
+  title: "Release checklist",
+  kind: "document",
+  parent_id: null,
+  body: "# Release checklist\n\nRecord the verification receipt before publishing.",
+  attachments: [],
+  revision: 1,
+  body_revision: 1,
+  metadata_revision: 1,
+  updated_at_ms: NOW - 900_000,
+  deleted: false,
+};
 
 function installedPlugin(id: string, version: string, digestByte: string): MachinePluginInventory {
   return {
@@ -851,13 +866,30 @@ export function createLiveScenario(scenario: LiveScenarioId): LiveScenarioState 
   const activeSessionId = pendingApproval ? approvalSessionId : "sess-live-ui";
 
   const orderedSessions = pendingApproval ? [sessions[2]!, sessions[0]!, sessions[1]!, sessions[3]!] : sessions;
+  const extraSessions = scenario === "palette" ? [
+    "Provider catalog", "Workspace hierarchy", "Prompt caching", "Release notes",
+    "Review navigation", "Frontend performance", "Session recovery", "Model evidence",
+    "Theme contrast", "Vasco specs", "Document library", "Keyboard acceptance",
+  ].map((title, index): SessionMeta => ({
+    ...sessions[index % 3]!,
+    id: `sess-live-palette-${index + 1}`,
+    title,
+    status: "exited",
+    created_at_ms: NOW - (index + 1) * 3_600_000,
+  })) : [];
+  for (const extra of extraSessions) {
+    configOptions.set(extra.id, defaultConfigOptionsFor(extra.provider));
+    timelines.set(extra.id, []);
+  }
+  orderedSessions.push(...extraSessions);
+  const order = pendingApproval ? [approvalSessionId, "sess-live-ui", "sess-live-review"] : ["sess-live-ui", "sess-live-review", approvalSessionId];
   return {
     scenario,
     machines: machinesWithSessions(machines, orderedSessions),
     sessions: orderedSessions,
     folders,
     titles: {},
-    order: pendingApproval ? [approvalSessionId, "sess-live-ui", "sess-live-review"] : ["sess-live-ui", "sess-live-review", approvalSessionId],
+    order: [...order, ...extraSessions.map(({ id }) => id)],
     workspaceOrder: ["fld-cowboy", "fld-fleet"],
     timelines,
     configOptions,

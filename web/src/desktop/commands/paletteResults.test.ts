@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import type { SessionMeta } from "../../protocol";
 import type { DraftMetadata } from "../../documents/model";
 import { createPickerSearch } from "../../ui/workbench/fuzzyPickerSearch";
+import { withDesktopVisit, type DesktopVisit } from "../sessionVisits";
 import { desktopPaletteItems } from "./desktopPaletteItems";
 import { paletteEntries, paletteScopeAfter } from "./paletteResults";
 import { desktopLeaderSequence } from "./workspaceShortcuts";
@@ -60,6 +61,58 @@ test("All puts recent items once at the top, then counted groups with shared ran
     ],
   );
   assert.equal(new Set(rows.map((row) => row.result.item.id)).size, state.results.length);
+});
+
+test("empty All promotes twelve ranked recents while keeping every other result searchable", () => {
+  const sessions = Array.from({ length: 14 }, (_, index) => ({
+    ...session,
+    id: `session-${index}`,
+    title: `Task ${index}`,
+  }));
+  const drafts = [doc, { ...doc, id: "other-doc" }];
+  const keys = [...sessions.map(({ id }) => id), ...drafts.map(({ id }) => `draft:${id}`)];
+  const now = 100_000;
+  let visits: DesktopVisit[] = [];
+  for (const [index, key] of keys.entries()) {
+    visits = withDesktopVisit(visits, key, now - (keys.length - index) * 1000);
+  }
+  assert.equal(visits.length, 16);
+  const frecency = {
+    "command:run": { count: 2, lastUsedAt: now },
+    "command:theme": { count: 10, lastUsedAt: now },
+  };
+  const items = desktopPaletteItems({
+    sessions,
+    drafts,
+    commands: [command, { ...setting, when: () => false }],
+    visits,
+    activeSpec: { sessionId: sessions[0]!.id, changeId: "active", title: "Active spec" },
+  });
+  const search = createPickerSearch(items, { now, frecency });
+  const results = search("", "all").results;
+  const rows = paletteEntries(results, true, true, frecency);
+  const recentIds = [
+    "spec-review:session-0:active",
+    "command:run",
+    "draft:other-doc",
+    "draft:d",
+    ...sessions.slice(6).reverse().map(({ id }) => `session:${id}`),
+  ];
+  assert.deepEqual(rows[0]?.group, { id: "recent", label: "Recent", count: 12 });
+  assert.deepEqual(rows.slice(0, 12).map((row) => row.result.item.id), recentIds);
+  assert.ok(rows.slice(1, 12).every((row) => !row.group));
+  assert.deepEqual(rows[12]?.group, { id: "sessions", label: "Sessions", count: 6 });
+  assert.equal(rows.length, results.length);
+  assert.equal(new Set(rows.map((row) => row.result.item.id)).size, results.length);
+  assert.ok(
+    paletteEntries(search("Task", "all").results, true, false, frecency).every(
+      (row) => row.group?.id !== "recent",
+    ),
+  );
+  assert.equal(
+    paletteEntries(search("", "sessions").results, false, true, frecency).length,
+    sessions.length,
+  );
 });
 
 test("active spec precedence survives grouping; searches lead with best shared result instead of fixed kind order", () => {

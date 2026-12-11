@@ -14,7 +14,7 @@ export const PALETTE_SCOPES = [
 export type PaletteResult = FuzzySearchResult<DesktopPaletteItem>;
 export type PaletteEntry = CompactPickerEntry<DesktopPaletteItem>;
 
-const RECENT_GROUP_LIMIT = 6;
+const RECENT_GROUP_LIMIT = 12;
 
 /** Keep the shared scorer's order within every group. In a search, the
  * highest-ranked matching group's first row leads (including exact leader

@@ -6,10 +6,11 @@
 import { setActiveSessionId } from "@cowboy/web/controlPlane";
 import { openSession } from "@cowboy/web/store";
 import { requestPickSession } from "@cowboy/web/sessionPickRequest";
-import type { LiveScenarioId } from "./mockCowboyFixtures";
+import { recordDesktopVisit } from "@cowboy/web/desktop/sessionVisits";
+import { PALETTE_DRAFT, type LiveScenarioId } from "./mockCowboyFixtures";
 import { mockCowboyServer } from "./mockCowboyServer";
 
-export const LIVE_SCENARIOS: readonly LiveScenarioId[] = ["workspace", "approval", "empty"];
+export const LIVE_SCENARIOS: readonly LiveScenarioId[] = ["workspace", "approval", "empty", "palette"];
 
 export function isLiveScenario(value: unknown): value is LiveScenarioId {
   return typeof value === "string" && (LIVE_SCENARIOS as readonly string[]).includes(value);
@@ -19,6 +20,16 @@ export function isLiveScenario(value: unknown): value is LiveScenarioId {
 export function activateScenario(scenario: LiveScenarioId): string {
   mockCowboyServer.activateScenario(scenario);
   const activeId = mockCowboyServer.getInitialSessionId();
+  if (scenario === "palette") {
+    const keys = mockCowboyServer.snapshotPreview().sessions
+      .filter((session) => session.trashed_at_ms === undefined)
+      .map((session) => session.id);
+    keys.splice(1, 0, `draft:${PALETTE_DRAFT.id}`);
+    const now = Date.now();
+    for (const [index, key] of [...keys.entries()].reverse()) {
+      recordDesktopVisit(key, now - index * 120_000);
+    }
+  }
   setActiveSessionId(activeId || null);
   try {
     if (activeId) {

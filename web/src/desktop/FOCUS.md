@@ -1395,9 +1395,11 @@ bare letter, colon, question mark, comma, or backslash.
 The global palette uses the shared compact fuzzy picker, not a mini-cockpit
 of nested modal panes. One search/scope line holds five counted scopes
 (All, Sessions, Docs, Commands, Settings); the row grid and preview keep a
-fixed modal footprint across scope and query changes. All starts with Recent
-and active review picks, then groups the remaining items without duplicates;
-with a query, the best matching group leads and the shared fuzzy/frecency
+fixed modal footprint across scope and query changes. With an empty query,
+All starts with up to twelve recent and active review picks, then groups the
+remaining items without duplicates; the results scroll inside the palette.
+The separate Recent jump list (`␣O`) keeps its nine digit slots.
+With a query, the best matching group leads and the shared fuzzy/frecency
 score ranks inside each group. The wide preview is a read-only context pane;
 it never opens a Session or starts a language adapter. The narrow picker
 keeps the icon, title and status; secondary columns yield to actual list width.

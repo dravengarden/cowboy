@@ -64,7 +64,7 @@ type Fixture = Awaited<ReturnType<typeof mountDesktopPaletteFixture>>;
 
 async function checkChrome() {
   await until(
-    () => q('[data-ui-fuzzy-scope="all"] [data-picker-scope-count]')?.textContent === "28",
+    () => q('[data-ui-fuzzy-scope="all"] [data-picker-scope-count]')?.textContent === "29",
     "Palette registry/library did not mount",
   );
   await until(() => document.activeElement === input(), "Palette did not focus the native search");
@@ -90,6 +90,12 @@ async function checkChrome() {
   );
   const ids = rows().map((row) => row.dataset.uiFuzzyRow);
   check(new Set(ids).size === ids.length, "Recent was duplicated in a category");
+  check(
+    q('[data-picker-group="recent"]')?.textContent?.replace(/\s/g, "") === "Recent12" &&
+      rows()[12]?.previousElementSibling?.getAttribute("data-picker-group") === "sessions" &&
+      ids.slice(0, 12).includes("draft:palette-release-guide"),
+    "Empty All did not show twelve mixed recents before the category groups",
+  );
   const row = selected();
   check(selection() === "session:palette-0", "Recent no longer leads");
   check(
@@ -196,6 +202,52 @@ async function checkModes(fixture: Fixture) {
   await until(() => selection() === "session:palette-1", "Normal Ctrl-J did not move");
   check(press("k", "KeyK", { ctrlKey: true }), "Normal Ctrl-K was not claimed");
   await until(() => selection() === "session:palette-0", "Normal Ctrl-K did not move");
+}
+
+async function checkRecentScroll() {
+  const dialog = q<HTMLElement>("[role=dialog]")!;
+  const list = q<HTMLElement>("[data-palette-results]")!;
+  const originalHeight = dialog.style.height;
+  try {
+    dialog.style.height = "300px";
+    await delay();
+    check(list.clientHeight < 12 * rows()[0]!.offsetHeight, "Short fixture fits all recents");
+    const header = size(q("[data-input-picker-search]")!);
+    const footer = size(q("[data-input-picker-footer]")!);
+    for (let index = 1; index < 12; index++) {
+      check(press("ArrowDown", "ArrowDown"), "Recent ArrowDown was not claimed");
+      await until(
+        () => selected()?.dataset.paletteIndex === String(index),
+        `ArrowDown did not reach recent row ${index + 1}`,
+      );
+    }
+    const cursor = selected()!.getBoundingClientRect();
+    const viewport = list.getBoundingClientRect();
+    check(
+      list.scrollTop > 0 && cursor.top >= viewport.top - 1 && cursor.bottom <= viewport.bottom + 1,
+      "Twelfth recent did not scroll into view inside the picker",
+    );
+    check(
+      size(q("[data-input-picker-search]")!) === header &&
+        size(q("[data-input-picker-footer]")!) === footer,
+      "Scrolling recents moved the fixed search or footer",
+    );
+    press("9", "Digit9");
+    await delay();
+    check(
+      selected()?.dataset.paletteIndex === "11" && currentScope() === "all",
+      "A row digit was introduced into the palette's scope-key grammar",
+    );
+    for (let index = 10; index >= 0; index--) {
+      check(press("ArrowUp", "ArrowUp"), "Recent ArrowUp was not claimed");
+      await until(
+        () => selected()?.dataset.paletteIndex === String(index),
+        `ArrowUp did not return to recent row ${index + 1}`,
+      );
+    }
+  } finally {
+    dialog.style.height = originalHeight;
+  }
 }
 
 async function checkLabels() {
@@ -467,7 +519,8 @@ export async function runDesktopPaletteBrowserChecks(fixture: Fixture): Promise<
       "compact shared header, counted groups, aligned 28px rows, Provider/status/model/time and wide Session preview",
     );
     await checkModes(fixture);
-    tests.push("Insert/Normal Control motions, native focus, cold preview and IME ownership");
+    await checkRecentScroll();
+    tests.push("Insert/Normal Control motions, native focus, cold preview, IME ownership and twelve recents scrolling");
     await checkLabels();
     tests.push("visible row labels, no reflow, jump without activation and Esc cancellation");
     await checkScopes();

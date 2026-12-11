@@ -102,6 +102,7 @@ import {
   buildCodeTree,
   createLiveScenario,
   defaultConfigOptionsFor,
+  PALETTE_DRAFT,
   STORYBOOK_DATASET_ID,
   STORYBOOK_USER_ID,
   type LiveScenarioId,
@@ -792,6 +793,7 @@ export class MockCowboyServer {
     this.state = createLiveScenario(scenario);
     this.initialSessionId = this.state.activeSessionId;
     this.drafts.clear();
+    if (scenario === "palette") this.drafts.set(PALETTE_DRAFT.id, { ...PALETTE_DRAFT });
     this.draftReceipts.clear();
     this.automaticUpdates.clear();
     this.review.clear();
