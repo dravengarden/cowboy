@@ -251,7 +251,6 @@ pub struct Persistence {
     pub hub: Hub,
     pub store: Option<Store>,
     pub health: Option<Arc<PersistenceHealth>>,
-    pub writer_task: Option<tokio::task::JoinHandle<()>>,
     pub session_id_floor: u64,
     pub plugin_lifecycle_fences: PluginLifecycleFences,
     pub telemetry_binding_fence: crate::telemetry_binding::LegacyFence,
@@ -406,7 +405,7 @@ pub async fn open_persistence(
         Arc<crate::telemetry_plugin::background_policy::BackgroundPolicy>,
     >,
     runtime_health: &Arc<RuntimeHealth>,
-    store_shutdown_rx: &watch::Receiver<bool>,
+    lifetime: &mut super::persistence_lifetime::PersistenceLifetime,
 ) -> anyhow::Result<Persistence> {
     if let Some(url) = args.database_url() {
         let store = Store::connect(url, args.data_dir.join("artifacts"))
@@ -446,28 +445,16 @@ pub async fn open_persistence(
         let (sink, rx) = StoreSink::channel(STORE_QUEUE_CAPACITY, Arc::clone(&health));
         let hub = Hub::with_store(Some(sink));
         restore_hub_from_store(&store, &hub).await?;
-        // Background DB writer: dequeues StoreWrite intents and applies them.
-        // Errors are logged but don't bring the daemon down — the in-memory
-        // state remains authoritative for the current process.
-        runtime_health.set_store_writer(true);
-        let writer_health = Arc::clone(runtime_health);
-        let writer_store = store.clone();
-        let writer_persistence_health = Arc::clone(&health);
-        let writer_shutdown = store_shutdown_rx.clone();
-        let writer_acks = hub.store_ack_sink();
-        let writer_floors = hub.snapshot_freeze_floors();
-        let writer_task = tokio::spawn(async move {
-            run_store_writer_with_floors(
-                writer_store,
+        lifetime
+            .start_writer(
+                store.clone(),
                 rx,
-                writer_persistence_health,
-                writer_shutdown,
-                Some(writer_acks),
-                writer_floors,
+                &hub,
+                runtime_health.clone(),
+                health.clone(),
             )
-            .await;
-            writer_health.set_store_writer(false);
-        });
+            .await?;
+        let store_shutdown_rx = lifetime.store_shutdown();
         // Observed subagent transcripts have their own bounded writer, so
         // they can never delay the session timeline's persistence.
         crate::subagent_transcripts::spawn_writer(store.clone());
@@ -488,7 +475,6 @@ pub async fn open_persistence(
             hub,
             store: Some(store),
             health: Some(health),
-            writer_task: Some(writer_task),
             session_id_floor: 1, // Legacy Supervisor constructor argument.
             plugin_lifecycle_fences,
             telemetry_binding_fence,
@@ -504,7 +490,6 @@ pub async fn open_persistence(
             hub: Hub::new(),
             store: None,
             health: None,
-            writer_task: None,
             session_id_floor: 1,
             plugin_lifecycle_fences,
             telemetry_binding_fence,

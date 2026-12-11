@@ -734,6 +734,9 @@
     "call:delete_peer_watch": 1,
     "call:submit_peer_notice": 2
   },
+  "components/server-runtime/src/server/persistence_lifetime/claim.rs": {
+    "call:claim_native_conversation_purge": 1
+  },
   "components/server-runtime/src/server/pinned_docs/card.rs": {
     "call:admit_agent_operation": 1,
     "call:clear_epoch": 1,

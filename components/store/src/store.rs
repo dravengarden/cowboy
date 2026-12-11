@@ -38,6 +38,7 @@ use sqlx::postgres::{PgPool, PgPoolOptions};
 
 mod observed_sql;
 use observed_sql as sql;
+pub use observed_sql::SqliteExecutionScope;
 pub mod account_controls;
 pub mod account_reset_schedules;
 pub use account_reset_schedules::AccountResetSchedule;
@@ -1329,6 +1330,11 @@ impl Store {
             passkey_storage: std::sync::Arc::default(),
             observed_storage_metrics: std::sync::Arc::default(),
         })
+    }
+
+    /// Serving persistence isolation applies only to the writable file Store.
+    pub fn has_writable_sqlite_file(&self) -> bool {
+        matches!(&self.backend, StorageBackend::Sqlite(db) if db.reservations.is_some())
     }
 
     pub async fn attach_passkey_storage(

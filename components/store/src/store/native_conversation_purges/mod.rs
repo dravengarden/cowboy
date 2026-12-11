@@ -447,7 +447,15 @@ impl Store {
                 queries::claim_pg(pg, operation_id, now_ms, lease_ms).await
             }
             StorageBackend::Sqlite(db) => {
-                queries::claim_sqlite(db, operation_id, now_ms, lease_ms).await
+                let claim = queries::claim_sqlite(db, operation_id, now_ms, lease_ms).await;
+                #[cfg(any(test, feature = "test-support"))]
+                if matches!(&claim, Ok(NativeConversationPurgeClaim::Claimed { .. })) {
+                    super::fixtures::SqliteWriteLatch::pause(
+                        "native_conversation_purges::committed",
+                    )
+                    .await;
+                }
+                claim
             }
         }
     }

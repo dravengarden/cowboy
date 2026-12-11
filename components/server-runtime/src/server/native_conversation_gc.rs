@@ -8,6 +8,7 @@
 //! first dispatch, and reconciles the exact Machine outcome before releasing
 //! or settling the claim.
 
+use super::persistence_lifetime::{ClaimExecutionLoss, PurgeClaims};
 use super::*;
 use crate::machine_control::NativePurgeRpcError;
 use crate::provider_account::{
@@ -17,8 +18,10 @@ use crate::store::native_conversation_purges::{
     DEFERRED_RECHECK_MS, NativeConversationPurgeClaim, NativeConversationPurgeRecord,
     PURGE_CLAIM_LEASE_MS,
 };
+use std::ops::ControlFlow;
+use std::sync::atomic::AtomicBool;
 
-const STARTUP_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
+pub(super) const STARTUP_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
 const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 const BATCH_LIMIT: i64 = 32;
 const BASE_BACKOFF_MS: i64 = 30_000;
@@ -68,11 +71,65 @@ fn hub_has_live_reference(hub: &Hub, record: &NativeConversationPurgeRecord) -> 
     false
 }
 
-/// Process one bounded batch of due `native_conversation_purges` rows.
+struct Sweep<'a> {
+    stop: Option<&'a AtomicBool>,
+    claims: Option<&'a PurgeClaims>,
+}
+
+impl Sweep<'_> {
+    fn stopped(&self) -> bool {
+        self.stop.is_some_and(|stop| stop.load(Ordering::Acquire))
+    }
+}
+
+/// The primary-runtime owner of the outbox sweep and Machine effect.
+pub(super) struct NativeGc {
+    store: Store,
+    hub: Hub,
+    machines: Arc<crate::machine_control::MachineControl>,
+}
+
+impl NativeGc {
+    pub(super) fn new(
+        store: Store,
+        hub: Hub,
+        machines: Arc<crate::machine_control::MachineControl>,
+    ) -> Self {
+        Self {
+            store,
+            hub,
+            machines,
+        }
+    }
+
+    pub(super) fn for_state(state: &AppState) -> Option<Self> {
+        Some(Self::new(
+            state.store.clone()?,
+            state.hub.clone(),
+            state.machine_control.clone(),
+        ))
+    }
+}
+
+/// Process one bounded batch of due rows on its caller's runtime.
 pub async fn sweep_once(state: &Arc<AppState>) {
-    let Some(store) = &state.store else {
+    if let Some(gc) = NativeGc::for_state(state) {
+        sweep(
+            &gc,
+            Sweep {
+                stop: None,
+                claims: None,
+            },
+        )
+        .await;
+    }
+}
+
+async fn sweep(gc: &NativeGc, execution: Sweep<'_>) {
+    if execution.stopped() {
         return;
-    };
+    }
+    let store = &gc.store;
     let now = chrono::Utc::now().timestamp_millis();
     let due = match store
         .list_due_native_conversation_purges(now, BATCH_LIMIT)
@@ -85,18 +142,24 @@ pub async fn sweep_once(state: &Arc<AppState>) {
         }
     };
     for record in due {
-        process_record(state, store, &record).await;
+        if execution.stopped() || process_record(gc, &record, &execution).await.is_break() {
+            break;
+        }
     }
 }
 
 async fn process_record(
-    state: &Arc<AppState>,
-    store: &Store,
+    gc: &NativeGc,
     record: &NativeConversationPurgeRecord,
-) {
+    execution: &Sweep<'_>,
+) -> ControlFlow<()> {
+    let store = &gc.store;
     let now = chrono::Utc::now().timestamp_millis();
     let pre_claim_recovering = record.state == "purging";
-    if !pre_claim_recovering && hub_has_live_reference(&state.hub, record) {
+    if !pre_claim_recovering && hub_has_live_reference(&gc.hub, record) {
+        if execution.stopped() {
+            return ControlFlow::Break(());
+        }
         let _ = store
             .defer_native_conversation_purge(
                 &record.operation_id,
@@ -105,21 +168,43 @@ async fn process_record(
                 now,
             )
             .await;
-        return;
+        return ControlFlow::Continue(());
     }
 
     // R4-F1: Use the authoritative `recovered` disposition returned from inside
     // the locked claim transaction — NEVER the stale pre-claim due-list read —
     // for every post-claim release decision.
-    let (claimed, recovering_claim) = match store
-        .claim_native_conversation_purge(&record.operation_id, now, PURGE_CLAIM_LEASE_MS)
-        .await
-    {
+    if execution.stopped() {
+        return ControlFlow::Break(());
+    }
+    let claim = if let Some(claims) = execution.claims {
+        claims
+            .claim(store, &record.operation_id, now, PURGE_CLAIM_LEASE_MS)
+            .await
+    } else {
+        Ok(store
+            .claim_native_conversation_purge(&record.operation_id, now, PURGE_CLAIM_LEASE_MS)
+            .await)
+    };
+    if execution.stopped() {
+        return ControlFlow::Break(());
+    }
+    let claim = match claim {
+        Ok(claim) => claim,
+        Err(ClaimExecutionLoss::Closed) => return ControlFlow::Break(()),
+        Err(loss) => {
+            // A lost result cannot justify dispatch, backoff, or release.
+            // The next sweep rereads the same durable operation and lease.
+            tracing::warn!(?loss, "native purge claim execution unavailable");
+            return ControlFlow::Continue(());
+        }
+    };
+    let (claimed, recovering_claim) = match claim {
         Ok(NativeConversationPurgeClaim::Claimed { record, recovered }) => (record, recovered),
         Ok(
             NativeConversationPurgeClaim::Deferred { .. }
             | NativeConversationPurgeClaim::AlreadyClaimedOrSettled,
-        ) => return,
+        ) => return ControlFlow::Continue(()),
         Err(error) => {
             tracing::warn!(
                 operation = %record.operation_id,
@@ -147,14 +232,14 @@ async fn process_record(
                     )
                     .await;
             }
-            return;
+            return ControlFlow::Continue(());
         }
     };
 
     // Re-check in-memory Hub state on a fresh claim before the first Machine
     // dispatch so an un-flushed Hub reference aborts cleanly without ever
     // asking the Machine to unlink.
-    if !recovering_claim && hub_has_live_reference(&state.hub, &claimed) {
+    if !recovering_claim && hub_has_live_reference(&gc.hub, &claimed) {
         let _ = store
             .release_undispatched_claim_to_deferred(
                 &claimed.operation_id,
@@ -164,7 +249,7 @@ async fn process_record(
                 now,
             )
             .await;
-        return;
+        return ControlFlow::Continue(());
     }
 
     let Ok(account_id) = ProviderAccountId::try_from(claimed.account_id.clone()) else {
@@ -179,7 +264,7 @@ async fn process_record(
                 )
                 .await;
         }
-        return;
+        return ControlFlow::Continue(());
     };
     let attempt = u64::try_from(claimed.attempts).unwrap_or(0);
     let request = NativeConversationPurgeRequest {
@@ -190,11 +275,15 @@ async fn process_record(
         native_conversation_id: claimed.native_conversation_id.clone(),
         attempt,
     };
-    let outcome = state
-        .machine_control
+    if execution.stopped() {
+        return ControlFlow::Break(());
+    }
+    let outcome = gc
+        .machines
         .purge_native_conversation(&claimed.machine_id, &request)
         .await;
     apply_purge_result(store, &claimed, recovering_claim, outcome, now).await;
+    ControlFlow::Continue(())
 }
 
 async fn apply_purge_result(
@@ -314,11 +403,26 @@ async fn apply_purge_result(
 }
 
 /// Long-running Controller loop draining `native_conversation_purges`.
-pub async fn run(state: Arc<AppState>) {
-    tokio::time::sleep(STARTUP_DELAY).await;
+pub(super) async fn run(
+    gc: NativeGc,
+    stop: Arc<AtomicBool>,
+    claims: Option<PurgeClaims>,
+    delay: std::time::Duration,
+) {
+    tokio::time::sleep(delay).await;
     let mut tick = tokio::time::interval(SWEEP_INTERVAL);
-    loop {
-        sweep_once(&state).await;
+    while !stop.load(Ordering::Acquire) {
+        sweep(
+            &gc,
+            Sweep {
+                stop: Some(&stop),
+                claims: claims.as_ref(),
+            },
+        )
+        .await;
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
         tokio::select! {
             _ = tick.tick() => {}
             () = WAKE.notified() => {

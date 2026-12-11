@@ -409,6 +409,7 @@ pub async fn under_account_lock<T: Send>(
             owner,
             id,
             Use::Observe,
+            crate::store::provider_accounts::portable::PortableCall::Usage,
             // The reserved authority, not just the Provider: a new sign-in
             // or key between selection and enqueue refuses the dispatch.
             |account| {

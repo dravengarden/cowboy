@@ -284,7 +284,8 @@ impl Hub {
         crate::persistence::compact_inbound_event(&mut event);
         if let Some(artifacts) = self.inner.artifacts.lock().clone()
             && let Event::Update { update } = &mut event
-            && let Err(error) = artifacts.externalize_images(update)
+            && let Err(error) =
+                artifacts.externalize_images_for(update, crate::artifacts::ArtifactCaller::HubEvent)
         {
             tracing::warn!(%error, session_id, "live image externalize failed");
         }

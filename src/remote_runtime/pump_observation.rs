@@ -20,6 +20,34 @@ pub struct PumpProgress {
     pub phase: &'static str,
     pub duration_ms: u64,
     pub recent_slow: Option<EndedPumpPhase>,
+    pub worker_stage: Option<WorkerStageProgress>,
+    pub recent_worker_stage: Option<EndedPumpPhase>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkerStageProgress {
+    pub phase: &'static str,
+    pub duration_ms: u64,
+}
+
+pub(super) enum WorkerStage {
+    AdvanceGate,
+    Hydration,
+    TaskDelivery,
+    Projection,
+    Ack,
+}
+
+impl WorkerStage {
+    fn label(self) -> &'static str {
+        match self {
+            Self::AdvanceGate => "advance_gate",
+            Self::Hydration => "hydration",
+            Self::TaskDelivery => "task_delivery",
+            Self::Projection => "projection_settlement",
+            Self::Ack => "ack",
+        }
+    }
 }
 
 struct Progress {
@@ -29,9 +57,9 @@ struct Progress {
 }
 
 impl Progress {
-    fn new(now: Instant) -> Self {
+    fn new(phase: &'static str, now: Instant) -> Self {
         Self {
-            phase: "bootstrap",
+            phase,
             since: now,
             last_slow: None,
         }
@@ -46,44 +74,94 @@ impl Progress {
         self.since = now;
     }
 
+    fn duration_ms(&self, now: Instant) -> u64 {
+        millis(now.saturating_duration_since(self.since))
+    }
+
+    fn recent_slow(&self, now: Instant) -> Option<EndedPumpPhase> {
+        self.last_slow.and_then(|(phase, duration, end)| {
+            let age = now.saturating_duration_since(end);
+            (age <= RECENT_PHASE).then(|| EndedPumpPhase {
+                phase,
+                duration_ms: millis(duration),
+                ended_ago_ms: millis(age),
+            })
+        })
+    }
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+struct Phases {
+    pump: Progress,
+    worker: Progress,
+}
+
+impl Phases {
+    fn new(now: Instant) -> Self {
+        Self {
+            pump: Progress::new("bootstrap", now),
+            worker: Progress::new("waiting", now),
+        }
+    }
+
     fn snapshot(&self, now: Instant) -> PumpProgress {
-        let millis = |duration: Duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
         PumpProgress {
-            phase: self.phase,
-            duration_ms: millis(now.saturating_duration_since(self.since)),
-            recent_slow: self.last_slow.and_then(|(phase, duration, end)| {
-                let age = now.saturating_duration_since(end);
-                (age <= RECENT_PHASE).then(|| EndedPumpPhase {
-                    phase,
-                    duration_ms: millis(duration),
-                    ended_ago_ms: millis(age),
-                })
+            phase: self.pump.phase,
+            duration_ms: self.pump.duration_ms(now),
+            recent_slow: self.pump.recent_slow(now),
+            worker_stage: (self.worker.phase != "waiting").then(|| WorkerStageProgress {
+                phase: self.worker.phase,
+                duration_ms: self.worker.duration_ms(now),
             }),
+            recent_worker_stage: self.worker.recent_slow(now),
         }
     }
 }
 
-pub(super) struct PumpObservation(Mutex<Progress>);
+pub(super) struct PumpObservation(Mutex<Phases>);
 
 #[must_use]
-pub(super) struct PhaseGuard<'a>(&'a PumpObservation);
+pub(super) struct PhaseGuard<'a> {
+    observer: &'a PumpObservation,
+    worker: bool,
+}
 
 impl Drop for PhaseGuard<'_> {
     fn drop(&mut self) {
-        self.0.0.lock().enter("waiting", Instant::now());
+        let mut phases = self.observer.0.lock();
+        let phase = if self.worker {
+            &mut phases.worker
+        } else {
+            &mut phases.pump
+        };
+        phase.enter("waiting", Instant::now());
     }
 }
 
 impl Default for PumpObservation {
     fn default() -> Self {
-        Self(Mutex::new(Progress::new(Instant::now())))
+        Self(Mutex::new(Phases::new(Instant::now())))
     }
 }
 
 impl PumpObservation {
     pub(super) fn enter(&self, phase: &'static str) -> PhaseGuard<'_> {
-        self.0.lock().enter(phase, Instant::now());
-        PhaseGuard(self)
+        self.0.lock().pump.enter(phase, Instant::now());
+        PhaseGuard {
+            observer: self,
+            worker: false,
+        }
+    }
+
+    pub(super) fn enter_worker(&self, stage: WorkerStage) -> PhaseGuard<'_> {
+        self.0.lock().worker.enter(stage.label(), Instant::now());
+        PhaseGuard {
+            observer: self,
+            worker: true,
+        }
     }
 
     pub(super) fn snapshot(&self) -> PumpProgress {
@@ -122,30 +200,53 @@ mod tests {
     fn runtime_pump_progress_attributes_pending_and_recent_ended_stall() {
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
-        let mut progress = Progress::new(start);
-        progress.enter("send_pending", at(1));
+        let mut phases = Phases::new(start);
+        phases.pump.enter("send_pending", at(1));
         assert_eq!(
-            progress.snapshot(at(16)),
+            phases.snapshot(at(16)),
             PumpProgress {
                 phase: "send_pending",
                 duration_ms: 15_000,
                 recent_slow: None,
+                worker_stage: None,
+                recent_worker_stage: None,
             }
         );
-        progress.enter("waiting", at(17));
-        progress.enter("worker_event", at(18));
+        phases.pump.enter("waiting", at(17));
+        phases.pump.enter("worker_event", at(18));
         assert_eq!(
-            progress.snapshot(at(19)).recent_slow,
+            phases.snapshot(at(19)).recent_slow,
             Some(EndedPumpPhase {
                 phase: "send_pending",
                 duration_ms: 16_000,
                 ended_ago_ms: 2_000,
             })
         );
-        progress.enter("waiting", at(19));
-        assert_eq!(progress.snapshot(at(48)).recent_slow, None);
+        phases.pump.enter("waiting", at(19));
+        assert_eq!(phases.snapshot(at(48)).recent_slow, None);
         // Ordinary idle/read wait is not a completed processing stall.
-        progress.enter("heartbeat", at(58));
-        assert_eq!(progress.snapshot(at(58)).recent_slow, None);
+        phases.pump.enter("heartbeat", at(58));
+        assert_eq!(phases.snapshot(at(58)).recent_slow, None);
+    }
+    #[test]
+    fn runtime_worker_stage_keeps_independent_slow_history() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut phases = Phases::new(start);
+        phases.pump.enter("worker_event", at(1));
+        phases.worker.enter(WorkerStage::AdvanceGate.label(), at(1));
+        phases.worker.enter("waiting", at(5));
+        phases.worker.enter(WorkerStage::Hydration.label(), at(5));
+        let current = phases.snapshot(at(8));
+        assert_eq!((current.phase, current.duration_ms), ("worker_event", 7000));
+        assert_eq!(current.worker_stage.unwrap().phase, "hydration");
+        assert_eq!(current.recent_worker_stage.unwrap().phase, "advance_gate");
+        phases.worker.enter("waiting", at(8));
+        phases.pump.enter("waiting", at(8));
+        let ended = phases.snapshot(at(10));
+        assert!(ended.worker_stage.is_none());
+        assert_eq!(ended.recent_slow.unwrap().duration_ms, 7000);
+        assert_eq!(ended.recent_worker_stage.unwrap().duration_ms, 3000);
+        assert!(phases.snapshot(at(39)).recent_worker_stage.is_none());
     }
 }

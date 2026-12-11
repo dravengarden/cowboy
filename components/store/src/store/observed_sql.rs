@@ -10,6 +10,30 @@ use futures::{StreamExt, stream::BoxStream};
 use sqlite_observe::ErrorScope;
 use std::{future::Future, panic::Location};
 
+/// Capture the Store scope before moving one of the existing operations to
+/// its serving persistence runtime.
+pub struct SqliteExecutionScope {
+    scope: sqlite_observe::ExecutionScope,
+    #[cfg(any(test, feature = "test-support"))]
+    latch: Option<std::sync::Arc<super::fixtures::SqliteWriteLatch>>,
+}
+
+impl SqliteExecutionScope {
+    pub fn capture() -> Self {
+        Self {
+            scope: sqlite_observe::ExecutionScope::capture(),
+            #[cfg(any(test, feature = "test-support"))]
+            latch: super::fixtures::SqliteWriteLatch::current(),
+        }
+    }
+
+    pub async fn run<T>(self, work: impl Future<Output = T>) -> T {
+        #[cfg(any(test, feature = "test-support"))]
+        let work = super::fixtures::SqliteWriteLatch::scope_optional(self.latch, work);
+        self.scope.run(work).await
+    }
+}
+
 type Args<'q, D> = <D as Database>::Arguments<'q>;
 type Site = &'static Location<'static>;
 pub struct Observed<Q>(Q, Site);
@@ -204,7 +228,14 @@ pub fn immediate(
     pool: &::sqlx::SqlitePool,
     label: &'static str,
 ) -> impl Future<Output = Result<::sqlx::Transaction<'static, ::sqlx::Sqlite>, Error>> {
-    labeled_begin(pool, "BEGIN IMMEDIATE", label)
+    let begin = labeled_begin(pool, "BEGIN IMMEDIATE", label);
+    #[cfg(any(test, feature = "test-support"))]
+    let begin = async move {
+        let tx = begin.await?;
+        super::fixtures::SqliteWriteLatch::pause(label).await;
+        Ok(tx)
+    };
+    begin
 }
 
 #[track_caller]

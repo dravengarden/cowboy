@@ -1636,7 +1636,8 @@ impl SqliteStorage {
             _observe_lifeline: Some(lifeline),
             reservations,
             pool,
-            artifacts: crate::artifacts::ArtifactStore::new(artifact_dir)?,
+            artifacts: crate::artifacts::ArtifactStore::new(artifact_dir)?
+                .with_timings(observer.artifact_timings()),
             database_path,
         })
     }
@@ -4660,7 +4661,10 @@ impl SqliteStorage {
         .await?;
         let mut newly_inserted_turn_ends = std::collections::HashSet::new();
         for (envelope, sequence, mut payload) in prepared {
-            self.artifacts.externalize_images(&mut payload)?;
+            self.artifacts.externalize_images_for(
+                &mut payload,
+                crate::artifacts::ArtifactCaller::EventBatch,
+            )?;
             if super::turn_cache_facts::upsert_event_row_sqlite(
                 &mut transaction,
                 envelope,

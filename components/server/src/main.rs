@@ -14,13 +14,85 @@ fn tokio_worker_threads() -> usize {
 }
 
 fn main() -> anyhow::Result<()> {
-    let workers = tokio_worker_threads();
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(workers)
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(tokio_worker_threads())
         .enable_all()
-        .build()?
-        .block_on(async move {
-            cowboy_server::install_controller_hooks();
-            Cli::parse().run().await
-        })
+        .build()?;
+    let result = runtime.block_on(async move {
+        cowboy_server::install_controller_hooks();
+        Cli::parse().run().await
+    });
+    finish_invocation(result)
+}
+
+fn finish_invocation(result: anyhow::Result<()>) -> anyhow::Result<()> {
+    use cowboy_server::server::persistence_lifetime::FatalPersistenceTeardown;
+
+    if let Err(error) = &result
+        && let Some(fatal) = error.downcast_ref::<FatalPersistenceTeardown>()
+    {
+        // The primary runtime may still own an unreapable GC poll. Exit
+        // before its destructor can block the fatal Controller shutdown.
+        eprintln!("{fatal}");
+        std::process::exit(1);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cowboy_server::server::persistence_lifetime::FatalPersistenceTeardown;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn fatal_persistence_exit_does_not_wait_for_primary_runtime_drop() {
+        const CHILD: &str = "MATRIX_TEST_FATAL_PERSISTENCE_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap();
+            let (_release, block) = std::sync::mpsc::channel::<()>();
+            let result = runtime.block_on(async {
+                let (entered, ready) = tokio::sync::oneshot::channel();
+                tokio::spawn(async move {
+                    entered.send(()).unwrap();
+                    let _ = block.recv();
+                });
+                ready.await.unwrap();
+                Err(FatalPersistenceTeardown::NativeGc.into())
+            });
+            finish_invocation(result).unwrap();
+            unreachable!("fatal teardown must exit before dropping the runtime");
+        }
+
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::fatal_persistence_exit_does_not_wait_for_primary_runtime_drop",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() >= until {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("fatal process did not exit before the runtime-drop watchdog");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("fatal Controller teardown failure")
+        );
+    }
 }
