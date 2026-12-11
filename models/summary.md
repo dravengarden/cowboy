@@ -1,5 +1,5 @@
 # Model routing summary
-Evidence: 2026-11-23; catalog 2026-12-10. Confidence: unassessed unless supported by catalog.
+Evidence: 2026-11-23; catalog 2026-12-11. Confidence: unassessed unless supported by catalog.
 User choice and admission rules prevail. Escalate only on inconclusive evidence or higher risk; never silently upgrade.
 Avoid: security_topic_interruptions on security traits; openai for UI design.
 Bindings in routine/elevated/critical order; unset = no binding.
@@ -16,6 +16,8 @@ Bindings in routine/elevated/critical order; unset = no binding.
 - deepseek-harness:
   reviewer,design-reviewer,analyst,context-asker,implementer,explorer,ui-designer: unset/unset/unset
 - matrix-pi-deepseek:
+  reviewer,design-reviewer,analyst,context-asker,implementer,explorer,ui-designer: unset/unset/unset
+- matrix-pi-openai:
   reviewer,design-reviewer,analyst,context-asker,implementer,explorer,ui-designer: unset/unset/unset
 - grok:
   reviewer,design-reviewer,analyst,context-asker,implementer,explorer,ui-designer: unset/unset/unset

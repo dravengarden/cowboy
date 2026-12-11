@@ -1,4 +1,4 @@
-// Vendored from dravengarden/matrix-pi@f07476c (just bundle): packages/extension/src/index.ts.
+// Vendored from dravengarden/matrix-pi@05e39c4 (just bundle): packages/extension/src/index.ts.
 // Do not edit here; change matrix-pi and re-vendor.
 // packages/extension/src/index.ts
 import {
@@ -474,8 +474,12 @@ var PrefixTracker = class {
 };
 
 // packages/extension/src/index.ts
-var EXTENSION_VERSION = "0.1.0";
-var ALLOWED_PROVIDERS = /* @__PURE__ */ new Set(["google-ai-ultra", "deepseek"]);
+var EXTENSION_VERSION = "0.2.0";
+var ALLOWED_PROVIDERS = /* @__PURE__ */ new Set([
+  "google-ai-ultra",
+  "deepseek",
+  "openai"
+]);
 function isAllowedProvider(provider) {
   return ALLOWED_PROVIDERS.has(provider);
 }

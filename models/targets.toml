@@ -234,6 +234,45 @@ provider = "matrix-pi-deepseek"
 preset = "deepseek-flash-high"
 values = { model = "deepseek/deepseek-flash", reasoning_effort = "high" }
 
+[[targets]]
+id = "gpt-6.2-sol:medium@matrix-pi-openai"
+vendor = "openai"
+model = "gpt-6.2-sol"
+effort = "medium"
+released = "2026-11-17"
+provider = "matrix-pi-openai"
+preset = "gpt-6-2-sol-medium"
+values = { model = "openai/gpt-6.2-sol", reasoning_effort = "medium" }
+
+[[targets]]
+id = "gpt-6.2-sol:high@matrix-pi-openai"
+vendor = "openai"
+model = "gpt-6.2-sol"
+effort = "high"
+released = "2026-11-17"
+provider = "matrix-pi-openai"
+preset = "gpt-6-2-sol-high"
+values = { model = "openai/gpt-6.2-sol", reasoning_effort = "high" }
+
+[[targets]]
+id = "gpt-6.2-sol:max@matrix-pi-openai"
+vendor = "openai"
+model = "gpt-6.2-sol"
+effort = "max"
+released = "2026-11-17"
+provider = "matrix-pi-openai"
+preset = "gpt-6-2-sol-max"
+values = { model = "openai/gpt-6.2-sol", reasoning_effort = "max" }
+
+[[targets]]
+id = "gpt-6-luna:high@matrix-pi-openai"
+vendor = "openai"
+model = "gpt-6-luna"
+effort = "high"
+provider = "matrix-pi-openai"
+preset = "gpt-6-luna-high"
+values = { model = "openai/gpt-6-luna", reasoning_effort = "high" }
+
 # The Grok preset sets no model: it runs the Provider's default model.
 [[targets]]
 id = "grok-provider-default:high@grok"

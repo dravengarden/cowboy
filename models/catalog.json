@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "as_of": "2026-12-10",
+  "as_of": "2026-12-11",
   "inputs": {
     "repository": {
       "count": 101,
@@ -14,7 +14,7 @@
     "normalized_capability_rows": 118,
     "excluded_after_snapshot": 0,
     "methodology": "sha256:1a7de7d9cd0a1c404047d76b6a593960df7c2a8ec2cb733b81766a0613f3d9a3",
-    "targets": "sha256:579e262989b0f37f13a16dc553e5a8b85974eecb6ae739d005ff856ffe5366c6"
+    "targets": "sha256:34bbbd6e51d1c24d6d3c14e72a708b5feb1bfcac02439474406cdf71c451e424"
   },
   "bindings": [
     {
@@ -225,6 +225,42 @@
       }
     },
     {
+      "id": "gpt-6.2-sol:medium@matrix-pi-openai",
+      "provider": "matrix-pi-openai",
+      "preset": "gpt-6-2-sol-medium",
+      "values": {
+        "model": "openai/gpt-6.2-sol",
+        "reasoning_effort": "medium"
+      }
+    },
+    {
+      "id": "gpt-6.2-sol:high@matrix-pi-openai",
+      "provider": "matrix-pi-openai",
+      "preset": "gpt-6-2-sol-high",
+      "values": {
+        "model": "openai/gpt-6.2-sol",
+        "reasoning_effort": "high"
+      }
+    },
+    {
+      "id": "gpt-6.2-sol:max@matrix-pi-openai",
+      "provider": "matrix-pi-openai",
+      "preset": "gpt-6-2-sol-max",
+      "values": {
+        "model": "openai/gpt-6.2-sol",
+        "reasoning_effort": "max"
+      }
+    },
+    {
+      "id": "gpt-6-luna:high@matrix-pi-openai",
+      "provider": "matrix-pi-openai",
+      "preset": "gpt-6-luna-high",
+      "values": {
+        "model": "openai/gpt-6-luna",
+        "reasoning_effort": "high"
+      }
+    },
+    {
       "id": "grok-provider-default:high@grok",
       "provider": "grok",
       "preset": "grok-high",
@@ -260,7 +296,7 @@
           "mean": 0.637,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "medium"
         },
         "code_review": {
@@ -268,7 +304,7 @@
           "mean": 1,
           "uncertainty": 0.05,
           "lineages": 3,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "high"
         },
         "reasoning": {
@@ -276,7 +312,7 @@
           "mean": 0.95,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "medium"
         },
         "long_context": {
@@ -322,7 +358,7 @@
           "mean": 0.65,
           "uncertainty": 0.103,
           "lineages": 3,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "high"
         },
         "reasoning": {
@@ -330,7 +366,7 @@
           "mean": 0.875,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "medium"
         },
         "long_context": {
@@ -372,7 +408,7 @@
           "mean": 0.604,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "medium"
         },
         "code_review": {
@@ -384,7 +420,7 @@
           "mean": 0.841,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "medium"
         },
         "long_context": {
@@ -429,7 +465,7 @@
           "mean": 0.633,
           "uncertainty": 0.072,
           "lineages": 3,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "high"
         },
         "reasoning": {
@@ -437,7 +473,7 @@
           "mean": 0.771,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "medium"
         },
         "long_context": {
@@ -478,7 +514,7 @@
           "mean": 0.129,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "medium"
         },
         "code_review": {
@@ -490,7 +526,7 @@
           "mean": 0.321,
           "uncertainty": 0.106,
           "lineages": 3,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "high"
         },
         "long_context": {
@@ -531,7 +567,7 @@
           "mean": 0.657,
           "uncertainty": 0.069,
           "lineages": 3,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "high"
         },
         "code_review": {
@@ -543,7 +579,7 @@
           "mean": 0.888,
           "uncertainty": 0.063,
           "lineages": 3,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "high"
         },
         "long_context": {
@@ -592,7 +628,7 @@
           "mean": 0.831,
           "uncertainty": 0.071,
           "lineages": 3,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "high"
         },
         "long_context": {
@@ -632,7 +668,7 @@
           "mean": 0.633,
           "uncertainty": 0.053,
           "lineages": 3,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "high"
         },
         "code_review": {
@@ -644,7 +680,7 @@
           "mean": 0.777,
           "uncertainty": 0.077,
           "lineages": 3,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "high"
         },
         "long_context": {
@@ -693,7 +729,7 @@
           "mean": 0.688,
           "uncertainty": 0.08,
           "lineages": 3,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "high"
         },
         "long_context": {
@@ -783,7 +819,7 @@
           "mean": 0.597,
           "uncertainty": 0.066,
           "lineages": 4,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "high"
         },
         "long_context": {
@@ -831,7 +867,7 @@
           "mean": 0.3,
           "uncertainty": 0.055,
           "lineages": 3,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "high"
         },
         "long_context": {
@@ -1305,6 +1341,173 @@
       "cost_groups": {}
     },
     {
+      "id": "gpt-6.2-sol:medium@matrix-pi-openai",
+      "vendor": "openai",
+      "model": "gpt-6.2-sol",
+      "effort": "medium",
+      "released": "2026-11-17",
+      "provider": "matrix-pi-openai",
+      "preset": "gpt-6-2-sol-medium",
+      "values": {
+        "model": "openai/gpt-6.2-sol",
+        "reasoning_effort": "medium"
+      },
+      "executable": true,
+      "provisional": false,
+      "tasks": {
+        "agentic_coding": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "code_review": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "reasoning": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "long_context": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "tool_use": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "writing": {
+          "status": "insufficient",
+          "lineages": 0
+        }
+      },
+      "cost_groups": {}
+    },
+    {
+      "id": "gpt-6.2-sol:high@matrix-pi-openai",
+      "vendor": "openai",
+      "model": "gpt-6.2-sol",
+      "effort": "high",
+      "released": "2026-11-17",
+      "provider": "matrix-pi-openai",
+      "preset": "gpt-6-2-sol-high",
+      "values": {
+        "model": "openai/gpt-6.2-sol",
+        "reasoning_effort": "high"
+      },
+      "executable": true,
+      "provisional": false,
+      "tasks": {
+        "agentic_coding": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "code_review": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "reasoning": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "long_context": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "tool_use": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "writing": {
+          "status": "insufficient",
+          "lineages": 0
+        }
+      },
+      "cost_groups": {}
+    },
+    {
+      "id": "gpt-6.2-sol:max@matrix-pi-openai",
+      "vendor": "openai",
+      "model": "gpt-6.2-sol",
+      "effort": "max",
+      "released": "2026-11-17",
+      "provider": "matrix-pi-openai",
+      "preset": "gpt-6-2-sol-max",
+      "values": {
+        "model": "openai/gpt-6.2-sol",
+        "reasoning_effort": "max"
+      },
+      "executable": true,
+      "provisional": false,
+      "tasks": {
+        "agentic_coding": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "code_review": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "reasoning": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "long_context": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "tool_use": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "writing": {
+          "status": "insufficient",
+          "lineages": 0
+        }
+      },
+      "cost_groups": {}
+    },
+    {
+      "id": "gpt-6-luna:high@matrix-pi-openai",
+      "vendor": "openai",
+      "model": "gpt-6-luna",
+      "effort": "high",
+      "provider": "matrix-pi-openai",
+      "preset": "gpt-6-luna-high",
+      "values": {
+        "model": "openai/gpt-6-luna",
+        "reasoning_effort": "high"
+      },
+      "executable": true,
+      "provisional": false,
+      "tasks": {
+        "agentic_coding": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "code_review": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "reasoning": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "long_context": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "tool_use": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "writing": {
+          "status": "insufficient",
+          "lineages": 0
+        }
+      },
+      "cost_groups": {}
+    },
+    {
       "id": "grok-provider-default:high@grok",
       "vendor": "xai",
       "model": "grok-provider-default",
@@ -1367,7 +1570,7 @@
           "mean": 0.748,
           "uncertainty": 0.083,
           "lineages": 3,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "high"
         },
         "long_context": {
@@ -1436,7 +1639,7 @@
           "mean": 0.637,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "medium"
         },
         "code_review": {
@@ -1448,7 +1651,7 @@
           "mean": 0.654,
           "uncertainty": 0.074,
           "lineages": 2,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "medium"
         },
         "long_context": {
@@ -1482,7 +1685,7 @@
           "mean": 0.651,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "medium"
         },
         "code_review": {
@@ -1494,7 +1697,7 @@
           "mean": 0.905,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "medium"
         },
         "long_context": {
@@ -1528,7 +1731,7 @@
           "mean": 0.569,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "medium"
         },
         "code_review": {
@@ -1540,7 +1743,7 @@
           "mean": 0.689,
           "uncertainty": 0.077,
           "lineages": 3,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "high"
         },
         "long_context": {
@@ -1609,7 +1812,7 @@
           "mean": 0.545,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "medium"
         },
         "code_review": {
@@ -1688,7 +1891,7 @@
           "mean": 0.272,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "medium"
         },
         "code_review": {
@@ -1700,7 +1903,7 @@
           "mean": 0.416,
           "uncertainty": 0.067,
           "lineages": 3,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "high"
         },
         "long_context": {
@@ -1734,7 +1937,7 @@
           "mean": 0.354,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "medium"
         },
         "code_review": {
@@ -1746,7 +1949,7 @@
           "mean": 0.447,
           "uncertainty": 0.124,
           "lineages": 3,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "high"
         },
         "long_context": {
@@ -1780,7 +1983,7 @@
           "mean": 0.128,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "medium"
         },
         "code_review": {
@@ -1792,7 +1995,7 @@
           "mean": 0.262,
           "uncertainty": 0.137,
           "lineages": 3,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "high"
         },
         "long_context": {
@@ -1880,7 +2083,7 @@
           "mean": 0.592,
           "uncertainty": 0.16,
           "lineages": 2,
-          "max_age_days": 139,
+          "max_age_days": 140,
           "confidence": "medium"
         },
         "writing": {
@@ -1910,7 +2113,7 @@
           "mean": 0.583,
           "uncertainty": 0.083,
           "lineages": 3,
-          "max_age_days": 22,
+          "max_age_days": 23,
           "confidence": "high"
         },
         "reasoning": {
@@ -2203,6 +2406,36 @@
           "candidates do not share enough scored tasks to be ranked"
         ]
       }
+    },
+    "matrix-pi-openai": {
+      "session_default": {
+        "tied_with_flagship": [],
+        "compared_tasks": [],
+        "notes": [
+          "candidates do not share enough scored tasks to be ranked"
+        ]
+      },
+      "review": {
+        "tied_with_flagship": [],
+        "compared_tasks": [],
+        "notes": [
+          "candidates do not share enough scored tasks to be ranked"
+        ]
+      },
+      "design_review": {
+        "tied_with_flagship": [],
+        "compared_tasks": [],
+        "notes": [
+          "candidates do not share enough scored tasks to be ranked"
+        ]
+      },
+      "analysis": {
+        "tied_with_flagship": [],
+        "compared_tasks": [],
+        "notes": [
+          "candidates do not share enough scored tasks to be ranked"
+        ]
+      }
     }
   },
   "recommendations": {
@@ -2228,6 +2461,9 @@
       "order": []
     },
     "matrix-pi-deepseek": {
+      "order": []
+    },
+    "matrix-pi-openai": {
       "order": []
     }
   }
