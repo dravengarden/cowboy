@@ -22,7 +22,8 @@ import PushPinOutlined from "@mui/icons-material/PushPinOutlined";
 import { usePinnedDocHost } from "./pinnedDocs/hostContext";
 import { TranscriptReviewChips } from "./pinnedDocs/TranscriptReviewChips";
 import { usePinMessageAction } from "./pinnedDocs/usePinMessageAction";
-import ReplyOutlined from "@mui/icons-material/ReplyOutlined";
+import DescriptionOutlined from "@mui/icons-material/DescriptionOutlined";
+import { OPEN_MESSAGE_DOCUMENT } from "./desktop/reader/messageDocumentAction";
 import TextFields from "@mui/icons-material/TextFields";
 import {
   claimClipboardEpoch,
@@ -200,9 +201,9 @@ function HairlineDivider({ mobile = false }: { mobile?: boolean }): React.JSX.El
   );
 }
 
-/** The owning Desktop reader supplies the same reply action used by its
+/** The owning Desktop reader supplies the same message document action used by its
  * L command; standalone/read-only transcript copies do not invent one. */
-export const DesktopMessageReplyContext = createContext<((id: string, key: string) => void) | null>(null);
+export const DesktopMessageDocumentContext = createContext<((id: string, key: string) => void) | null>(null);
 /** Only Desktop's owning reader can enter the read-only text mode. */
 export const DesktopMessageSelectContext = createContext<((row: HTMLElement) => void) | null>(null);
 
@@ -228,10 +229,10 @@ function DesktopMessageDock({
   pin?: (() => void) | undefined;
 }) {
   const forkEligible = useMessageForkEligible(originSessionId, forkPoint, suppliedForkEligible);
-  const openReply = useContext(DesktopMessageReplyContext);
+  const openDocument = useContext(DesktopMessageDocumentContext);
   const selectText = useContext(DesktopMessageSelectContext);
   const hasText = item.chunks.some((chunk) => chunk.type === "text" && chunk.text.trim());
-  const canReply = !readOnly && hasText;
+  const canOpenDocument = !readOnly && hasText;
   const key = item.key;
   const actions = useMemo(() => {
     const actions: ContextDockAction[] = [];
@@ -254,20 +255,20 @@ function DesktopMessageDock({
       });
     }
     if (forkEligible && forkPoint) actions.push(messageForkDockAction(originSessionId, forkPoint));
-    if (canReply && openReply) {
+    if (canOpenDocument && openDocument) {
       actions.push({
         key: "L",
-        label: "Open message as a reply document",
-        caption: "Open reply document",
-        icon: <ReplyOutlined />,
-        onInvoke: () => openReply(`${originSessionId}:${key}`, key),
+        label: OPEN_MESSAGE_DOCUMENT.label,
+        caption: OPEN_MESSAGE_DOCUMENT.caption,
+        icon: <DescriptionOutlined />,
+        onInvoke: () => openDocument(`${originSessionId}:${key}`, key),
       });
     }
     if (pin) actions.push({ key: "P", label: "Pin to Review Tab", icon: <PushPinOutlined />, onInvoke: pin });
     return actions;
   }, [
     copyable, copiedKind, onCopy, forkEligible, forkPoint, originSessionId,
-    canReply, openReply, key, hasText, selectText, pin,
+    canOpenDocument, openDocument, key, hasText, selectText, pin,
   ]);
   return (
     <ContextDock

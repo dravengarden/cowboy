@@ -177,6 +177,19 @@ test("Open is present only for real resources, even if a generic action callback
   }
 });
 
+test("the L message verb keeps its key and uses the accessible document name and glyph", () => {
+  const cursor = cursorAt("3")!;
+  assert(cursor.actions.includes("L"));
+  for (const density of ["full", "compact", "narrow"] as const) {
+    const html = renderDock(cursor, density);
+    const open = html.match(/<button[^>]*aria-label="Open this message as a document \(L\)"[^>]*>[\s\S]*?<\/button>/)?.[0];
+    assert(open);
+    assert.match(open, /data-testid="DescriptionOutlinedIcon"/);
+    assert.match(open, /<kbd\b/);
+    assert.doesNotMatch(open, /disabled=""/);
+  }
+});
+
 test("focus has session identity, clears on removal, and ignores IME and copy chords", () => {
   const first = cursorAt("3")!;
   const sibling = readerCursorForKey("other-session", items, messages, "3", copyable, false)!;

@@ -7,10 +7,10 @@ import {
   CloseRounded,
   CodeOutlined,
   ContentCopyOutlined,
+  DescriptionOutlined,
   HistoryOutlined,
   OpenInNewOutlined,
   PushPinOutlined,
-  ReplyOutlined,
   ScheduleOutlined,
   Stop,
   UpgradeOutlined,
@@ -31,7 +31,8 @@ import { HintTooltip } from "../../HintTooltip";
 import { Markdown } from "../../Markdown";
 import { DesktopAsleepIndicator } from "../../SessionStatusBarView";
 import { Transcript, type TranscriptProps } from "../../Transcript";
-import { DesktopMessageReplyContext, DesktopMessageSelectContext } from "../../MessageActions";
+import { DesktopMessageDocumentContext, DesktopMessageSelectContext } from "../../MessageActions";
+import { OPEN_MESSAGE_DOCUMENT } from "./messageDocumentAction";
 import { ExploreTranscript } from "../../explore/ExploreSurface";
 import type { TranscriptProjection } from "../../explore/exploreStore";
 import { ReaderViewport } from "../../ui/workbench/ReaderViewport";
@@ -86,7 +87,7 @@ export interface DesktopConversationReaderProps extends TranscriptProps {
   paneId?: PaneSlotId | undefined;
   lifecycle?: ConversationLifecycle | undefined;
   onMessageAction?: (id: string, action: "L" | "o") => void;
-  onOpenReply?: (id: string) => void;
+  onOpenMessageDocument?: (id: string) => void;
   onOpenBranches?: (() => void) | undefined;
 }
 
@@ -96,13 +97,13 @@ const DOCK_CLEARANCE = uiSize(48);
 
 export function DesktopConversationReader({
   onMessageAction,
-  onOpenReply,
+  onOpenMessageDocument,
   onOpenBranches,
   paneId,
   lifecycle,
   ...props
 }: DesktopConversationReaderProps) {
-  const reader = useDesktopReaderController(props, onMessageAction, paneId, onOpenReply);
+  const reader = useDesktopReaderController(props, onMessageAction, paneId, onOpenMessageDocument);
   const layerLive = useContext(DesktopExclusiveLayerContext) === null;
   const ownsEscape = reader.cursor !== null && reader.inScope && layerLive;
   const [clearance, setClearance] = useState(DOCK_CLEARANCE);
@@ -173,12 +174,12 @@ export function DesktopConversationReader({
               ...transcriptReaderCursorSx(reader.inScope && layerLive),
             }}
           >
-            <DesktopModal open={reader.reply !== null} onClose={reader.closeReply} title="Message">
+            <DesktopModal open={reader.documentText !== null} onClose={reader.closeMessageDocument} title="Message">
               <DesktopModalBody>
-                <Markdown text={reader.reply ?? ""} />
+                <Markdown text={reader.documentText ?? ""} />
               </DesktopModalBody>
             </DesktopModal>
-            <DesktopMessageReplyContext.Provider value={reader.openReplyForMessage}>
+            <DesktopMessageDocumentContext.Provider value={reader.openMessageAsDocument}>
               <DesktopMessageSelectContext.Provider value={reader.vim.enter}>
                 {reader.projection === "explore" ? (
                   <ExploreTranscript
@@ -200,7 +201,7 @@ export function DesktopConversationReader({
                   />
                 )}
               </DesktopMessageSelectContext.Provider>
-            </DesktopMessageReplyContext.Provider>
+            </DesktopMessageDocumentContext.Provider>
             {reader.vim.active && <TranscriptVimCaretOverlay source={reader.vim.active} />}
           </Box>
         </ReaderViewport>
@@ -213,7 +214,7 @@ const CURSOR_ACTIONS = [
   { key: "y", label: "Copy message", icon: <ContentCopyOutlined /> },
   { key: "Y", label: "Copy as Markdown", icon: <CodeOutlined /> },
   { key: "B", label: "Fork from this message", icon: <CallSplitOutlined /> },
-  { key: "L", label: "Open message as a reply document", icon: <ReplyOutlined /> },
+  { key: "L", label: OPEN_MESSAGE_DOCUMENT.label, icon: <DescriptionOutlined /> },
   { key: "P", label: "Pin to Review Tab", icon: <PushPinOutlined /> },
   { key: "o", label: "Open resource in this message", icon: <OpenInNewOutlined /> },
 ] as const;

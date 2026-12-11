@@ -107,6 +107,15 @@ Source: `web/src/desktop/desktopSplitterKeyboard.ts`.
 Reader Follow/Held mode is view state, not agent Pause/Stop. One bounded
 floating reader dock holds Follow and message actions in the corresponding
 mode; it reserves space without in-flow banner shifts or covering a bubble.
+The focused message's unchanged L (Shift+L) action is named "Open as
+document", with a document glyph and accessible name "Open this message as
+a document". It opens the originating message for reading and annotation.
+Each such work tab and its overflow entry show the first meaningful Markdown
+heading or, without one, the first non-empty readable line, stripped of
+Markdown syntax with collapsed whitespace. Existing width-driven truncation
+keeps the full title in the hover hint. Missing text falls back to the
+originating session's title plus " · message", or "Message" without a
+session; the tab and annotation identities do not change.
 A request draws once by exact origin: in the visible owning dock, elsewhere
 through the attention banner/Peek; no foreign request in another
 session's dock. Answer paths use actual Provider option kinds (AY/AA/
@@ -122,8 +131,13 @@ for that target. One authoritative request/receipt remains independent of
 which surface is visible.
 
 Source: `web/src/desktop/attention/`,
-`web/src/ui/workbench/PaneControlDock.tsx`.
+`web/src/ui/workbench/PaneControlDock.tsx`,
+`web/src/desktop/tiling/messageDocModel.ts`.
 
+- Verified-by: `test:web/src/desktop/reader/readerFocus.test.ts::the L message verb keeps its key and uses the accessible document name and glyph`
+- Verified-by: `test:web/src/desktop/tiling/messageDocModel.test.ts::message document titles prefer the first Markdown heading over introductory prose`
+- Verified-by: `test:web/src/desktop/tiling/messageDocModel.test.ts::message document labels resolve their exact originating messages, not the active session or raw ids`
+- Verified-by: `test:web/src/desktop/tiling/messageDocModel.test.ts::empty or unavailable message text falls back to its session title, then Message`
 - Verified-by: `test:web/src/desktop/prompt/promptToolbarPolish.test.ts::PaneControlDock is a single out-of-flow row with a bounded overlay anchor`
 - Verified-by: `test:web/src/desktop/attention/attentionQueue.test.ts::one draw per origin across tiled panes, child vs parent and identical wire ids`
 - Verified-by: `test:web/src/desktop/DesktopApprovalCommands.test.ts::actual ACP kinds, not wording or order, choose semantic Answer letters`

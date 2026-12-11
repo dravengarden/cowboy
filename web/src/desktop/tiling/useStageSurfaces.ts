@@ -3,9 +3,8 @@ import { pinDocument } from "../../pinnedDocs/library";
 import type { CreatePinnedDoc } from "../../api/pinnedDocsApi";
 import { migrateAnnotationsToDocId } from "../docReview/annotations";
 import { showSessionReview } from "./usePinnedStageRoutes";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { fetchArtifactFile, type ArtifactFileResponse } from "../../api/artifactBrowserApi";
-import { derive } from "../../derive";
 import { composerTimelineSlice, sameComposerTimelineSlice } from "../../composerTimelineSlice";
 import { useStoreSelector } from "../../store";
 import { useDraftDocument } from "../../documents/store";
@@ -25,8 +24,10 @@ import { useOptionalDesktopWorkspace } from "../DesktopWorkspaceController";
 import { useDesktopStage, useOptionalStage } from "./stageContext";
 import { useDesktopAttention } from "../attention";
 import { agentTab, stageSessionTab, pinnedReviewTab } from "./stageModel";
-import type { PaneSlotId } from "../stage/tilingStore";
+import type { SessionMeta } from "../../protocol";
+import type { PaneSlotId, WorkPaneTab } from "../stage/tilingStore";
 import type { BackgroundTasks } from "../../useBackgroundTasks";
+import { isMessageDocTab, messageDocTitles, sameMessageDocTitles, stageMessageDoc } from "./messageDocModel";
 
 export function usePlanSurface(sessionId: string) {
   return useStoreSelector(
@@ -127,20 +128,24 @@ export function useStageDocumentFile(sessionId: string, path: string) {
   );
 }
 
-/** A reply tab persists identity only, and observes the actual originating
- * timeline. Never pass reply text as a path into the artifact API. */
+/** A message document tab persists identity only, and observes the actual
+ * originating timeline. Never pass message text as a path into the artifact API. */
 export function useStageMessageDoc(sessionId: string, messageId: string) {
-  const timeline = useStoreSelector((snapshot) => snapshot.timelines.get(sessionId));
-  return useMemo(() => {
-    const item =
-      timeline &&
-      derive(timeline).find(
-        (row) => row.kind === "message" && `${sessionId}:${row.key}` === messageId,
-      );
-    return item?.kind === "message"
-      ? { text: item.chunks.flatMap((chunk) => (chunk.type === "text" ? [chunk.text] : [])).join(""), messageId: item.messageId }
-      : null;
-  }, [timeline, messageId, sessionId]);
+  return useStoreSelector((snapshot) => stageMessageDoc(snapshot.timelines.get(sessionId), sessionId, messageId));
+}
+
+/** Subscribe only to the title projection for opened message documents, not
+ * the whole timeline or fleet. Other messages/stream updates cannot repaint
+ * the strip unless a displayed label actually changed. */
+export function useStageMessageDocTitles(
+  tabs: readonly WorkPaneTab[],
+  sessions: ReadonlyMap<string, SessionMeta>,
+) {
+  const messages = tabs.filter(isMessageDocTab);
+  return useStoreSelector(
+    (snapshot) => messageDocTitles(messages, snapshot.timelines, sessions),
+    sameMessageDocTitles,
+  );
 }
 
 export function useStageFilePin(sessionId: string) {
