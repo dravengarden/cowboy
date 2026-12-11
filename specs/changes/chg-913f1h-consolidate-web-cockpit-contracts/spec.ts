@@ -31,4 +31,10 @@ export default defineSpecChange({
     "specs/ui/web/composer-transcript-and-mobile.md",
   ],
   created: "2026-12-10T22:15:27.553Z",
+  approved: {
+    digest: "sha256:f323407fd9f49bac7e00478908456b847464b06d6cf84749629f4764a5b85f9c",
+    blob: "5b709f09925d15062aea9b62de9edf121a2fec16",
+    at: "2026-12-11T00:48:25.296Z",
+    by: "owner (planner relay: 批准)",
+  },
 });
