@@ -51,7 +51,7 @@ export function updateMachineMaintenanceRaw(
   machineId: string,
   payload: Record<string, boolean>,
 ): Promise<Response> {
-  return apiFetchStatus(`/api/machines/${encodeURIComponent(machineId)}/maintenance`, {
+  return apiFetch(`/api/machines/${encodeURIComponent(machineId)}/maintenance`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
