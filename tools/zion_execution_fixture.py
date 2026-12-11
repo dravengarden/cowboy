@@ -173,7 +173,8 @@ class ZionFixture:
         descriptor = json.loads(descriptor_path.read_text())["binding"]
         machine = descriptor["environment"]["machine_id"]
         self.marker = "ZION_REMOTE_PROOF"
-        text = f"This fixture release requires memory marker {self.marker}."
+        # Zion excludes binding identities such as project "fixture" from recall anchors.
+        text = f"The offline tool run for this fixture release requires memory marker {self.marker}."
         self.id = self.service.seed(provider, machine, text)
         self.arguments = {"id": self.id}
         self.tool_name = "mcp__zion__memory_get"
