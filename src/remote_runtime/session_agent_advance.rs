@@ -302,6 +302,28 @@ impl AgentAdvanceDriver<'_> {
         Ok(result)
     }
 
+    /// A Machine rolled back below the era fence never receives an advance;
+    /// the plan then stays abortable (req-sg1a07).
+    async fn leave_planned(
+        &self,
+        key: &SessionAgentKey,
+        operation: &str,
+        machine: &str,
+        abort: bool,
+    ) -> Result<()> {
+        ensure!(
+            abort
+                || self
+                    .machine
+                    .machine_supports(machine, DIRECT_ERA_FENCE_PROTOCOL_VERSION),
+            "machine_runtime_upgrade_required"
+        );
+        let phase = if abort { "aborted" } else { "stop_requested" };
+        self.store
+            .phase_agent_advance(key, operation, "planned", phase, None)
+            .await
+    }
+
     async fn resume(
         &self,
         session: &str,
@@ -313,21 +335,7 @@ impl AgentAdvanceDriver<'_> {
         let key = SessionAgentKey::new(session, record.from.agent_no);
         loop {
             match record.phase.as_str() {
-                "planned" => {
-                    // A Machine rolled back below the era fence never receives
-                    // an advance; the plan stays abortable (req-sg1a07).
-                    ensure!(
-                        abort
-                            || self
-                                .machine
-                                .machine_supports(machine, DIRECT_ERA_FENCE_PROTOCOL_VERSION),
-                        "machine_runtime_upgrade_required"
-                    );
-                    let phase = if abort { "aborted" } else { "stop_requested" };
-                    self.store
-                        .phase_agent_advance(&key, operation, "planned", phase, None)
-                        .await?;
-                }
+                "planned" => self.leave_planned(&key, operation, machine, abort).await?,
                 "stop_requested" if abort => {
                     self.store
                         .phase_agent_advance(
@@ -936,6 +944,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One scenario walks every phase below the fence.
     async fn advance_is_neither_planned_nor_resumed_below_the_direct_era_fence_protocol() {
         use crate::machine_protocol::SESSION_AGENTS_PROTOCOL_VERSION;
         let root = tempfile::tempdir().unwrap();

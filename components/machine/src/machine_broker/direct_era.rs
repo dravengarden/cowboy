@@ -213,7 +213,7 @@ pub(super) fn unowned_worker_sessions(
                 continue;
             }
         };
-        if !names.iter().any(|name| *name == command.as_slice()) {
+        if !names.contains(&command.as_slice()) {
             continue;
         }
         let arguments = match table.arguments(pid) {
