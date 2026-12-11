@@ -159,7 +159,9 @@ physical connection replacement. No writer, transaction upgrade,
 migration, background scan or unrelated caller consumes these pools.
 Existing Store APIs use the main pool; explicit finite read-only ports
 select the reserve only for Product HTTP/WS initial and continuation
-credential/user/freshness reads (cookie/token/device), Machine WebSocket
+credential/user/freshness reads (cookie/token/device, including the
+secure-transport inbound cookie/device binding SELECT before proof
+consumption and dispatch), Machine WebSocket
 connect inventory and exact handshake/liveness epoch checks (under their
 existing fences), and focused Session HTTP bootstrap/lookup content reads
 (tail hydration, anchor and exact-owner acknowledgement SELECTs). Keep
@@ -188,6 +190,8 @@ Source: `components/store/src/store/sqlite.rs`,
 `components/store/src/store/transcript_anchors.rs`,
 `components/store/src/store/task_notifications.rs`,
 `components/store/src/store/session_metadata.rs`,
+`components/store/src/store/browser_devices.rs`,
+`components/server-auth/src/server/secure_transport.rs`,
 `components/server-auth/src/server/product_continuation.rs`,
 `components/server-auth/src/server/product_auth_api.rs`,
 `components/server-runtime/src/server/session_api/bootstrap.rs`,
@@ -199,6 +203,11 @@ Source: `components/store/src/store/sqlite.rs`,
 - Verified-by: `test:components/store/src/store/read_reservations/tests.rs::sqlite_read_reservation_missing_marker_uses_original_locked_recheck`
 - Verified-by: `test:components/store/src/store/read_reservations/tests.rs::sqlite_read_reservation_memory_and_explicit_read_only_keep_one_handle`
 - Verified-by: `test:components/server-auth/src/server/product_continuation/tests.rs::sqlite_reserved_product_credentials_progress_and_revalidate_under_writer_contention`
+- Verified-by: `test:components/server-auth/src/server/secure_transport/reserved_tests.rs::sqlite_reserved_browser_binding_progress_before_writer_release`
+- Verified-by: `test:components/server-auth/src/server/secure_transport/reserved_tests.rs::sqlite_reserved_browser_binding_unavailable_fails_before_dispatch`
+- Verified-by: `test:components/server-auth/src/server/secure_transport/reserved_tests.rs::sqlite_reserved_browser_binding_issuance_still_uses_main_writer`
+- Verified-by: `test:components/store/src/store/browser_devices.rs::sqlite_binding_is_immutable_scoped_and_expires`
+- Verified-by: `check:test-postgres`
 - Verified-by: `test:components/server-runtime/src/server/background_tasks_tests.rs::sqlite_reserved_focused_bootstrap_and_lookup_progress_under_writer_contention`
 - Verified-by: `test:src/core/session_residency.rs::bootstrap_joins_an_already_owned_background_flight`
 - Verified-by: `test:components/server-runtime/src/server/machine_connection/picker_hidden/tests.rs::picker_hidden_summary_is_republished_after_service_reload`
