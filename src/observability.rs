@@ -135,6 +135,8 @@ pub struct ObservabilityHealth {
     controller_errors: AtomicU64,
     controller_maintenance_runs: AtomicU64,
     controller_maintenance_failures: AtomicU64,
+    frontend_performance_last_error: Mutex<Option<(&'static str, String)>>,
+    controller_last_error: Mutex<Option<(&'static str, String)>>,
 }
 
 impl ObservabilityHealth {
@@ -179,7 +181,10 @@ impl ObservabilityHealth {
     /// Process-local admission and persistence counters. Acknowledged
     /// admission is not a durability receipt.
     pub fn frontend_performance_health(&self) -> serde_json::Value {
+        let last = self.frontend_performance_last_error.lock();
         serde_json::json!({
+            "last_error_code": last.as_ref().map(|(code, _)| code),
+            "last_error_kind": last.as_ref().map(|(_, kind)| kind),
             "accepted": self.frontend_performance_accepted.load(Ordering::Relaxed),
             "refused": self.frontend_performance_refused.load(Ordering::Relaxed),
             "dropped": self.frontend_performance_dropped.load(Ordering::Relaxed),
@@ -190,7 +195,10 @@ impl ObservabilityHealth {
     }
 
     pub fn controller_logs_health(&self) -> serde_json::Value {
+        let last = self.controller_last_error.lock();
         serde_json::json!({
+            "last_error_code": last.as_ref().map(|(code, _)| code),
+            "last_error_kind": last.as_ref().map(|(_, kind)| kind),
             "accepted": self.controller_accepted.load(Ordering::Relaxed),
             "refused": self.controller_refused.load(Ordering::Relaxed),
             "dropped": self.controller_dropped.load(Ordering::Relaxed),
@@ -1065,25 +1073,16 @@ async fn run_writer(
                 let writer = Arc::clone(&file);
                 let performance = frontend_performance.clone();
                 let maintenance_health = health.clone();
-                if !matches!(tokio::task::spawn_blocking(move || {
+                if let Err(error) = tokio::task::spawn_blocking(move || {
                     let now = crate::logs::now_ms();
-                    let shared = writer.lock().maintain(now);
                     maintenance_health.controller_maintenance_runs.fetch_add(1, Ordering::Relaxed);
-                    if shared.is_err() {
-                        maintenance_health.controller_maintenance_failures.fetch_add(1, Ordering::Relaxed);
-                    }
-                    let local = performance.map_or(Ok(()), |file| {
-                        let result = file.lock().maintain(now);
+                    record_sink_failure(Ok(writer.lock().maintain(now)), &maintenance_health, false, SinkPhase::Maintenance);
+                    if let Some(file) = performance {
                         maintenance_health.frontend_performance_maintenance_runs.fetch_add(1, Ordering::Relaxed);
-                        if result.is_err() {
-                            maintenance_health.frontend_performance_maintenance_failures.fetch_add(1, Ordering::Relaxed);
-                        }
-                        result
-                    });
-                    shared.and(local)
-                }).await, Ok(Ok(()))) {
-                    health.failed_file_batches.fetch_add(1, Ordering::Relaxed);
-                    tracing::warn!(event_name = "cowboy.logs.maintenance_failed", reason = "local_storage", "local telemetry maintenance failed");
+                        record_sink_failure(Ok(file.lock().maintain(now)), &maintenance_health, true, SinkPhase::Maintenance);
+                    }
+                }).await {
+                    record_sink_failure(Err(error), &health, false, SinkPhase::Maintenance);
                 }
                 continue;
             }
@@ -1129,31 +1128,69 @@ async fn run_writer(
     }
 }
 
+#[derive(Clone, Copy)]
+enum SinkPhase {
+    Write,
+    Maintenance,
+}
+
 fn record_write_failure(
     written: Result<anyhow::Result<()>, tokio::task::JoinError>,
     health: &ObservabilityHealth,
     local_performance: bool,
 ) {
-    let error_kind = match written {
+    record_sink_failure(written, health, local_performance, SinkPhase::Write);
+}
+
+fn record_sink_failure(
+    outcome: Result<anyhow::Result<()>, tokio::task::JoinError>,
+    health: &ObservabilityHealth,
+    local_performance: bool,
+    phase: SinkPhase,
+) {
+    let error_kind = match outcome {
         Ok(Ok(())) => return,
         Ok(Err(error)) => crate::logs::storage::write_error_kind(&error),
         Err(error) if error.is_panic() => "writer_panicked".into(),
         Err(_) => "writer_cancelled".into(),
     };
+    let (code, phase, counter) = match (phase, local_performance) {
+        (SinkPhase::Write, true) => (
+            "cowboy.logs.write_failed",
+            "write",
+            &health.frontend_performance_errors,
+        ),
+        (SinkPhase::Write, false) => (
+            "cowboy.logs.write_failed",
+            "write",
+            &health.controller_errors,
+        ),
+        (SinkPhase::Maintenance, true) => (
+            "cowboy.logs.maintenance_failed",
+            "maintenance",
+            &health.frontend_performance_maintenance_failures,
+        ),
+        (SinkPhase::Maintenance, false) => (
+            "cowboy.logs.maintenance_failed",
+            "maintenance",
+            &health.controller_maintenance_failures,
+        ),
+    };
+    counter.fetch_add(1, Ordering::Relaxed);
     health.failed_file_batches.fetch_add(1, Ordering::Relaxed);
-    if local_performance {
-        health
-            .frontend_performance_errors
-            .fetch_add(1, Ordering::Relaxed);
+    let last = if local_performance {
+        &health.frontend_performance_last_error
     } else {
-        health.controller_errors.fetch_add(1, Ordering::Relaxed);
-    }
+        &health.controller_last_error
+    };
+    *last.lock() = Some((code, error_kind.clone()));
     tracing::warn!(
-        event_name = "cowboy.logs.write_failed",
-        reason = "local_storage",
+        event_name = code,
+        reason = %error_kind,
         error_kind = %error_kind,
         frontend_performance = local_performance,
-        "local telemetry write failed"
+        phase,
+        "local telemetry sink failed"
     );
 }
 
@@ -2221,6 +2258,41 @@ mod tests {
             "failed startup delivery must retry once and stop after metrics_delivered == true"
         );
         assert_eq!(health.failed_metric_batches(), 1);
+    }
+
+    #[test]
+    fn frontend_performance_write_failure_records_cause_and_last_error_code() {
+        let health = ObservabilityHealth::default();
+        record_write_failure(
+            Ok(Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "private test path",
+            )
+            .into())),
+            &health,
+            true,
+        );
+        let evidence = health.frontend_performance_health();
+        assert_eq!(evidence["errors"], 1);
+        assert_eq!(evidence["last_error_code"], "cowboy.logs.write_failed");
+        assert_eq!(evidence["last_error_kind"], "io_PermissionDenied");
+        assert!(!evidence.to_string().contains("private test path"));
+        assert_eq!(health.controller_logs_health()["errors"], 0);
+        record_sink_failure(
+            Ok(Err(
+                std::io::Error::from(std::io::ErrorKind::NotFound).into()
+            )),
+            &health,
+            false,
+            SinkPhase::Maintenance,
+        );
+        let evidence = health.controller_logs_health();
+        assert_eq!(evidence["maintenance_failures"], 1);
+        assert_eq!(
+            evidence["last_error_code"],
+            "cowboy.logs.maintenance_failed"
+        );
+        assert_eq!(evidence["last_error_kind"], "io_NotFound");
     }
 
     #[tokio::test]

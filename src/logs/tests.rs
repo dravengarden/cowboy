@@ -357,6 +357,17 @@ fn tracing_evidence_survives_disabled_stderr_filter_and_excludes_bodies() {
     );
     assert_eq!(page.items[0].attributes["cowboy.graceful"], "true");
     assert_eq!(page.items[0].attributes["cowboy.idle_ms"], 1200);
+    q.event = Some("cowboy.logs.write_failed".into());
+    let failure = store.query(&q).unwrap();
+    assert_eq!(
+        failure.items[0].attributes["error.type"],
+        "io_PermissionDenied"
+    );
+    assert_eq!(
+        failure.items[0].attributes["cowboy.error.kind"],
+        "io_PermissionDenied"
+    );
+    assert_eq!(failure.items[0].attributes["cowboy.phase"], "write");
     let status = store.status().unwrap();
     assert_eq!(status["writers"][0]["stopped"], true);
     assert_eq!(status["writers"][0]["failures"], 0);
@@ -372,6 +383,7 @@ fn capture_child() {
     #[cfg(any(feature = "full", feature = "machine-host"))]
     assert!(!super::forward_runtime());
     tracing::error!(target:"cowboy::fixture",event_name="cowboy.execution.fixture_failure",reason="cursor_expired",token="secret-token",browser_instance="b-fixture",browser_cause="lease_expired",graceful=true,idle_ms=1200_u64,"secret-body");
+    tracing::warn!(target:"cowboy::fixture", event_name="cowboy.logs.write_failed", reason="io_PermissionDenied", error_kind="io_PermissionDenied", frontend_performance=true, phase="write");
     match std::env::var("COWBOY_TEST_LOG_FAULT").as_deref() {
         Ok("initialization") => {
             let dir =

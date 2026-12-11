@@ -44,6 +44,7 @@ Source: `src/logs/capture.rs`, `src/logs/reason.rs`, `src/logs/storage.rs`.
 - Verified-by: `test:src/logs/tests.rs::queue_overflow_keeps_the_reserved_failure_lane_and_reports_lost_evidence`
 - Verified-by: `test:src/logs/tests.rs::storage_failure_is_visible_after_recovery_without_claiming_durability`
 - Verified-by: `test:src/logs/tests.rs::incomplete_shutdown_flush_is_explicit_in_coverage`
+- Verified-by: `test:src/observability.rs::frontend_performance_write_failure_records_cause_and_last_error_code`
 
 ### req-v10004: Bounded query and aggregate semantics
 
