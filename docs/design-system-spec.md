@@ -727,9 +727,13 @@ Compatibility MCP aliases share an identity; another tool or a non-tool item
 ends the group. Display elapsed execution time only when it is evidenced by
 all the calls (unmeasured MCP calls do not invent a duration). Desktop shares
 the first child's existing text lane with the heading to retain T9 density;
-Mobile gives the heading a compact separate line so the child's arguments
-remain visible. Other child lines omit the repetitive name, using the status
-spine and their own arguments, result and trailing status. The heading is not
+Mobile gives the heading a quiet caption line (`xs`, secondary ink: name,
+`N calls`, and only the adverse/running counts and evidenced time; a clean
+"all ok" is omitted because every row shows its status) so the child's
+arguments remain visible. A hairline rail threads from the caption's glyph
+through each child's status dot and ends at the last child. Other child lines
+omit the repetitive name, using the status spine and their own arguments,
+result and trailing status. The heading is not
 a new transcript item or keyboard target: every child retains its canonical
 row key, focus surface, ContextDock, error treatment, and inspector access.
 The first row frame owns the heading's height for history recycling.

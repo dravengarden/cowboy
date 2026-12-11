@@ -374,7 +374,7 @@ export function mountToolDensityFixture() {
     const heading = scroller.querySelectorAll<HTMLElement>("[data-tool-group-header]");
     check(
       heading.length === 1 && heading[0]?.dataset.toolGroupCount === "9" &&
-        heading[0].textContent?.includes("Matrix read ×9") && heading[0].textContent?.includes("1 failed") &&
+        heading[0].textContent?.includes(desktop ? "Matrix read ×9" : "Matrix read·9 calls") && heading[0].textContent?.includes("1 failed") &&
         heading[0].textContent?.includes("8 ok"),
       "nine adjacent Matrix reads must share one truthful group heading",
     );

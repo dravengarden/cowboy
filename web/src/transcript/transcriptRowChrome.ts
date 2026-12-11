@@ -49,3 +49,16 @@ export const TRANSCRIPT_FIRST_LINE_GLYPH_SX = {
   alignSelf: "start",
   marginBlock: `calc((1lh - ${size}) / 2)`,
 } as const;
+
+// Mobile same-tool group spine: a hairline centred in the glyph column that
+// threads the heading glyph and each child's status dot. Callers position it
+// vertically inside a clipping, positioned glyph box.
+export const TOOL_GROUP_RAIL_SX = {
+  content: '""',
+  position: "absolute",
+  left: "50%",
+  width: "1px",
+  transform: "translateX(-50%)",
+  bgcolor: "divider",
+  pointerEvents: "none",
+} as const;
