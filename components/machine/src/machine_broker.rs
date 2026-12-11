@@ -35,6 +35,7 @@ pub(crate) use mcp_launch::{ManagedResumeProbe, probe_worker_managed_resume};
 mod cleanups;
 mod core_overflow;
 mod deleted_session_cleanup;
+mod direct_era;
 mod runtime_cleanup;
 mod session_agents;
 pub(crate) use runtime_cleanup::execution_namespace_root;
@@ -524,10 +525,8 @@ struct Broker {
     /// on macOS where per-session systemd units are unavailable. Entries are
     /// removed only by the task that reaps the matching child PID.
     direct_worker_pids: Arc<Mutex<HashMap<String, u32>>>,
-    // A predecessor can launch without updating the persisted owner. Only
-    // a launch or authenticated adoption observed by this broker establishes
-    // its Direct ownership era for new advances.
-    direct_agent_observations: Mutex<HashSet<String>>,
+    /// Socket custody, the predecessor-era fence and adopted exit settlement.
+    direct_eras: direct_era::DirectEras,
     /// Independent from the leader PID: failure or task abortion retains this
     /// fence until the owned cgroup's empty observation has been confirmed.
     direct_worker_trees: Arc<Mutex<HashSet<String>>>,
@@ -595,7 +594,7 @@ impl Broker {
             unhealthy_generations: Mutex::new(HashMap::new()),
             healthy_generations: Mutex::new(HashSet::new()),
             direct_worker_pids: Arc::new(Mutex::new(HashMap::new())),
-            direct_agent_observations: Mutex::default(),
+            direct_eras: direct_era::DirectEras::default(),
             direct_worker_trees: Arc::new(Mutex::new(HashSet::new())),
             previous_generation: Mutex::new(None),
             generation_commands: Mutex::new(generation_commands),
@@ -3584,6 +3583,8 @@ async fn run_broker_with_runtime_cleanup(
             }
         }
     }
+    let inherited = inherited_systemd_listener()?;
+    let custody = broker.establish_direct_custody(inherited.is_some());
     durable_state.attach(&broker);
     if let Some(store) = incarnations {
         *broker.incarnations.lock() = Some(store);
@@ -3596,13 +3597,11 @@ async fn run_broker_with_runtime_cleanup(
         broker.resume_cleanup_continuations();
     }
     broker.resume_deleted_runtime_cleanup();
-    let listener = match inherited_systemd_listener()? {
-        Some(listener) => {
-            tracing::info!(socket = %broker.args.socket.display(), "cowboy Machine broker using systemd socket");
-            listener
-        }
+    let listener = match inherited {
+        Some(listener) => listener,
         None => bind_runtime_listener(&broker.args.socket).await?,
     };
+    broker.complete_direct_custody(custody);
     // A cancelled server must not retain the durable namespace's owner lock
     // through an orphaned monitor task.
     let _monitor = BrokerMonitor(tokio::spawn(monitor_workers(Arc::clone(&broker))));
