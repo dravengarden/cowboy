@@ -223,7 +223,6 @@ try {
       await press("i", "KeyI", 73);
       await press("Escape", "Escape", 27);
       await waitFor("document.activeElement?.hasAttribute('data-vim-command-sink')", `${name}: Prompt in Vim Normal`);
-      const focused = mode === "insert" ? content : "document.activeElement";
       if (mode === "insert") {
         await press("i", "KeyI", 73);
         await waitFor(`document.activeElement === ${content}`, `${name}: Insert`);
@@ -232,9 +231,19 @@ try {
         await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " });
         await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
       }
+      const inputLocked = mode === "insert"
+        ? `document.activeElement === ${content} && ${content}.getAttribute('contenteditable') === 'false'`
+        : `(() => {
+          const focused = document.activeElement;
+          const anchor = document.getSelection()?.anchorNode;
+          const selection = anchor instanceof Element ? anchor : anchor?.parentElement;
+          const selectionHost = selection?.closest('[contenteditable]');
+          return focused?.hasAttribute('data-vim-command-sink') &&
+            !focused.isContentEditable && !selectionHost?.isContentEditable;
+        })()`;
       await waitFor(
-        `${content}.getAttribute('contenteditable') === 'false' && document.activeElement === ${focused === "document.activeElement" ? "document.activeElement" : content}`,
-        `${name}: the editor is locked while the leader waits, focus kept`,
+        `document.documentElement.dataset.desktopLeader === 'armed' && (${inputLocked})`,
+        `${name}: the armed leader keeps focus and has no editable input target`,
       );
       const tabState = "document.querySelector('[data-desktop-tab][aria-selected=true]')?.dataset.desktopTabState";
       const pinned = await page.evaluate<boolean>(`${tabState} === 'pinned'`);
