@@ -101,6 +101,10 @@ See also [context renewal](context-rollover.md) and
   ID and signed generation. It can report a genuine zero separately from
   a missing reading. An unversioned restored usage value is insufficient
   for the fallback. The production path owns renewal admission.
+  A `not_eligible` outcome also carries `blocked_by`, the first gate that
+  refused the session: `system`, `closing`, `no_native_session`,
+  `worker_pins_unknown` (a worker source cannot prove its background work
+  ended), `worker_pinned`, `background_tasks`, `managed_child` or `fork`.
   `cowboy.context_rollover.history_read` correlates recall with an observed
   committed rollover boundary, including after hot-tail eviction or
   Controller restore.
