@@ -87,11 +87,7 @@ async fn read(state: &AppState, uri: &Uri) -> Response {
         }
     } else {
         EvalHealthCounts {
-            backend: if store.postgres_pool().is_some() {
-                "postgres"
-            } else {
-                "sqlite"
-            },
+            backend: store.backend_name(),
             ..EvalHealthCounts::default()
         }
     };
