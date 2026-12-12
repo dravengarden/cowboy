@@ -478,4 +478,25 @@ mod tests {
         assert_eq!(response["resolved_query"]["tier"], "session_daily");
         assert!(response["distribution"].is_null());
     }
+    #[tokio::test]
+    async fn evals_mean_hourly_series_has_null_points_with_identity_reason() {
+        use crate::server::evals::query::tests::{assert_identity_unavailable, mean_fixture};
+
+        let (fixture, registry, day) = mean_fixture().await;
+        let query = format!(
+            "metric=evals-cache/cache_read_per_session&granularity=hour&from_ms={day}&to_ms={}",
+            day + 2 * EVAL_HOUR_MS
+        );
+        let response = run_fixture::<Metric>(&fixture.state, &registry, &query, 0)
+            .await
+            .unwrap();
+        assert_eq!(response["resolved_query"]["tier"], "hourly");
+        assert_identity_unavailable(&response["summary"]);
+        assert_eq!(response["summary"]["n_events"], 2);
+        let points = response["series"][0]["points"].as_array().unwrap();
+        assert_eq!(points.len(), 2);
+        for point in points {
+            assert_identity_unavailable(point);
+        }
+    }
 }

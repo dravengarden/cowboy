@@ -12,21 +12,78 @@ use crate::store::eval_facts::{
 };
 
 pub(in crate::server::evals) fn cache_registry() -> MetricRegistry {
-    let mut pack: cowboy_plugin_sdk::EvalMetricPack = serde_json::from_str(include_str!(
-        "../../../../../../plugins/evals-cache/pack.json"
-    ))
-    .unwrap();
+    let mut pack = cache_pack();
     for metric in &mut pack.metrics {
         metric.min_units = 2;
     }
+    register_cache(&pack)
+}
+
+fn cache_pack() -> cowboy_plugin_sdk::EvalMetricPack {
+    serde_json::from_str(include_str!(
+        "../../../../../../plugins/evals-cache/pack.json"
+    ))
+    .unwrap()
+}
+
+fn register_cache(pack: &cowboy_plugin_sdk::EvalMetricPack) -> MetricRegistry {
     MetricRegistry::build([(
         PackGeneration {
             id: "evals-cache".into(),
             version: "1.0.0".into(),
             generation_digest: "fixture".into(),
         },
-        &pack,
+        pack,
     )])
+}
+
+pub(in crate::server::evals) async fn mean_fixture() -> (
+    crate::server::capability_exposure::test_support::Fixture,
+    MetricRegistry,
+    i64,
+) {
+    let fixture = peer_notices::tests::fixture().await;
+    let store = fixture.state.store.as_ref().unwrap();
+    store.set_evals_mode(EvalsMode::Monitor);
+    let day = eval_day_start(chrono::Utc::now().timestamp_millis()) - EVAL_DAY_MS;
+    seed_day(store, day, 12).await;
+    let rollup = |bucket_start_ms| EvalRollup {
+        family: Family::Turn,
+        bucket_start_ms,
+        dims_key: "interactive".into(),
+        dims: json!({"session_origin":"interactive"}),
+        n: 2,
+        stats: json!({"cache_read":{"count":2,"sum":6,"sumsq":18,"min":3,"max":3}}),
+    };
+    store
+        .upsert_eval_rollups(
+            EvalRollupGrain::Daily,
+            &[rollup(day - EVAL_DAY_MS), rollup(day)],
+        )
+        .await
+        .unwrap();
+    store
+        .upsert_eval_rollups(EvalRollupGrain::Hourly, &[rollup(day)])
+        .await
+        .unwrap();
+    let mut pack = cache_pack();
+    let mut metric = pack
+        .metrics
+        .into_iter()
+        .find(|metric| metric.id == "cache_hit_ratio")
+        .unwrap();
+    metric.id = "cache_read_per_session".into();
+    metric.statistic = EvalMetricStatistic::MeanPerUnit;
+    metric.denominator = None;
+    metric.min_units = 2;
+    pack.metrics = vec![metric];
+    (fixture, register_cache(&pack), day)
+}
+
+pub(in crate::server::evals) fn assert_identity_unavailable(result: &Value) {
+    assert_eq!(result.get("estimate"), Some(&Value::Null));
+    assert_eq!(result.get("ci"), Some(&Value::Null));
+    assert_eq!(result["ci_unavailable"], "session_identity_unavailable");
 }
 
 pub(in crate::server::evals) async fn seed_day(store: &Store, day: i64, count: usize) {

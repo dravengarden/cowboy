@@ -8,7 +8,7 @@ use crate::store::eval_facts::{EVAL_DAY_MS, Family};
 use super::query::{
     Bounds, Context, Coverage, Data, Detail, Failure, Filters, ReadQuery, ScanPlan, SideEstimate,
     Slice, Tier, Window, cap, compare, estimate, families, includes, markers, omit, params,
-    partial, plan_markers, raw_floor, route, trim_array,
+    partial, plan_markers, raw_floor, route, session_identity_unavailable, trim_array,
 };
 use super::registry::{MetricRegistry, RegistryMetric};
 
@@ -201,8 +201,9 @@ impl Overview {
             &mut ctx.budget,
             &seed,
         );
+        let previous_tier = coverage.tier(families, previous);
         let (delta, delta_unavailable) = if tier == Tier::SessionDaily
-            && coverage.covers(families, previous)
+            && previous_tier == Tier::SessionDaily
         {
             let baseline = Slice {
                 bounds: previous,
@@ -245,9 +246,9 @@ impl Overview {
             let reason = result
                 .summary
                 .ci_unavailable
-                .filter(|reason| {
-                    matches!(*reason, "session_identity_unavailable" | "budget_exhausted")
-                })
+                .filter(|reason| *reason == "budget_exhausted")
+                .or_else(|| session_identity_unavailable(metric, tier))
+                .or_else(|| session_identity_unavailable(metric, previous_tier))
                 .or(Some("session_tier_not_covered"));
             (Value::Null, reason)
         };
@@ -429,5 +430,37 @@ mod tests {
             40
         );
         assert!(serde_json::to_vec(&body).unwrap().len() <= 10 * 1024);
+    }
+    #[tokio::test]
+    async fn evals_mean_overview_reports_identity_missing_on_either_delta_side() {
+        use crate::server::evals::query::tests::{
+            assert_identity_unavailable, mean_fixture, run_fixture,
+        };
+
+        let (fixture, registry, day) = mean_fixture().await;
+        let end = day + EVAL_DAY_MS;
+        let query = |from| format!("from_ms={from}&to_ms={end}");
+        let covered = run_fixture::<Overview>(&fixture.state, &registry, &query(day), 0)
+            .await
+            .unwrap();
+        let covered = &covered["domains"][0]["metrics"][0];
+        assert_eq!(covered["tier"], "session_daily");
+        assert_eq!(covered["estimate"], 2.0);
+        assert_eq!(covered["delta"], Value::Null);
+        assert_eq!(covered["delta_unavailable"], "session_identity_unavailable");
+
+        let fallback =
+            run_fixture::<Overview>(&fixture.state, &registry, &query(day - EVAL_DAY_MS), 0)
+                .await
+                .unwrap();
+        let fallback = &fallback["domains"][0]["metrics"][0];
+        assert_eq!(fallback["tier"], "daily");
+        assert_identity_unavailable(fallback);
+        assert_eq!(fallback["covered"][0]["from_day_ms"], day);
+        assert_eq!(fallback["delta"], Value::Null);
+        assert_eq!(
+            fallback["delta_unavailable"],
+            "session_identity_unavailable"
+        );
     }
 }

@@ -27,6 +27,7 @@ use super::registry::{MetricRegistry, PackGeneration};
 pub(super) use admission::{EVALS_READ, Flight, FlightKey, follow};
 pub(super) use estimate::{
     Aggregate, Estimation, SideEstimate, Slice, compare, estimate, families,
+    session_identity_unavailable,
 };
 pub(super) use filters::{Filters, RawFilters, validate_stratum};
 pub(super) use http::{

@@ -306,4 +306,23 @@ mod tests {
                 - response["a"]["estimate"].as_f64().unwrap()
         );
     }
+    #[tokio::test]
+    async fn evals_mean_compare_daily_fallback_reports_identity_reason() {
+        use crate::server::evals::query::tests::{assert_identity_unavailable, mean_fixture};
+
+        let (fixture, registry, day) = mean_fixture().await;
+        let query = format!(
+            "metric=evals-cache/cache_read_per_session&a_from_ms={}&a_to_ms={day}&b_from_ms={day}&b_to_ms={}",
+            day - EVAL_DAY_MS,
+            day + EVAL_DAY_MS
+        );
+        let response = run_fixture::<Compare>(&fixture.state, &registry, &query, 0)
+            .await
+            .unwrap();
+        assert_eq!(response["resolved_query"]["tier"], "daily");
+        assert_eq!(response["resolved_query"]["covered"][0]["from_day_ms"], day);
+        for field in ["a", "b", "difference", "relative"] {
+            assert_identity_unavailable(&response[field]);
+        }
+    }
 }

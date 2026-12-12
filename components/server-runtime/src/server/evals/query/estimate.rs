@@ -343,6 +343,14 @@ fn quantile(metric: &RegistryMetric) -> f64 {
         .expect("validated quantile")
 }
 
+pub(in crate::server::evals) fn session_identity_unavailable(
+    metric: &RegistryMetric,
+    tier: Tier,
+) -> Option<&'static str> {
+    (metric.declaration.statistic == Statistic::MeanPerUnit && tier != Tier::SessionDaily)
+        .then_some(IDENTITY)
+}
+
 pub(in crate::server::evals) fn estimate(
     metric: &RegistryMetric,
     aggregate: Option<&Aggregate>,
@@ -376,13 +384,17 @@ pub(in crate::server::evals) fn estimate(
     summary.excluded.measure_absent = aggregate.measure_absent;
     summary.estimate = aggregate.point(metric, tier);
     let min_units = metric.declaration.min_units as usize;
-    summary.ci_unavailable = match stat {
-        Statistic::MeanPerUnit if tier != Tier::SessionDaily => Some(IDENTITY),
-        _ if tier != Tier::SessionDaily => tier.ci_unavailable(),
-        _ if summary.estimate.is_none() => Some("no_exposure"),
-        _ if summary.n_units < min_units => Some("insufficient_units"),
-        _ => None,
-    };
+    summary.ci_unavailable = session_identity_unavailable(metric, tier)
+        .or_else(|| tier.ci_unavailable())
+        .or_else(|| {
+            if summary.estimate.is_none() {
+                Some("no_exposure")
+            } else if summary.n_units < min_units {
+                Some("insufficient_units")
+            } else {
+                None
+            }
+        });
     if summary.ci_unavailable.is_some() {
         return Estimation {
             summary,
