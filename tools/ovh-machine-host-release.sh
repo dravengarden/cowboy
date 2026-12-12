@@ -56,7 +56,8 @@ stamp=$(date -u +%Y%m%dT%H%M%SZ)
 short=${revision:0:12}
 receipt=/var/lib/columbus/ovh-machine-$short-$stamp
 units=columbus-machine-$short-$stamp
-work=$(mktemp -d)
+scratch="$(bash "$script_dir/gate-tmpdir.sh")"
+work="$(mktemp -d -p "$scratch" cowboy-machine-transfer.XXXXXX)"
 trap 'rm -rf "$work"' EXIT
 
 remote() { ssh -o BatchMode=yes "$host" "$@"; }
