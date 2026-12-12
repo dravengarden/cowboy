@@ -30,6 +30,7 @@ import { SettingsCard, SettingsGroup } from "./SettingsCard";
 import { Section8Account } from "./Section8Account";
 import { UsageQuotasSection } from "./UsageQuotasSection";
 import { ObservabilityDashboard } from "../../observability/ObservabilityDashboard";
+import { OpenEvalsLink } from "../../evals/EvalsLazy";
 import { UpgradesDashboard } from "../../upgrades/UpgradesDashboard";
 import { UPGRADE_TABS } from "../../upgrades/upgradesModel";
 import { OBSERVABILITY_TABS, type ObservabilityTab } from "../../observability/dashboardModel";
@@ -115,7 +116,12 @@ export function ObservabilityPerformance({ initialTab }: { initialTab: Observabi
     : undefined;
   const tab = match?.value ?? initialTab;
   // A legacy deep link or a settings search opens the actual matching tab.
-  return <ObservabilityDashboard key={tab} initialTab={tab} searchShortcuts={shortcuts} />;
+  return (
+    <Stack spacing={1.5}>
+      <OpenEvalsLink />
+      <ObservabilityDashboard key={tab} initialTab={tab} searchShortcuts={shortcuts} />
+    </Stack>
+  );
 }
 export function UpgradesRollouts() {
   const scope = useContext(SettingsSearchScope);

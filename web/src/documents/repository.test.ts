@@ -1,6 +1,7 @@
 import { test } from "bun:test";
 import { assertEquals, assertRejects } from "../../../tools/test-assert.ts";
 import type { ClientSnapshot, LocalPersistence } from "@cowboy/state-sync";
+import { configureInactivePayloadBudget, MIB } from "../clientResources/payloadBudget";
 import { createDraftRepository } from "./repository.ts";
 import { sanitizeDraftTitle } from "./repositoryPurge.ts";
 import {
@@ -17,6 +18,7 @@ function fixture() {
   const tombstones = new Map<string, number>();
   const operations = new Map<string, string>();
   let holdList: (() => Promise<void>) | undefined;
+  let holdHistory: (() => Promise<void>) | undefined;
   const history: DraftDocument[] = [];
   const notices: string[] = [];
   const requests: string[] = [];
@@ -156,10 +158,9 @@ function fixture() {
         }
         const snapshot = /\/history\/(\d+)$/.exec(path);
         if (snapshot) {
-          const kept = history.find((d) => d.revision === Number(snapshot[1]));
-          return Promise.resolve(
-            kept ? Response.json(kept) : Response.json({}, { status: 404 }),
-          );
+          const kept = indexed ? history.find((d) => d.revision === Number(snapshot[1])) : undefined;
+          const response = kept ? Response.json(kept) : Response.json({}, { status: 404 });
+          return holdHistory ? holdHistory().then(() => response) : Promise.resolve(response);
         }
         const row = server.get(path.split("/").at(-1)!);
         return Promise.resolve(
@@ -189,6 +190,7 @@ function fixture() {
     history,
     notices,
     setHoldList(fn: (() => Promise<void>) | undefined) { holdList = fn; },
+    setHoldHistory(fn: (() => Promise<void>) | undefined) { holdHistory = fn; },
     block: () => {
       blocked = true;
     },
@@ -795,6 +797,83 @@ test("History lists versions without content and fetches one at a time", async (
       );
     }
     await first.dispose();
+  }
+});
+
+for (const legacy of [false, true]) {
+  test(`History reopens cold attachment-heavy versions within the shared byte budget (${legacy ? "legacy" : "indexed"})`, async () => {
+    configureInactivePayloadBudget("mobile");
+    const f = fixture();
+    if (legacy) f.legacyHistory();
+    const repository = f.create();
+    try {
+      const id = await repository.create("Draft", null, "document", "current");
+      await settle(() => repository.document(id).get().phase === "saved");
+      const current = f.server.get(id)!;
+      const data = "YQ==".repeat(3 * MIB / 4);
+      for (let revision = 1; revision <= 3; revision++) {
+        f.history.unshift({
+          ...current,
+          revision,
+          body_revision: revision,
+          body: `saved version ${revision}`,
+          attachments: [{
+            id: "large",
+            name: "capture.png",
+            mimeType: "image/png",
+            isImage: true,
+            previewUrl: `data:image/png;base64,${data}`,
+            block: { type: "image", data, mimeType: "image/png" },
+          }],
+        });
+      }
+      assertEquals((await repository.historyIndex(id)).map(({ revision }) => revision), [3, 2, 1]);
+      const route = `/api/drafts/${id}/history`;
+      if (!legacy) {
+        for (let revision = 1; revision <= 3; revision++) await repository.historySnapshot(id, revision);
+      }
+      const before = f.requests.length;
+      assertEquals((await repository.historySnapshot(id, 3)).body, "saved version 3");
+      if (legacy) await repository.prefetchHistory(id, [1], new AbortController().signal);
+      assertEquals(f.requests.length, before);
+
+      const restored = await repository.historySnapshot(id, 1);
+      assertEquals(restored.body, "saved version 1");
+      assertEquals(restored.attachments[0]?.block.data, data);
+      assertEquals(f.requests.slice(before), [legacy ? route : `${route}/1`]);
+    } finally {
+      await repository.dispose();
+    }
+  });
+}
+
+test("purging a document revokes a history response that already left the server", async () => {
+  const f = fixture();
+  const repository = f.create();
+  try {
+    const id = await repository.create("Draft", null, "document", "retired", [], { trashed: true });
+    await settle(() => repository.document(id).get().phase === "saved");
+    const document = f.server.get(id)!;
+    f.history.push(document);
+    const began = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    f.setHoldHistory(() => { began.resolve(); return release.promise; });
+    const reading = repository.historySnapshot(id, document.revision);
+    const outcome = assertRejects(() => reading, Error, "This version is no longer kept");
+    try {
+      await began.promise;
+      const purged = await repository.purge([{
+        id,
+        expected_revision: document.revision,
+        expected_trashed_at_ms: document.trashed_at_ms!,
+      }]);
+      assertEquals(purged, [{ id, revision: document.revision + 1 }]);
+    } finally {
+      release.resolve();
+    }
+    await outcome;
+  } finally {
+    await repository.dispose();
   }
 });
 

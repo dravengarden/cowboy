@@ -85,7 +85,7 @@ function useVisibleTabLimit(count: number) {
 /** A tab resolved against the live Sessions and Drafts. */
 export interface DesktopTabItem extends StoredDesktopTab {
   readonly title: string;
-  readonly kind: "session" | "draft" | "pinned_doc";
+  readonly kind: "session" | "draft" | "pinned_doc" | "evals";
   /** Status dot and Provider icon, or the Draft glyph. */
   readonly leading: ReactNode;
 }
@@ -117,7 +117,7 @@ function useFocusedTabRename(live: React.RefObject<{ items: readonly DesktopTabI
   const command = useMemo(() => {
     const focused = () => {
       const key = document.activeElement?.closest<HTMLElement>("[data-desktop-tab]")?.dataset.desktopTab;
-      return live.current.items.find((item) => item.key === key && item.kind !== "pinned_doc");
+      return live.current.items.find((item) => item.key === key && (item.kind === "session" || item.kind === "draft"));
     };
     return {
       id: "tabs.renameFocused",
@@ -433,7 +433,7 @@ function DesktopTabTooltipContent({
   ) : (
     <EntityTooltipWidget
       title={item.title}
-      subtitle={item.kind === "pinned_doc" ? "Pinned document" : item.kind === "draft" ? "Draft" : "Session"}
+      subtitle={item.kind === "pinned_doc" ? "Pinned document" : item.kind === "draft" ? "Draft" : item.kind === "evals" ? "Read-only workspace" : "Session"}
       leading={item.leading}
       shortcut={shortcut}
       footer={footer}
@@ -532,7 +532,7 @@ function DesktopTab({
         </Box>
         <Box
           component="span"
-          {...(item.kind !== "pinned_doc" ? renameSlot(item.key, "tab") : {})}
+          {...(item.kind === "session" || item.kind === "draft" ? renameSlot(item.key, "tab") : {})}
           sx={{
             ...renameSlotSx,
             flex: 1,

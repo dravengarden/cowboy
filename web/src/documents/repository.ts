@@ -11,7 +11,6 @@ import {
 } from "./repositoryHistory";
 import { createDraftOwner, type DraftOwnerHost } from "./repositoryOwner";
 import {
-  clearDocumentSnapshots,
   collectAbsentCleanIds,
   extractStoredAuthored,
   mergeLibraryEntries,
@@ -49,9 +48,7 @@ export function createDraftRepository(options: RepositoryOptions) {
   let refreshing: Promise<void> | undefined;
   let stopped = false;
   let mutationEpoch = 0;
-  const { snapshots, historyIndex, historySnapshot, prefetchHistory } = createDraftHistoryClient(
-    options.request,
-  );
+  const history = createDraftHistoryClient(options.request);
   function assertActive(): void {
     if (stopped || options.signal.aborted) {
       throw new Error("Draft account was closed");
@@ -105,8 +102,8 @@ export function createDraftRepository(options: RepositoryOptions) {
       void options.cache.save(library.entries).catch(() => undefined);
     },
     updateIndex,
-    historyIndex,
-    historySnapshot,
+    historyIndex: history.historyIndex,
+    historySnapshot: history.historySnapshot,
     create: (title, parentId, kind, body, attachments) =>
       create(title, parentId, kind, body, attachments),
     evictPurged: (receipts) => evictPurged(receipts),
@@ -203,7 +200,7 @@ export function createDraftRepository(options: RepositoryOptions) {
         if (!owner?.isCleanServerDoc()) return;
         owners.delete(id);
         ownViews.delete(id);
-        clearDocumentSnapshots(snapshots, id);
+        history.forget(id);
         await owner.dispose().catch(() => undefined);
         await (options.discardLocalIf
           ? options.discardLocalIf(id, (s) => !s || s.pending.length === 0)
@@ -228,7 +225,7 @@ export function createDraftRepository(options: RepositoryOptions) {
       served.set(id, Math.max(served.get(id) ?? 0, revision));
       ownViews.delete(id);
       gone.add(id);
-      clearDocumentSnapshots(snapshots, id);
+      history.forget(id);
       if (owner) owners.delete(id);
       jobs.push({ id, owner });
     }
@@ -301,6 +298,7 @@ export function createDraftRepository(options: RepositoryOptions) {
   async function dispose(): Promise<void> {
     stopped = true;
     listeners.clear();
+    history.dispose();
     await Promise.all([...owners.values()].map((owner) => owner.dispose()));
   }
   function announce(value: unknown): void {
@@ -344,9 +342,9 @@ export function createDraftRepository(options: RepositoryOptions) {
     start,
     refresh,
     announce,
-    historyIndex,
-    historySnapshot,
-    prefetchHistory,
+    historyIndex: history.historyIndex,
+    historySnapshot: history.historySnapshot,
+    prefetchHistory: history.prefetchHistory,
     dispose,
     get: () => library,
     subscribe: (listener: () => void) => {

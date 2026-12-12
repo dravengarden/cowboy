@@ -37,6 +37,11 @@ export default defineConfig({
           // libs use top-level side effects + cross-imports). They go in
           // the main entry chunk together; lazy chunks load in parallel
           // via modulepreload anyway.
+          // The Evals workspace (evals/EvalsLazy.tsx) is deliberately NOT
+          // listed: Rolldown captures a group's dependencies recursively, so
+          // naming app modules here pulls React/MUI into that chunk and makes
+          // every entry import it. Its React.lazy boundary already emits the
+          // separate `EvalsWorkspaceHost-*` chunk.
           if (id.includes("node_modules")) {
             // CodeMirror (editor core + autocomplete + uiw wrapper + lezer +
             // its small deps). Split from the entry so the ~400 KB editor

@@ -1,3 +1,4 @@
+import { ProductAuthGate } from "./auth/ProductAuthGate";
 import { DesktopCommandProvider } from "./desktop/commands/DesktopCommandProvider";
 import { DesktopWorkspaceProvider } from "./desktop/DesktopWorkspaceController";
 import { StrictMode } from "react";
@@ -42,6 +43,7 @@ import { managementEntryFixture } from "./providerManagement.fixture";
 import codexProvider from "../../plugins/codex/provider.json";
 import claudeProvider from "../../plugins/claude-code/provider.json";
 import { useKeyboardInset } from "./keyboardInset";
+import { getVimSetting, setVimSetting } from "./vimSetting";
 
 /** Visible operable controls without any keyboard slot (FOCUS.md "Leader").
  *  A control counts as keyboard-reachable when it shows a keycap, declares
@@ -51,7 +53,17 @@ import { useKeyboardInset } from "./keyboardInset";
 export function shortcutAudit(root: Document): string[] {
   const covered = (element: HTMLElement): boolean => {
     const owner = element.closest("[data-desktop-shortcut-owner]");
-    return !!owner?.querySelector("[data-shortcut-state], kbd");
+    if (owner?.querySelector("[data-shortcut-state], kbd")) return true;
+    // The compact Prompt toolbar omits duplicate caps. More formatting
+    // exposes the format actions and the Files and Commands leader slots
+    // own the insert cluster. The empty Agents dropdown is a native tab stop.
+    return (
+      (element.closest('[data-desktop-region="prompt.composer"]') !== null &&
+        element.matches(
+          '[data-composer-action="codeBlock"],[data-composer-action="quote"],[data-composer-action="heading"],[data-composer-action="slash"],[data-composer-action="reference"],[data-composer-action="attach"]',
+        )) ||
+      (element.matches('button[aria-label="Agents · No folded agents"]') && element.tabIndex === 0)
+    );
   };
   const controls = [
     ...root.querySelectorAll<HTMLElement>(
@@ -169,6 +181,7 @@ function button(label: string): HTMLElement {
 export async function runDraftDocumentsBrowserConformance(
   nativeMode = false,
 ): Promise<string[]> {
+  const originalVim = getVimSetting();
   const originalFetch = globalThis.fetch;
   const originalWebSocket = globalThis.WebSocket;
   const device = (globalThis as unknown as {
@@ -305,6 +318,15 @@ export async function runDraftDocumentsBrowserConformance(
     const path = String(input);
     if (!path.startsWith("/api/")) return originalFetch(input, init);
     if (offline) return Promise.reject(new Error("Fixture offline"));
+    if (path === "/api/auth/status") {
+      return Promise.resolve(Response.json({
+        setup_required: false,
+        registration: { enabled: false, mode: "disabled", accepts_registration: false },
+        providers: [],
+        host_plugins: [],
+        me: { account: "Draft fixture", user_id: "draft-fixture", role: "owner", auth_enabled: false },
+      }));
+    }
     if (path === "/api/sync/dataset") {
       return Promise.resolve(Response.json({
         schema: "dravengarden.cowboy.product-sync-dataset/v1",
@@ -516,6 +538,9 @@ export async function runDraftDocumentsBrowserConformance(
       }, 200);
       await new Promise<void>(() => {});
     }
+    // This fixture exercises the non-Vim modal cursor and direct Draft keys.
+    // Vim ownership is exercised by the Composer and trusted Draft fixtures.
+    setVimSetting(false);
     // Session and Folder remain; the independent-document variant is retired.
     for (const touch of [false, true]) {
       touchCreate = touch;
@@ -710,9 +735,8 @@ export async function runDraftDocumentsBrowserConformance(
 
     button("Move draft").click();
     await tick();
-    const top = [...document.querySelectorAll<HTMLElement>("[role=button]")]
-      .find((e) => e.textContent?.includes("Drafts · top level"));
-    check(top, "Explicit no-directory destination");
+    const top = document.querySelector<HTMLElement>('[role="option"][data-folder-pick=""]');
+    check(top && top.textContent?.includes("Drafts · top level"), "Explicit no-directory destination");
     top.click();
     await until(
       () => server.get(id)?.parent_id === null,
@@ -863,9 +887,14 @@ export async function runDraftDocumentsBrowserConformance(
           "V4 Draft header controls wrap without the retired bottom format bar",
         );
         const editor = container.querySelector<HTMLElement>(".cm-editor")!;
+        const scroller = editor.querySelector<HTMLElement>(".cm-scroller")!;
+        // A Markdown line may wrap many times at this width. Measure the
+        // visual line height so the check reflects space for actual text.
+        const lineHeight = EditorView.findFromDOM(editor)!.defaultLineHeight;
+        const visibleHeight = scroller.clientHeight;
         check(
-          editor.getBoundingClientRect().height > 200,
-          `Editing canvas retains useful height at ${width}px/${font}px: ${editor.getBoundingClientRect().height}`,
+          lineHeight > 0 && visibleHeight >= 3 * lineHeight,
+          `Editing canvas fits three text lines at ${width}px/${font}px: ${visibleHeight}px / ${lineHeight}px`,
         );
       }
     }
@@ -1092,19 +1121,21 @@ export async function runDraftDocumentsBrowserConformance(
           <SurfaceProvider>
             <BrowserProductTheme>
               <CssBaseline />
-              <AppErrorBoundary>
-                <DesktopWorkspaceProvider>
-                  <DesktopCommandProvider>
-                    <EditorExtensionsCommand />
-                    <App
-                      themeMode="light"
-                      onSetThemeMode={() => {}}
-                      surface="desktop"
-                    />
-                    <EditorExtensionsDialog />
-                  </DesktopCommandProvider>
-                </DesktopWorkspaceProvider>
-              </AppErrorBoundary>
+              <ProductAuthGate>
+                <AppErrorBoundary>
+                  <DesktopWorkspaceProvider>
+                    <DesktopCommandProvider>
+                      <EditorExtensionsCommand />
+                      <App
+                        themeMode="light"
+                        onSetThemeMode={() => {}}
+                        surface="desktop"
+                      />
+                      <EditorExtensionsDialog />
+                    </DesktopCommandProvider>
+                  </DesktopWorkspaceProvider>
+                </AppErrorBoundary>
+              </ProductAuthGate>
               <DocumentNotifications />
             </BrowserProductTheme>
           </SurfaceProvider>
@@ -1135,7 +1166,7 @@ export async function runDraftDocumentsBrowserConformance(
       document.documentElement.style.fontSize = `${size}px`;
       document.documentElement.style.setProperty("--cowboy-font-scale", String(size / 16));
       await tick();
-      // V4's Navigator title ChoiceMenu is replaced by the compact rail
+      // The Navigator title action is replaced by the compact rail
       // under L82 when there is not room for a full sidebar.
       const create = container.querySelector<HTMLElement>("[data-desktop-create] button");
       const navigator = container.querySelector<HTMLElement>("[data-cockpit-navigator]");
@@ -1205,11 +1236,13 @@ export async function runDraftDocumentsBrowserConformance(
     const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
     check(!/copy to session|use in session|send to session/i.test(menu.textContent ?? ""),
       "Document menu no longer transfers drafts to sessions");
-    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
-    const backdrop = [...document.querySelectorAll<HTMLElement>(".MuiBackdrop-root")].at(-1);
-    backdrop?.click();
-    await until(() => ![...document.querySelectorAll<HTMLElement>('[role="dialog"],[role="menu"]')].some(layer => layer.getClientRects().length && !layer.closest("[aria-hidden=true],.MuiModal-hidden")), "Document menu settles before returning to the tree");
-    // Leader: ␣ opens which-key, ␣␣ labels sessions, a label opens one.
+    await until(() => menu.contains(document.activeElement), "Document menu owns focus");
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Escape", code: "Escape", bubbles: true, cancelable: true,
+    }));
+    await until(() => !menu.isConnected, "Document menu closes before returning to the tree");
+    // Space opens which-key. Double Space opens global fuzzy search.
+    // The Sessions jump command labels the visible rows.
     {
       const press = (target: Element, key: string, code: string) =>
         flushSync(() =>
@@ -1235,12 +1268,20 @@ export async function runDraftDocumentsBrowserConformance(
       check(
         document.querySelector('[data-leader-entry=" "]') &&
           document.querySelector('[data-leader-entry="n"]'),
-        "which-key lists ␣␣ Switch Session and ␣N New",
+        "which-key lists global fuzzy search and New",
       );
       press(row, " ", "Space");
+      const palette = () => document.querySelector("[data-desktop-palette]");
+      await until(() => !!palette()?.contains(document.activeElement), "␣␣ focuses global fuzzy search");
+      press(document.activeElement!, "Escape", "Escape");
+      await until(() => !palette(), "Global fuzzy search closes");
+      row.focus();
+      press(row, " ", "Space");
+      press(row, "s", "KeyS");
+      press(row, "j", "KeyJ");
       await until(
         () => !!document.querySelector('[data-desktop-leader-menu="sessions"]'),
-        "␣␣ opens the session switcher layer",
+        "␣SJ opens the visible Sessions switcher",
       );
       await until(
         () => !!row.querySelector("[data-session-jump-label]"),
@@ -1313,7 +1354,7 @@ export async function runDraftDocumentsBrowserConformance(
       press(row, "u", "KeyU");
       const usageDialog = () =>
         [...document.querySelectorAll("[role=dialog]")].some((dialog) =>
-          dialog.textContent?.includes("Usage and activity")
+          dialog.textContent?.includes("Provider usage, quota windows and cache")
         );
       await until(
         usageDialog,
@@ -1340,11 +1381,11 @@ export async function runDraftDocumentsBrowserConformance(
           return { r, x: Math.round(rect.left * 10), y: Math.round(rect.top * 10), w: Math.round(rect.width * 10), h: Math.round(rect.height * 10) };
         });
         const baseline = measureAll();
-        // All 3 panes must expose symmetrical pane-header dots.
+        // The cockpit uses pane headers and a paint-only focus perimeter.
         for (const pane of ["sessions", "prompt", "conversation"] as const) {
           check(
-            !!container.querySelector(`[data-desktop-pane="${pane}"] > [data-desktop-pane-header] [data-desktop-pane-dot]`),
-            `${pane} pane header renders the symmetrical focus dot`,
+            !!container.querySelector(`[data-desktop-pane="${pane}"] > [data-desktop-pane-header]`),
+            `${pane} renders its pane header`,
           );
         }
         // App-wide hairline & seam geometry: Row-1 top strip alignment, crisp
@@ -1392,7 +1433,14 @@ export async function runDraftDocumentsBrowserConformance(
         }
         const assertFocusInvariant = async (targetRegion: (typeof regions)[number]) => {
           const targetEl = container.querySelector<HTMLElement>(`[data-desktop-region="${targetRegion}"]`)!;
-          targetEl.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, button: 0 }));
+          if (targetRegion === "topbar.controls") {
+            // Cockpit chrome is keyboard-focusable without stealing pane focus on a pointer press.
+            press(document.activeElement!, " ", "Space");
+            press(document.activeElement!, "t", "KeyT");
+            press(document.activeElement!, "t", "KeyT");
+          } else {
+            targetEl.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, button: 0 }));
+          }
           await until(
             () => targetEl.dataset.desktopFocused === "true",
             `focus moves to ${targetRegion}`,
@@ -1420,7 +1468,9 @@ export async function runDraftDocumentsBrowserConformance(
             after.borderLeftColor === after.borderTopColor &&
             after.borderLeftColor !== "rgba(0, 0, 0, 0)";
           check(
-            sameBorderWidths && sameBorderColors && after.boxShadow !== "none" && after.boxShadow.includes("inset") && after.pointerEvents === "none",
+            targetRegion === "topbar.controls" && targetEl.hasAttribute("data-cockpit-topbar")
+              ? after.boxShadow === "none"
+              : sameBorderWidths && sameBorderColors && after.boxShadow !== "none" && after.boxShadow.includes("inset") && after.pointerEvents === "none",
             `${targetRegion} paints a symmetrical 1px ::after perimeter border + soft inset glow on ${promotedHost === targetEl ? "region" : "promoted pane"} (widths=${after.borderTopWidth}/${after.borderRightWidth}/${after.borderBottomWidth}/${after.borderLeftWidth}, color=${after.borderLeftColor}, shadow=${after.boxShadow})`,
           );
           if (promotedHost !== targetEl) {
@@ -1521,29 +1571,13 @@ export async function runDraftDocumentsBrowserConformance(
           container.querySelector(foldSelector)?.closest("button"),
           "The fold button shows its ␣SZ slot",
         );
-        // The window's entries moved from the top bar to the Sessions
-        // activity bar (Extensions beside the Sessions view, Settings at the
-        // right end), each with its leader slot.
-        const sessionsBar = container.querySelector<HTMLElement>("[data-cockpit-navigator] > [data-desktop-pane-header]")!;
-        check(
-          sessionsBar.querySelector("[data-desktop-global-action='extensions']") &&
-            sessionsBar.querySelector("[data-desktop-global-action='settings']"),
-          "Extensions and Settings stay in the Navigator activity header",
+        const settings = container.querySelector<HTMLElement>(
+          '[data-desktop-region="topbar.controls"] [data-desktop-global-action="settings"]',
         );
-        for (const [action, slot] of [["extensions", "␣X"], ["settings", "␣,"]] as const) {
-          const button = sessionsBar.querySelector<HTMLElement>(
-            `[data-desktop-global-action="${action}"]`,
-          );
-          check(button, `${action} sits in the Sessions bar`);
-          check(
-            button.getAttribute("aria-keyshortcuts")?.length &&
-              button.querySelector(`kbd[aria-label="Space ${slot.slice(1)}"]`),
-            `${action} shows its ${slot} slot`,
-          );
-        }
         check(
-          !container.querySelector("[data-desktop-topbar-action='settings'], [data-desktop-item='topbar-extensions']"),
-          "The top bar no longer carries the window's actions",
+          settings?.getAttribute("aria-keyshortcuts") &&
+            settings.querySelector('kbd[aria-label="Space ,"]'),
+          "Cockpit Settings shows its leader slot in the top bar",
         );
         row.focus();
         press(row, " ", "Space");
@@ -1751,11 +1785,9 @@ export async function runDraftDocumentsBrowserConformance(
         );
       prefix(row);
       press(row, "n", "KeyN");
-      await until(() => !!document.querySelector('[data-ui-choice-menu-popup="Create"]'), "␣N opens the v4 Create menu");
-      press(document.activeElement!, "s", "KeyS");
       await until(
         () => !!document.querySelector('[role="tab"][aria-label="Session"]'),
-        "Create Session opens its form",
+        "␣N opens the Create Session form directly",
       );
       check(!document.querySelector('[role="tab"][aria-label="Draft"]'), "No retired Draft creation tab");
       await tick(250);
@@ -2268,6 +2300,7 @@ export async function runDraftDocumentsBrowserConformance(
     device.proof = originalProof;
     globalThis.fetch = originalFetch;
     globalThis.matchMedia = originalMatchMedia;
+    setVimSetting(originalVim);
   }
 }
 

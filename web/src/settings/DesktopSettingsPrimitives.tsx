@@ -302,6 +302,7 @@ export type MobileSettingsSection =
     | "machines"
     | "info"
     | "observability"
+    | "evals"
     | "upgrades"
     | "logs"
     | "account"

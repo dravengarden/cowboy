@@ -1,6 +1,7 @@
 import type { ProviderCatalogEntry, ProviderUiManifest } from "@cowboy/provider-ui";
 import claudeRaw from "../../../plugins/claude-code/provider.json";
 import codexRaw from "../../../plugins/codex/provider.json";
+import { evalsFixtureAnswer } from "@cowboy/web/evals/fixtures/evalsFixture";
 import { resetProviderCatalog } from "@cowboy/web/providerCatalogRegistry";
 import { applyMutation } from "@cowboy/state-sync";
 import type { SessionTasks } from "@cowboy/web/api/sessionTasks";
@@ -1986,6 +1987,12 @@ export class MockCowboyServer {
   async handleHttp(url: URL, init?: RequestInit): Promise<Response | null> {
     const pathname = url.pathname;
     const method = (init?.method ?? "GET").toUpperCase();
+
+    // Read-only Evals reads (spec chg-7c77sv §5), from the shared web fixture.
+    if (pathname.startsWith("/api/evals/") && method === "GET") {
+      const answer = evalsFixtureAnswer(pathname, url.searchParams);
+      if (answer) return jsonResponse(answer.body, answer.status);
+    }
 
     // 1. Product sync dataset contract (exact 5 keys required by decodeSyncDataset)
     if (pathname === "/api/sync/dataset" && method === "GET") {

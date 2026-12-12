@@ -198,6 +198,7 @@ await build({
     suite === "review-destination" ||
     suite === "review-recovery" ||
     suite === "workspace-extensions" ||
+    suite === "sheet-keyboard" ||
     suite === "desktop-composer" ||
     suite === "option-popups" ||
     suite === "session-move" ||

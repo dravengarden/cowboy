@@ -17,7 +17,7 @@ import type { DesktopTabCloseScope } from "./workspaceTabs";
 
 export interface DesktopTabItemView {
   readonly key: string;
-  readonly kind: "session" | "draft" | "pinned_doc";
+  readonly kind: "session" | "draft" | "pinned_doc" | "evals";
   readonly title: string;
   readonly leading: ReactNode;
   readonly pinned: boolean;
@@ -233,8 +233,8 @@ export function TabStripContextMenu({
           {slot(DESKTOP_TAB_KEYS.moveRight)}
         </MenuItem>
       )}
-      {menuItem.kind !== "pinned_doc" && <Divider />}
-      {menuItem.kind !== "pinned_doc" && (
+      {(menuItem.kind === "session" || menuItem.kind === "draft") && <Divider />}
+      {(menuItem.kind === "session" || menuItem.kind === "draft") && (
         <MenuItem onClick={run(() => onRename(menuKey))}>
           <ListItemText>Rename…</ListItemText>
         </MenuItem>
