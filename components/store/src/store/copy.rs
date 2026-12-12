@@ -173,6 +173,9 @@ const EVAL_LEDGER_TABLES: &[&str] = &[
     "eval_rollups_hourly",
     "eval_rollups_daily",
     "eval_rollup_dirty",
+    "eval_rollups_session_daily",
+    "eval_session_rollup_days",
+    "eval_session_rollup_dirty",
     "eval_meta",
     "eval_account_windows",
 ];
@@ -615,6 +618,13 @@ async fn copy_snapshot(
         (&mut *evals_tx, EVAL_LEDGER_TABLES),
     ] {
         for &table in tables {
+            if table == "eval_session_rollup_dirty" {
+                // Copy the source queue verbatim after the hourly dirty
+                // trigger has marked the hours copied from the source.
+                sql::query("DELETE FROM eval_session_rollup_dirty")
+                    .execute(&mut *destination)
+                    .await?;
+            }
             copied.insert(
                 table.to_owned(),
                 copy_table(&mut snapshot, destination, table).await?,
@@ -771,10 +781,13 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
+    #[allow(clippy::too_many_lines)] // Keep the source, failure cases and copied ledger checks together.
     async fn postgres_copy_contract_preserves_evals_and_cleans_up_failures() {
         use super::super::{
             Store,
-            eval_facts::{EvalFact, EvalLane, EvalsMode, Family},
+            eval_facts::{
+                EVAL_DAY_MS, EvalFact, EvalLane, EvalSessionRollupBudget, EvalsMode, Family,
+            },
         };
         use serde_json::json;
 
@@ -802,6 +815,24 @@ mod tests {
         fact.measures.insert("bytes".into(), 5_000_000_000);
         source
             .insert_eval_facts(std::slice::from_ref(&fact))
+            .await
+            .unwrap();
+        assert!(
+            source
+                .upsert_eval_session_rollups_for_day(
+                    Family::PromptFootprint,
+                    0,
+                    &mut EvalSessionRollupBudget::default()
+                )
+                .await
+                .unwrap()
+        );
+        source
+            .seal_eval_session_rollup_days_before(EVAL_DAY_MS)
+            .await
+            .unwrap();
+        source
+            .mark_eval_rollup_dirty(Family::Turn, EVAL_DAY_MS)
             .await
             .unwrap();
         let key = source.eval_user_text_hmac_key().await.unwrap();
@@ -846,8 +877,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(report.tables["eval_facts"], 1);
-        assert_eq!(report.tables["eval_meta"], 1);
-        assert_eq!(report.tables["eval_rollup_dirty"], 1);
+        assert_eq!(report.tables["eval_meta"], 2);
+        assert_eq!(report.tables["eval_rollup_dirty"], 2);
+        assert_eq!(report.tables["eval_session_rollup_dirty"], 1);
+        assert_eq!(report.tables["eval_rollups_session_daily"], 1);
+        assert_eq!(report.tables["eval_session_rollup_days"], 1);
         assert_eq!(report.integrity_check, "ok");
 
         let target = Store::connect(&url, artifact_dir).await.unwrap();
@@ -867,6 +901,20 @@ mod tests {
             0
         );
         check_copied_eval_fact(&evals).await;
+        let mut snapshot = target.begin_eval_read_snapshot().await.unwrap();
+        let family = [Family::PromptFootprint];
+        let days = target
+            .eval_session_rollup_days(&mut snapshot, &family, 0, EVAL_DAY_MS)
+            .await
+            .unwrap();
+        assert!(days[0].sealed);
+        let rows = target
+            .eval_session_rollup_rows(&mut snapshot, &family, 0, EVAL_DAY_MS, None)
+            .await
+            .unwrap();
+        assert_eq!(rows[0].session_id, "sess-ledger");
+        assert_eq!(rows[0].rollup.stats["bytes"].sum, 5_000_000_000);
+        drop(snapshot);
         target.close_for_test().await;
     }
 
