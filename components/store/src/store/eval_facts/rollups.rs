@@ -6,16 +6,13 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{EVAL_HOUR_MS, EvalLedger, Family, read_ledger, write_ledger};
+use super::{
+    EVAL_DAY_MS, EVAL_HOUR_MS, EvalLedger, Family, eval_day_start, read_ledger, write_ledger,
+};
 use crate::store::{Store, observed_sql as sql};
 
 const PAGE: u16 = 500;
-const DAY_MS: i64 = 24 * EVAL_HOUR_MS;
 const PRUNE_BATCH: i64 = 5_000;
-
-fn day_start(at: i64) -> i64 {
-    at.saturating_sub(at.rem_euclid(DAY_MS))
-}
 
 // The prefix keeps all retired contributions for a UTC day adjacent and
 // enables range reads and expiry without additional schema or indexes.
@@ -27,8 +24,8 @@ fn archived_day(day: i64) -> String {
 fn archived_hour(family: &str, hour: i64) -> String {
     format!(
         "{}{family}:{:02}:",
-        archived_day(day_start(hour)),
-        hour.rem_euclid(DAY_MS) / EVAL_HOUR_MS
+        archived_day(eval_day_start(hour)),
+        hour.rem_euclid(EVAL_DAY_MS) / EVAL_HOUR_MS
     )
 }
 
@@ -36,6 +33,12 @@ fn archived_hour(family: &str, hour: i64) -> String {
 struct RawFact {
     fact_id: String,
     observed_at_ms: i64,
+    #[sqlx(flatten)]
+    input: RollupInput,
+}
+
+#[derive(sqlx::FromRow)]
+pub(super) struct RollupInput {
     provider: Option<String>,
     model: Option<String>,
     account_id: Option<String>,
@@ -46,8 +49,8 @@ struct RawFact {
     measures: String,
 }
 
-impl RawFact {
-    fn group(&self, family: Family) -> Result<String> {
+impl RollupInput {
+    pub(super) fn group(&self, family: Family) -> Result<String> {
         let dims: BTreeMap<String, Value> = serde_json::from_str(&self.dims)?;
         let mut group = json!({
             "provider": self.provider,
@@ -64,18 +67,18 @@ impl RawFact {
     }
 }
 
-#[derive(Deserialize, Serialize)]
-struct Measure {
-    count: i64,
-    sum: i128,
-    sumsq: i128,
-    min: i64,
-    max: i64,
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct EvalRollupMeasure {
+    pub count: i64,
+    pub sum: i128,
+    pub sumsq: i128,
+    pub min: i64,
+    pub max: i64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    histogram: BTreeMap<u32, i64>,
+    pub histogram: BTreeMap<u32, i64>,
 }
 
-impl Measure {
+impl EvalRollupMeasure {
     fn sample(value: i64, histogram: bool) -> Self {
         let mut buckets = BTreeMap::new();
         if histogram {
@@ -106,13 +109,13 @@ impl Measure {
 }
 
 #[derive(Default)]
-struct Aggregate {
-    n: i64,
-    stats: BTreeMap<String, Measure>,
+pub(super) struct Aggregate {
+    pub(super) n: i64,
+    pub(super) stats: BTreeMap<String, EvalRollupMeasure>,
 }
 
 impl Aggregate {
-    fn merge(&mut self, n: i64, stats: impl IntoIterator<Item = (String, Measure)>) {
+    fn merge(&mut self, n: i64, stats: impl IntoIterator<Item = (String, EvalRollupMeasure)>) {
         self.n = self.n.saturating_add(n);
         for (key, measure) in stats {
             match self.stats.entry(key) {
@@ -126,13 +129,13 @@ impl Aggregate {
         }
     }
 
-    fn observe(&mut self, family: Family, raw: &RawFact) -> Result<()> {
+    pub(super) fn observe(&mut self, family: Family, raw: &RollupInput) -> Result<()> {
         let measures: BTreeMap<String, i64> = serde_json::from_str(&raw.measures)?;
         self.merge(
             1,
             measures.into_iter().map(|(key, value)| {
                 let histogram = family.spec().histogram_measures.contains(&key.as_str());
-                (key, Measure::sample(value, histogram))
+                (key, EvalRollupMeasure::sample(value, histogram))
             }),
         );
         Ok(())
@@ -186,7 +189,7 @@ macro_rules! fold_hour {
             .bind($family.as_str()).bind($hour).bind($hour + EVAL_HOUR_MS)
             .bind(after.0).bind(&after.1).bind(i64::from(PAGE)).fetch_all(&mut *$tx).await?;
             for fact in &facts {
-                groups.entry(fact.group($family)?).or_default().observe($family, fact)?;
+                groups.entry(fact.input.group($family)?).or_default().observe($family, &fact.input)?;
             }
             let Some(last) = facts.last().filter(|_| facts.len() == usize::from(PAGE)) else {
                 break;
@@ -235,7 +238,7 @@ macro_rules! fold_day {
             )
             .bind($family)
             .bind($day)
-            .bind($day + DAY_MS)
+            .bind($day + EVAL_DAY_MS)
             .bind(after.0)
             .bind(&after.1)
             .bind(i64::from(PAGE))
@@ -311,7 +314,7 @@ impl Store {
                     .bind(format!("{archive}g"))
                     .execute(&mut *tx)
                     .await?;
-                let day = day_start(hour);
+                let day = eval_day_start(hour);
                 let daily = fold_day!(tx, name, day);
                 replace_bucket!(tx, "eval_rollups_daily", name, day, daily);
             }
@@ -330,7 +333,7 @@ impl Store {
         if !self.evals_mode().enabled() {
             return Ok(0);
         }
-        let first_mutable_day = day_start(raw_cutoff);
+        let first_mutable_day = eval_day_start(raw_cutoff);
         let floor = archived_day(first_mutable_day);
         Ok(write_ledger!(self, |tx| {
             let archives = sql::query(
@@ -348,7 +351,7 @@ impl Store {
             .bind(hourly_cutoff).bind(PRUNE_BATCH).fetch_all(&mut *tx).await?;
             let deleted = rows.len() as u64;
             for (family, hour, key, dims, n, stats) in rows {
-                if day_start(hour) >= first_mutable_day {
+                if eval_day_start(hour) >= first_mutable_day {
                     sql::query(
                         "INSERT INTO eval_meta (key, value) VALUES ($1, $2)
                                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
@@ -382,7 +385,7 @@ mod tests {
     async fn rollup_contract(store: &Store) {
         store.set_evals_mode(EvalsMode::Monitor);
         let family = Family::Turn;
-        let first_hour = DAY_MS;
+        let first_hour = EVAL_DAY_MS;
         let second_hour = first_hour + EVAL_HOUR_MS;
         let closed_before = second_hour + EVAL_HOUR_MS;
         let fact = |key, at, duration| {
@@ -465,7 +468,7 @@ mod tests {
         );
         assert_eq!(
             store
-                .prune_eval_rollup_history_before(second_hour, first_hour + DAY_MS)
+                .prune_eval_rollup_history_before(second_hour, first_hour + EVAL_DAY_MS)
                 .await
                 .unwrap(),
             1

@@ -1,11 +1,18 @@
+use crate::analytical_query::{
+    DIAGNOSTICS_TIME_RANGE_LIMITS, MAX_WINDOW_MS, MIN_RANGE_MS, TimeRangeLimits, TimeRangeQuery,
+    parse_csv_set,
+};
 pub(crate) use crate::analytical_query::{Filters, Stat, Window};
-use crate::analytical_query::{MAX_WINDOW_MS, MIN_RANGE_MS, TimeRangeQuery, parse_csv_set};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_QUERY_BYTES: usize = 2_048;
 pub(crate) const MAX_ROWS: usize = 32;
 pub(crate) const MAX_POINTS: usize = 48;
 pub(crate) const LOCAL: &str = "controller";
+const PERFORMANCE_TIME_RANGE_LIMITS: TimeRangeLimits = TimeRangeLimits {
+    min_window_ms: MIN_RANGE_MS,
+    ..DIAGNOSTICS_TIME_RANGE_LIMITS
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -559,7 +566,7 @@ impl Query {
             from_ms: self.from_ms.as_deref(),
             to_ms: self.to_ms.as_deref(),
         }
-        .resolve_with_minimum(now_ms, MIN_RANGE_MS)?;
+        .resolve(now_ms, PERFORMANCE_TIME_RANGE_LIMITS)?;
         Ok(Some(Window {
             from_ms: time.from_ms,
             to_ms: time.to_ms,
@@ -586,7 +593,7 @@ impl Query {
                     from_ms: Some(from),
                     to_ms: Some(to),
                 }
-                .resolve(now_ms)?;
+                .resolve(now_ms, PERFORMANCE_TIME_RANGE_LIMITS)?;
                 let current = window.ok_or("comparison requires target window")?;
                 if current.to_ms - current.from_ms != baseline.duration_ms {
                     return Err("comparison windows must have equal duration");

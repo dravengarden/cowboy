@@ -7,8 +7,8 @@
 //! retention budgets. Occasional drops under backpressure are intentional.
 
 use crate::analytical_query::{
-    self as query, CURSOR_ERROR, MAX_FUTURE_SKEW_MS, ResolvedTimeRange, StringFilter,
-    TimeRangeQuery, valid_token,
+    self as query, CURSOR_ERROR, DIAGNOSTICS_TIME_RANGE_LIMITS, MAX_FUTURE_SKEW_MS,
+    ResolvedTimeRange, StringFilter, TimeRangeQuery, valid_token,
 };
 use crate::observability::redact_message;
 use anyhow::Result;
@@ -642,9 +642,14 @@ impl UiAnomaliesQuery {
                 return Err(CURSOR_ERROR);
             }
             filter.after = Some(key);
-            time.resolve_pinned(now, cursor.from_ms, cursor.to_ms)?
+            time.resolve_pinned(
+                now,
+                cursor.from_ms,
+                cursor.to_ms,
+                DIAGNOSTICS_TIME_RANGE_LIMITS,
+            )?
         } else {
-            time.resolve(now)?
+            time.resolve(now, DIAGNOSTICS_TIME_RANGE_LIMITS)?
         };
         Ok(ResolvedUiAnomaliesQuery {
             range,

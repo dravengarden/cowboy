@@ -61,6 +61,38 @@ const EPOCH_ERROR: &str = "from_ms and to_ms must be non-negative integer epoch 
 const HOUR: i64 = 3_600_000;
 const DAY: i64 = 24 * HOUR;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimeRangeLimits {
+    /// Minimum for relative windows. Explicit ranges keep the 1m grammar.
+    pub min_window_ms: i64,
+    pub max_window_ms: i64,
+    pub default_window: &'static str,
+}
+
+pub const DIAGNOSTICS_TIME_RANGE_LIMITS: TimeRangeLimits = TimeRangeLimits {
+    min_window_ms: MIN_WINDOW_MS,
+    max_window_ms: MAX_WINDOW_MS,
+    default_window: "24h",
+};
+
+impl TimeRangeLimits {
+    fn window_error(self) -> &'static str {
+        match (self.min_window_ms, self.max_window_ms) {
+            (MIN_WINDOW_MS, MAX_WINDOW_MS) => WINDOW_ERROR,
+            (MIN_RANGE_MS, MAX_WINDOW_MS) => "window must be <N>(m|h|d) between 1m and 30d",
+            _ => "window must be <N>(m|h|d) within the supported window limits",
+        }
+    }
+
+    fn range_error(self) -> &'static str {
+        if self.max_window_ms == MAX_WINDOW_MS {
+            RANGE_ERROR
+        } else {
+            "time range must be at least 1m and within the supported window limit"
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TimeRangeQuery<'a> {
     pub window: Option<&'a str>,
@@ -103,7 +135,7 @@ impl ResolvedTimeRange {
     }
 
     pub fn bucket_count(&self) -> i64 {
-        (self.duration_ms + self.bucket_ms - 1) / self.bucket_ms
+        ceil_div(self.duration_ms, self.bucket_ms)
     }
 
     /// An inclusive right edge belongs to the final bucket, even when it is
@@ -119,17 +151,21 @@ impl ResolvedTimeRange {
 }
 
 impl TimeRangeQuery<'_> {
-    pub fn resolve(self, now_ms: i64) -> Result<ResolvedTimeRange, &'static str> {
-        self.resolve_with_minimum(now_ms, MIN_WINDOW_MS)
-    }
-
-    pub(crate) fn resolve_with_minimum(
+    pub fn resolve(
         self,
         now_ms: i64,
-        minimum_window_ms: i64,
+        limits: TimeRangeLimits,
     ) -> Result<ResolvedTimeRange, &'static str> {
         if self.window.is_some() && (self.from_ms.is_some() || self.to_ms.is_some()) {
-            return Err("pass either window (<N>(m|h|d), 5m..30d) or from_ms/to_ms, not both");
+            return Err(
+                if limits.max_window_ms == MAX_WINDOW_MS
+                    && matches!(limits.min_window_ms, MIN_WINDOW_MS | MIN_RANGE_MS)
+                {
+                    "pass either window (<N>(m|h|d), 5m..30d) or from_ms/to_ms, not both"
+                } else {
+                    "pass either window (<N>(m|h|d)) or from_ms/to_ms, not both"
+                },
+            );
         }
         if let Some(from) = self.from_ms {
             let from = parse_epoch(from)?;
@@ -140,13 +176,13 @@ impl TimeRangeQuery<'_> {
             if to > now_ms.saturating_add(MAX_FUTURE_SKEW_MS) {
                 return Err("to_ms cannot be more than 5m in the future");
             }
-            return explicit_range(from, to.min(now_ms));
+            return explicit_range(from, to.min(now_ms), limits);
         }
         if self.to_ms.is_some() {
             return Err("to_ms requires from_ms");
         }
-        let window = self.window.unwrap_or("24h");
-        let duration = parse_window(window, minimum_window_ms)?;
+        let window = self.window.unwrap_or(limits.default_window);
+        let duration = parse_window(window, limits)?;
         let canonical = match duration {
             HOUR => "1h".into(),
             DAY => "24h".into(),
@@ -175,15 +211,16 @@ impl TimeRangeQuery<'_> {
         now_ms: i64,
         from_ms: i64,
         to_ms: i64,
+        limits: TimeRangeLimits,
     ) -> Result<ResolvedTimeRange, &'static str> {
         if to_ms > now_ms {
             return Err(CURSOR_ERROR);
         }
-        let pinned = explicit_range(from_ms, to_ms).map_err(|_| CURSOR_ERROR)?;
+        let pinned = explicit_range(from_ms, to_ms, limits).map_err(|_| CURSOR_ERROR)?;
         if self.window.is_none() && self.from_ms.is_none() && self.to_ms.is_none() {
             return Ok(pinned);
         }
-        let repeated = self.resolve(to_ms)?;
+        let repeated = self.resolve(to_ms, limits)?;
         if repeated.from_ms != from_ms || repeated.to_ms != to_ms {
             return Err(CURSOR_ERROR);
         }
@@ -191,9 +228,13 @@ impl TimeRangeQuery<'_> {
     }
 }
 
-fn explicit_range(from: i64, to: i64) -> Result<ResolvedTimeRange, &'static str> {
-    if from < 0 || !(MIN_RANGE_MS..=MAX_WINDOW_MS).contains(&to.saturating_sub(from)) {
-        return Err(RANGE_ERROR);
+fn explicit_range(
+    from: i64,
+    to: i64,
+    limits: TimeRangeLimits,
+) -> Result<ResolvedTimeRange, &'static str> {
+    if from < 0 || !(MIN_RANGE_MS..=limits.max_window_ms).contains(&to.saturating_sub(from)) {
+        return Err(limits.range_error());
     }
     Ok(ResolvedTimeRange::new(
         from,
@@ -214,30 +255,29 @@ fn parse_epoch(raw: &str) -> Result<i64, &'static str> {
     raw.parse().map_err(|_| EPOCH_ERROR)
 }
 
-fn parse_window(raw: &str, minimum: i64) -> Result<i64, &'static str> {
-    let error = if minimum == MIN_WINDOW_MS {
-        WINDOW_ERROR
-    } else {
-        "window must be <N>(m|h|d) between 1m and 30d"
-    };
+fn parse_window(raw: &str, limits: TimeRangeLimits) -> Result<i64, &'static str> {
     let unit = match raw.as_bytes().last() {
         Some(b'm') => 60_000,
         Some(b'h') => HOUR,
         Some(b'd') => DAY,
-        _ => return Err(error),
+        _ => return Err(limits.window_error()),
     };
     let digits = &raw[..raw.len() - 1];
     if !digits.starts_with(|c: char| ('1'..='9').contains(&c))
         || !digits.bytes().all(|b| b.is_ascii_digit())
     {
-        return Err(error);
+        return Err(limits.window_error());
     }
     digits
         .parse::<i64>()
         .ok()
         .and_then(|n| n.checked_mul(unit))
-        .filter(|n| (minimum..=MAX_WINDOW_MS).contains(n))
-        .ok_or(error)
+        .filter(|n| (limits.min_window_ms..=limits.max_window_ms).contains(n))
+        .ok_or_else(|| limits.window_error())
+}
+
+fn ceil_div(duration: i64, step: i64) -> i64 {
+    duration / step + i64::from(duration % step > 0)
 }
 
 fn trend_bucket_ms(duration: i64) -> i64 {
@@ -254,10 +294,13 @@ fn trend_bucket_ms(duration: i64) -> i64 {
         2 * DAY,
         3 * DAY,
         7 * DAY,
+        14 * DAY,
+        30 * DAY,
+        90 * DAY,
     ]
     .into_iter()
     .find(|step| duration <= 12 * step)
-    .expect("validated window at most 30d")
+    .unwrap_or_else(|| ceil_div(duration, 12 * DAY) * DAY)
 }
 
 /// 'all' alone is the unrestricted set. Count items before deduplication so
@@ -434,7 +477,7 @@ impl OverviewQuery {
                 from_ms: self.from_ms.as_deref(),
                 to_ms: self.to_ms.as_deref(),
             }
-            .resolve(now)?,
+            .resolve(now, DIAGNOSTICS_TIME_RANGE_LIMITS)?,
             filters: OverviewFilters {
                 surface: enum_filter(
                     self.surface.as_deref(),
@@ -762,7 +805,12 @@ impl UpgradeQuery {
                 return Err(CURSOR_ERROR);
             }
             let range = if cursor.explicit_range {
-                Some(time.resolve_pinned(now, cursor.from_ms, cursor.to_ms)?)
+                Some(time.resolve_pinned(
+                    now,
+                    cursor.from_ms,
+                    cursor.to_ms,
+                    DIAGNOSTICS_TIME_RANGE_LIMITS,
+                )?)
             } else {
                 if explicit || cursor.from_ms != 0 || cursor.to_ms < 0 {
                     return Err(CURSOR_ERROR);
@@ -771,7 +819,7 @@ impl UpgradeQuery {
             };
             (cursor.from_ms, cursor.to_ms, range)
         } else if explicit {
-            let range = time.resolve(now)?;
+            let range = time.resolve(now, DIAGNOSTICS_TIME_RANGE_LIMITS)?;
             (range.from_ms, range.to_ms, Some(range))
         } else {
             (0, now, None)
@@ -815,7 +863,9 @@ mod tests {
             ("25d", "25d", 3 * DAY, 9),
             ("30d", "30d", 3 * DAY, 10),
         ] {
-            let range = window(label).resolve(NOW).unwrap();
+            let range = window(label)
+                .resolve(NOW, DIAGNOSTICS_TIME_RANGE_LIMITS)
+                .unwrap();
             assert_eq!(
                 (range.window.as_str(), range.canonical.as_str()),
                 (label, canonical)
@@ -826,14 +876,17 @@ mod tests {
         for minutes in 5..=30 * 24 * 60 {
             assert!(
                 window(&format!("{minutes}m"))
-                    .resolve(NOW)
+                    .resolve(NOW, DIAGNOSTICS_TIME_RANGE_LIMITS)
                     .unwrap()
                     .bucket_count()
                     <= 12
             );
         }
         assert_eq!(
-            TimeRangeQuery::default().resolve(NOW).unwrap().source,
+            TimeRangeQuery::default()
+                .resolve(NOW, DIAGNOSTICS_TIME_RANGE_LIMITS)
+                .unwrap()
+                .source,
             TimeSource::Default
         );
     }
@@ -847,13 +900,18 @@ mod tests {
             to_ms: Some(&future),
             window: None,
         };
-        let range = input.resolve(NOW).unwrap();
+        let range = input.resolve(NOW, DIAGNOSTICS_TIME_RANGE_LIMITS).unwrap();
         assert_eq!((range.to_ms, range.duration_ms), (NOW, MIN_RANGE_MS));
         assert_eq!(range.window, "custom");
         assert_eq!(range.bucket_count(), 1);
         assert_eq!(
             input
-                .resolve_pinned(NOW + 50_000, range.from_ms, range.to_ms)
+                .resolve_pinned(
+                    NOW + 50_000,
+                    range.from_ms,
+                    range.to_ms,
+                    DIAGNOSTICS_TIME_RANGE_LIMITS
+                )
                 .unwrap(),
             range
         );
@@ -862,13 +920,18 @@ mod tests {
                 to_ms: None,
                 ..input
             }
-            .resolve(NOW)
+            .resolve(NOW, DIAGNOSTICS_TIME_RANGE_LIMITS)
             .unwrap(),
             range
         );
         assert_eq!(
             window("2h")
-                .resolve_pinned(NOW + 100, NOW - 2 * HOUR, NOW)
+                .resolve_pinned(
+                    NOW + 100,
+                    NOW - 2 * HOUR,
+                    NOW,
+                    DIAGNOSTICS_TIME_RANGE_LIMITS
+                )
                 .unwrap()
                 .to_ms,
             NOW
@@ -885,7 +948,10 @@ mod tests {
             "2.5h",
             "é",
         ] {
-            assert_eq!(window(invalid).resolve(NOW), Err(WINDOW_ERROR));
+            assert_eq!(
+                window(invalid).resolve(NOW, DIAGNOSTICS_TIME_RANGE_LIMITS),
+                Err(WINDOW_ERROR)
+            );
         }
         let too_future = (NOW + MAX_FUTURE_SKEW_MS + 1).to_string();
         let too_short = (NOW - MIN_RANGE_MS + 1).to_string();
@@ -926,13 +992,71 @@ mod tests {
                 ..input
             },
         ] {
-            let error = invalid.resolve(NOW).unwrap_err();
+            let error = invalid
+                .resolve(NOW, DIAGNOSTICS_TIME_RANGE_LIMITS)
+                .unwrap_err();
             assert!(error.len() <= 280);
         }
         assert_eq!(
-            window("1h").resolve_pinned(NOW, NOW - MIN_RANGE_MS, NOW),
+            window("1h").resolve_pinned(
+                NOW,
+                NOW - MIN_RANGE_MS,
+                NOW,
+                DIAGNOSTICS_TIME_RANGE_LIMITS
+            ),
             Err(CURSOR_ERROR)
         );
+    }
+
+    #[test]
+    fn analytical_evals_windows_validate_and_pin_beyond_thirty_days() {
+        let limits = TimeRangeLimits {
+            min_window_ms: DAY,
+            max_window_ms: 365 * DAY,
+            default_window: "85d",
+        };
+        for (label, duration, step, count) in [
+            ("85d", 85 * DAY, 14 * DAY, 7),
+            ("365d", 365 * DAY, 90 * DAY, 5),
+        ] {
+            let input = window(label);
+            let resolved = input.resolve(NOW, limits).unwrap();
+            assert_eq!(resolved.duration_ms, duration);
+            assert_eq!((resolved.bucket_ms, resolved.bucket_count()), (step, count));
+            assert_eq!(
+                input.resolve_pinned(NOW + DAY, resolved.from_ms, resolved.to_ms, limits),
+                Ok(resolved)
+            );
+        }
+        let default = TimeRangeQuery::default().resolve(NOW, limits).unwrap();
+        assert_eq!(
+            (default.source, default.window.as_str()),
+            (TimeSource::Default, "85d")
+        );
+        assert!(window("366d").resolve(NOW, limits).is_err());
+        assert!(window("23h").resolve(NOW, limits).is_err());
+        let from = (NOW - 365 * DAY).to_string();
+        assert_eq!(
+            TimeRangeQuery {
+                from_ms: Some(&from),
+                ..Default::default()
+            }
+            .resolve(NOW, limits)
+            .unwrap()
+            .duration_ms,
+            365 * DAY
+        );
+        assert_eq!(
+            TimeRangeQuery::default().resolve_pinned(NOW, NOW - 366 * DAY, NOW, limits),
+            Err(CURSOR_ERROR)
+        );
+
+        let daily = TimeRangeLimits {
+            max_window_ms: 3650 * DAY,
+            ..limits
+        };
+        let longest = window("3650d").resolve(NOW, daily).unwrap();
+        assert_eq!((longest.bucket_ms, longest.bucket_count()), (305 * DAY, 12));
     }
 
     #[test]
