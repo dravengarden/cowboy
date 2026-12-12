@@ -1,4 +1,4 @@
-// Vendored from dravengarden/matrix-pi@06020b6 (just bundle): packages/extension/src/index.ts.
+// Vendored from dravengarden/matrix-pi@282ddc0 (just bundle): packages/extension/src/index.ts.
 // Do not edit here; change matrix-pi and re-vendor.
 // packages/extension/src/index.ts
 import {

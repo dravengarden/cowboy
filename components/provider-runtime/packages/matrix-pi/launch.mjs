@@ -1,4 +1,4 @@
-// Vendored from dravengarden/matrix-pi@06020b6 (just bundle): packages/acp-adapter/src/main.ts.
+// Vendored from dravengarden/matrix-pi@282ddc0 (just bundle): packages/acp-adapter/src/main.ts.
 // Do not edit here; change matrix-pi and re-vendor.
 import { createRequire } from "node:module"; const require = createRequire(import.meta.url);
 var __create = Object.create;
@@ -11860,9 +11860,9 @@ function prepareAgentDir(agentDir, inputs) {
 
 // packages/acp-adapter/src/session.ts
 import { randomUUID as randomUUID5 } from "node:crypto";
-import { mkdirSync as mkdirSync3, mkdtempSync } from "node:fs";
+import { mkdirSync as mkdirSync4, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname as dirname6, join as join8, resolve as resolvePath } from "node:path";
+import { join as join9, resolve as resolvePath } from "node:path";
 import {
   RequestError as RequestError4
 } from "@agentclientprotocol/sdk";
@@ -24767,6 +24767,29 @@ var McpRelay = class _McpRelay {
   }
 };
 
+// packages/acp-adapter/src/node-shim.ts
+import { mkdirSync as mkdirSync3, readlinkSync, rmSync as rmSync2, symlinkSync } from "node:fs";
+import { delimiter, join as join4 } from "node:path";
+function nodeShimDir(stateDir, execPath = process.execPath) {
+  const dir = join4(stateDir, "node-bin");
+  mkdirSync3(dir, { recursive: true, mode: 448 });
+  const link = join4(dir, "node");
+  let current;
+  try {
+    current = readlinkSync(link);
+  } catch {
+    current = void 0;
+  }
+  if (current !== execPath) {
+    rmSync2(link, { force: true });
+    symlinkSync(execPath, link);
+  }
+  return dir;
+}
+function piPath(stateDir, inherited = process.env.PATH) {
+  return [nodeShimDir(stateDir), inherited ?? ""].filter(Boolean).join(delimiter);
+}
+
 // packages/acp-adapter/src/observability.ts
 import { execFileSync } from "node:child_process";
 import { createHash as createHash2, randomBytes } from "node:crypto";
@@ -24927,7 +24950,7 @@ function parseRecallBlock(text) {
 // packages/acp-adapter/src/settings.ts
 import { closeSync as closeSync2, constants as constants3, fstatSync as fstatSync2, openSync as openSync2, readFileSync as readFileSync2 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname as dirname2, isAbsolute as isAbsolute3, join as join4 } from "node:path";
+import { dirname as dirname2, isAbsolute as isAbsolute3, join as join5 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 
 // packages/acp-adapter/src/execution-descriptor.ts
@@ -25053,20 +25076,20 @@ function list(value, separator) {
 function settingsFromEnv(env = process.env, args = []) {
   const piPackage = fileURLToPath3(import.meta.resolve("@earendil-works/pi-coding-agent"));
   const extension2 = env.MATRIX_PI_EXTENSION ?? locateExtension();
-  const stateHome = env.XDG_STATE_HOME ?? join4(homedir(), ".local", "state");
+  const stateHome = env.XDG_STATE_HOME ?? join5(homedir(), ".local", "state");
   const providers = list(env.MATRIX_PI_PROVIDERS, ",");
   const protectedRoots = list(env.MATRIX_PI_PROTECTED_ROOTS, ":");
   if (protectedRoots.some((root) => !root.startsWith("/"))) {
     throw new Error("MATRIX_PI_PROTECTED_ROOTS entries must be absolute paths");
   }
-  const stateDir = env.MATRIX_PI_STATE_DIR ?? join4(stateHome, "matrix-pi");
+  const stateDir = env.MATRIX_PI_STATE_DIR ?? join5(stateHome, "matrix-pi");
   const deepseekBaseUrl = env.MATRIX_PI_DEEPSEEK_BASE_URL ?? env.DEEPSEEK_BASE_URL;
   const openai = openaiAccess(env);
   const needsPrivateDir = deepseekBaseUrl !== void 0 || openai !== void 0;
   return {
-    piCli: join4(dirname2(piPackage), "bundle", "cli.js"),
+    piCli: join5(dirname2(piPackage), "bundle", "cli.js"),
     extension: extension2,
-    agentDir: env.MATRIX_PI_AGENT_DIR ?? (needsPrivateDir ? join4(stateDir, "agent") : void 0),
+    agentDir: env.MATRIX_PI_AGENT_DIR ?? (needsPrivateDir ? join5(stateDir, "agent") : void 0),
     stateDir,
     deepseekBaseUrl,
     openai,
@@ -25080,7 +25103,7 @@ function settingsFromEnv(env = process.env, args = []) {
 }
 
 // packages/acp-adapter/src/side-channel.ts
-import { rmSync as rmSync2 } from "node:fs";
+import { rmSync as rmSync3 } from "node:fs";
 import { basename, dirname as dirname3 } from "node:path";
 import { createServer } from "node:net";
 var SideChannelServer = class _SideChannelServer {
@@ -25105,7 +25128,7 @@ var SideChannelServer = class _SideChannelServer {
     server.on("connection", (socket) => this.#accept(socket));
   }
   static async listen(path, session, manifest, target) {
-    rmSync2(path, { force: true });
+    rmSync3(path, { force: true });
     const server = createServer();
     const channel = new _SideChannelServer(server, path, session, {
       kind: "tool_manifest",
@@ -25185,9 +25208,9 @@ var SideChannelServer = class _SideChannelServer {
   close() {
     this.#fail(new Error("matrix-pi: side channel closed"));
     if (this.#server.listening) this.#server.close();
-    rmSync2(this.#path, { force: true });
+    rmSync3(this.#path, { force: true });
     const parent = dirname3(this.#path);
-    if (basename(parent).startsWith("mpi-")) rmSync2(parent, { recursive: true, force: true });
+    if (basename(parent).startsWith("mpi-")) rmSync3(parent, { recursive: true, force: true });
   }
   #accept(socket) {
     if (this.#failure !== void 0) {
@@ -25242,7 +25265,7 @@ import { posix as posix5 } from "node:path";
 // packages/acp-adapter/src/target-files.ts
 import { posix as posix4 } from "node:path";
 import { fileURLToPath as fileURLToPath4, pathToFileURL as pathToFileURL2 } from "node:url";
-var { basename: basename2, dirname: dirname4, join: join5, relative } = posix4;
+var { basename: basename2, dirname: dirname4, join: join6, relative } = posix4;
 function inside(root, path) {
   const rel = relative(root, path);
   return rel === "" || !rel.startsWith("../") && rel !== ".." && !posix4.isAbsolute(rel);
@@ -25269,7 +25292,7 @@ var TargetFiles = class {
       });
       if (metadata !== void 0)
         throw new Error("matrix-pi: cannot resolve target path", { cause: error2 });
-      return join5(await this.canonical(parent, true, signal), basename2(path));
+      return join6(await this.canonical(parent, true, signal), basename2(path));
     }
   }
   metadata(path, followSymlinks = true, signal) {
@@ -25314,9 +25337,9 @@ var WorkspaceFiles = class extends TargetFiles {
     this.#protectedRoots = protectedRoots;
     this.#privateRoots = [
       ...connection2.info.home === void 0 ? [] : [
-        join5(connection2.info.home, ".pi", "agent", "auth.json"),
-        join5(connection2.info.home, ".pi", "agent", "models.json"),
-        join5(connection2.info.home, ".pi", "agent", "sessions")
+        join6(connection2.info.home, ".pi", "agent", "auth.json"),
+        join6(connection2.info.home, ".pi", "agent", "models.json"),
+        join6(connection2.info.home, ".pi", "agent", "sessions")
       ],
       ...callRoot === void 0 ? [] : [callRoot]
     ];
@@ -25409,7 +25432,7 @@ var WorkspaceFiles = class extends TargetFiles {
 };
 
 // packages/acp-adapter/src/target-context.ts
-var { basename: basename3, dirname: dirname5, join: join6, resolve: resolve4 } = posix5;
+var { basename: basename3, dirname: dirname5, join: join7, resolve: resolve4 } = posix5;
 var GUIDANCE_NAMES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
 var MAX_CONTEXT_FILE = 256 * 1024;
 var MAX_CONTEXT = 1024 * 1024;
@@ -25424,7 +25447,7 @@ function ancestors(path) {
 }
 async function guidanceFile(text, dir) {
   for (const name of GUIDANCE_NAMES) {
-    const path = join6(dir, name);
+    const path = join7(dir, name);
     const content = await text(path);
     if (content !== void 0) return { path, content };
   }
@@ -25497,7 +25520,7 @@ async function loadTargetContext(files, cwd, readOnly, managed) {
   const osVersion = info.osVersion ?? git.osVersion;
   const hostname = info.hostname ?? git.hostname;
   const contextFiles = [];
-  const agent2 = !managed && info.home !== void 0 ? join6(info.home, ".pi", "agent") : void 0;
+  const agent2 = !managed && info.home !== void 0 ? join7(info.home, ".pi", "agent") : void 0;
   const global2 = agent2 === void 0 ? void 0 : await guidanceFile(text, agent2);
   if (global2 !== void 0) contextFiles.push(global2);
   const dirs = ancestors(cwd);
@@ -25508,7 +25531,7 @@ async function loadTargetContext(files, cwd, readOnly, managed) {
   }
   const main = dirname5(git.commonDir);
   const own2 = project.find((file) => dirname5(file.path) === git.workspace);
-  const shadow = own2 && git.commonDir === join6(main, ".git") && main !== git.workspace && inside(main, git.workspace) ? join6(main, basename3(own2.path)) : void 0;
+  const shadow = own2 && git.commonDir === join7(main, ".git") && main !== git.workspace && inside(main, git.workspace) ? join7(main, basename3(own2.path)) : void 0;
   contextFiles.push(...project.toReversed().filter((file) => file.path !== shadow));
   const skillFiles = [];
   const visited = /* @__PURE__ */ new Set();
@@ -25521,15 +25544,15 @@ async function loadTargetContext(files, cwd, readOnly, managed) {
     if (visited.size >= 256)
       throw new Error("matrix-pi: target skill discovery exceeds the directory limit");
     visited.add(canonical);
-    const declared = await text(join6(dir, "SKILL.md"));
+    const declared = await text(join7(dir, "SKILL.md"));
     if (declared !== void 0) {
-      skillFiles.push({ path: join6(dir, "SKILL.md"), content: declared });
+      skillFiles.push({ path: join7(dir, "SKILL.md"), content: declared });
       return;
     }
     for (const entry2 of await files.entries(canonical)) {
       const name = entry2.fileName;
       if (name.startsWith(".") || name === "node_modules") continue;
-      const path = join6(dir, name);
+      const path = join7(dir, name);
       const stat = entry2.isFile || entry2.isDirectory ? entry2 : await files.metadata(path);
       if (stat.isDirectory) await skills(path, style, false);
       else if (stat.isFile && name.endsWith(".md") && (style === "pi" ? root : !root)) {
@@ -25538,20 +25561,20 @@ async function loadTargetContext(files, cwd, readOnly, managed) {
       }
     }
   };
-  const projectConfig = join6(cwd, ".pi");
-  const resource = async (name) => await text(join6(projectConfig, name)) ?? (agent2 === void 0 ? void 0 : text(join6(agent2, name)));
+  const projectConfig = join7(cwd, ".pi");
+  const resource = async (name) => await text(join7(projectConfig, name)) ?? (agent2 === void 0 ? void 0 : text(join7(agent2, name)));
   const customPrompt = await resource("SYSTEM.md");
   const appendSystemPrompt = await resource("APPEND_SYSTEM.md");
   if (!readOnly) {
-    if (agent2 !== void 0) await skills(join6(agent2, "skills"), "pi");
-    await skills(join6(projectConfig, "skills"), "pi");
+    if (agent2 !== void 0) await skills(join7(agent2, "skills"), "pi");
+    await skills(join7(projectConfig, "skills"), "pi");
     for (const dir of dirs) {
-      await skills(join6(dir, ".agents", "skills"), "agents");
+      await skills(join7(dir, ".agents", "skills"), "agents");
       if (dir === git.workspace) break;
     }
-    if (info.home !== void 0) await skills(join6(info.home, ".agents", "skills"), "agents");
+    if (info.home !== void 0) await skills(join7(info.home, ".agents", "skills"), "agents");
   }
-  const configured = readOnly ? [...READ_ONLY_BUILTINS] : defaultTools(await text(join6(projectConfig, "settings.json"))) ?? defaultTools(agent2 === void 0 ? void 0 : await text(join6(agent2, "settings.json"))) ?? DEFAULT_TOOLS;
+  const configured = readOnly ? [...READ_ONLY_BUILTINS] : defaultTools(await text(join7(projectConfig, "settings.json"))) ?? defaultTools(agent2 === void 0 ? void 0 : await text(join7(agent2, "settings.json"))) ?? DEFAULT_TOOLS;
   return {
     context: {
       cwd,
@@ -25575,7 +25598,7 @@ async function loadTargetContext(files, cwd, readOnly, managed) {
 }
 
 // packages/acp-adapter/src/split-session.ts
-var { basename: basename4, join: join7 } = posix6;
+var { basename: basename4, join: join8 } = posix6;
 var SplitSession = class _SplitSession {
   connection;
   #descriptor;
@@ -25682,7 +25705,7 @@ var SplitSession = class _SplitSession {
       if (result.outputLimited) {
         result.fullOutputError = "target output exceeded the capture limit";
       } else if (large) {
-        const path2 = join7(root, `.matrix-pi-bash-${randomUUID4()}.log`);
+        const path2 = join8(root, `.matrix-pi-bash-${randomUUID4()}.log`);
         try {
           await files.write(path2, result.output, signal);
           result.fullOutputPath = path2;
@@ -25728,9 +25751,9 @@ var SPLIT_EXCLUSIONS = [...PI_BUILTIN_TOOL_NAMES].filter((name) => !REMOTE_BUILT
 var MAX_SOCKET_PATH = 100;
 function sideChannelPath(base = tmpdir()) {
   for (const root of [base, "/tmp"]) {
-    const candidate = join8(root, "mpi-XXXXXX", "s.sock");
+    const candidate = join9(root, "mpi-XXXXXX", "s.sock");
     if (Buffer.byteLength(candidate) > MAX_SOCKET_PATH) continue;
-    return join8(mkdtempSync(join8(root, "mpi-")), "s.sock");
+    return join9(mkdtempSync(join9(root, "mpi-")), "s.sock");
   }
   throw new Error("matrix-pi: no directory short enough for the side-channel socket");
 }
@@ -25788,8 +25811,8 @@ var PiSession = class _PiSession {
   /** Starts Pi for a new session, or for `resumeId` when restoring one. Fails closed. */
   static async start(settings2, requestedCwd, resumeId, mcpServers = []) {
     const launchId = randomUUID5();
-    const sessionsDir = join8(settings2.stateDir, "sessions");
-    mkdirSync3(sessionsDir, { recursive: true, mode: 448 });
+    const sessionsDir = join9(settings2.stateDir, "sessions");
+    mkdirSync4(sessionsDir, { recursive: true, mode: 448 });
     const descriptor = settings2.executionDescriptor;
     if (settings2.mcp.split && descriptor === void 0) {
       throw RequestError4.invalidParams(
@@ -25858,9 +25881,8 @@ var PiSession = class _PiSession {
         ...resumeId !== void 0 || provider === void 0 || modelParts.length === 0 ? {} : { provider, model: modelParts.join("/") },
         env: {
           ...env,
-          // RpcClient spawns `node` by name; Matrix runtimes start this adapter by absolute path
-          // without Node on PATH, so expose the running interpreter first.
-          PATH: [dirname6(process.execPath), process.env.PATH ?? ""].filter(Boolean).join(delimiter),
+          // RpcClient spawns `node` by name; see node-shim.ts.
+          PATH: piPath(settings2.stateDir),
           PI_OFFLINE: "1",
           [CONFIG_ENV]: serializeConfig({
             v: 1,
@@ -26312,7 +26334,7 @@ function stopReason(aborted2, last) {
 
 // packages/acp-adapter/src/agent.ts
 var ADAPTER_NAME = "matrix-pi-acp";
-var ADAPTER_VERSION = "0.4.0";
+var ADAPTER_VERSION = "0.4.1";
 function parseSteering(raw) {
   const params = raw ?? {};
   if (typeof params.sessionId !== "string" || !Array.isArray(params.prompt)) {
