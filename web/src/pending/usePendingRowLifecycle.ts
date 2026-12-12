@@ -6,7 +6,6 @@ import {
   releaseMobileComposerFocus,
 } from "../composer/mobileComposerFocus";
 import type { ComposerEditorHandle } from "../composer/PlatformComposerEditor";
-import { getInlineAttachment, seedInlineAttachments } from "../inlineImages";
 import { setPendingEdit, subscribePendingEditRestore } from "../pendingEditStore";
 import type { PendingEditController } from "./pendingRowHelpers";
 
@@ -40,10 +39,10 @@ function usePendingEditRestoreSync({
   useEffect(() => {
     if (!editing) return undefined;
     return subscribePendingEditRestore(sessionId, kind, messageId, (restored) => {
-      seedInlineAttachments(restored.attachments);
       const restoredIds = new Set(restored.attachments.map((attachment) => attachment.id));
       for (const token of imageTokensInText(editTextRef.current)) {
-        if (restoredIds.has(token.id) || getInlineAttachment(token.id) !== undefined) continue;
+        if (restoredIds.has(token.id) || overlayEditorRef.current?.getInlineAttachment?.(token.id) ||
+          editorRef.current?.getInlineAttachment?.(token.id)) continue;
         overlayEditorRef.current?.deleteImage(token.id);
         editorRef.current?.deleteImage(token.id);
       }

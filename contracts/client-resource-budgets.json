@@ -1,0 +1,124 @@
+{
+  "schemaVersion": 1,
+  "memoryMiB": {
+    "desktopAttributed": {
+      "steadyTarget": 512,
+      "steadyHard": 768,
+      "peakHard": 1024,
+      "growthPerHourHard": 32
+    },
+    "mobileAttributed": {
+      "steadyTarget": 256,
+      "steadyHard": 384,
+      "peakHard": 512,
+      "growthPerHourHard": 16
+    },
+    "appleShellSelf": {
+      "steadyTarget": 64,
+      "steadyHard": 96,
+      "peakHard": 128,
+      "growthPerHourHard": 8
+    },
+    "desktopBlinkPostGcHeap": {
+      "steadyTarget": 256,
+      "steadyHard": 320,
+      "peakHard": 384,
+      "growthPerHourHard": 8
+    }
+  },
+  "retention": {
+    "desktop": {
+      "inactiveMiB": 64,
+      "activeMiB": 64,
+      "deletedUndoMiB": 16
+    },
+    "mobile": {
+      "inactiveMiB": 32,
+      "activeMiB": 32,
+      "deletedUndoMiB": 8
+    },
+    "transcriptTailEntries": 16,
+    "coldUndoMiB": 128
+  },
+  "cpuCorePercent": {
+    "desktopAttributed": {
+      "idleTarget": 2,
+      "idleHard": 5,
+      "streamTarget": 30,
+      "streamHard": 60
+    },
+    "mobileAttributed": {
+      "idleTarget": 1,
+      "idleHard": 3,
+      "streamTarget": 20,
+      "streamHard": 40
+    },
+    "appleShellSelf": {
+      "idleTarget": 0.5,
+      "idleHard": 2,
+      "streamTarget": 3,
+      "streamHard": 8
+    }
+  },
+  "io": {
+    "idleWsBytesPerMinute": {
+      "target": 16384,
+      "hard": 65536
+    },
+    "idleWsMessagesPerMinute": {
+      "target": 12,
+      "hard": 60
+    },
+    "typingLocalStorageBytesPerMinute": {
+      "target": 262144,
+      "hard": 1048576
+    },
+    "typingLocalStorageWritesPerMinute": {
+      "target": 12,
+      "hard": 120
+    },
+    "typingLocalStorageP95Ms": {
+      "target": 2,
+      "hard": 5
+    },
+    "typingLocalStorageLongWriteMs": 16,
+    "idb4KiBP95Ms": {
+      "target": 20,
+      "hard": 50
+    }
+  },
+  "observer": {
+    "corePercentagePoints": {
+      "target": 0.25,
+      "hard": 0.5
+    },
+    "settledExtraMiB": {
+      "target": 2,
+      "hard": 5
+    },
+    "idleSliceP95Ms": 1,
+    "idleSliceExclusiveHardMs": 4,
+    "wireBytesPerAwakeMinute": {
+      "target": 1024,
+      "hard": 4096
+    },
+    "wireWindowMinMs": 300000,
+    "wholeEnvelopeMaxBytes": 8192,
+    "longTasksAdded": 0,
+    "typingLocalStorageWritesAdded": 0
+  },
+  "verification": {
+    "deterministicOwnerCycles": 100,
+    "independentLabRuns": 5,
+    "labCyclesPerRun": 20,
+    "labWarmupMinMs": 600000,
+    "settledCheckpointQuietMs": 30000,
+    "postWarmSoakMinMs": 3900000,
+    "soakEndpointWindowMs": 300000,
+    "soakEndpointSeparationMs": 3600000,
+    "labCycleHeapDeltaHardMiB": 8,
+    "labCycleDomGrowthHardPercent": 5,
+    "cpuEachPhaseMinMs": 300000,
+    "cpuSubwindowMinMs": 60000
+  }
+}

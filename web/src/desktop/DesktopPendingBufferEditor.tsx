@@ -253,6 +253,7 @@ function DesktopPendingBufferView({
         <PlatformComposerEditor
           ref={editorRef}
           value={ctrl.mountSeed}
+          inlineAttachments={ctrl.attachments}
           onChange={updateText}
           borderless
           fill

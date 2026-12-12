@@ -78,6 +78,7 @@ export function NewPromptCanvas({
           ref={ctrl.editorRef}
           autoFocus={autoFocus}
           value={ctrl.draft.initialText.current}
+          inlineAttachments={ctrl.draft.attachments}
           onChange={ctrl.draft.setText}
           borderless
           fill

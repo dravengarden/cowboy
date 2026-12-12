@@ -64,3 +64,72 @@ test("raster bytes keep the cheap revocable blob URL", async () => {
   assert(url.startsWith("blob:"));
   release();
 });
+
+test("a sent preview stays painted until the canonical image is decoded in its view", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalImage = globalThis.Image;
+  const detached = Promise.withResolvers<void>();
+  const painted = Promise.withResolvers<void>();
+  const preparing = Promise.withResolvers<void>();
+  const displaying = Promise.withResolvers<void>();
+  const local = "data:image/png;base64,AAAA";
+  const preview: { url: string | undefined } = { url: local };
+  const image = {
+    src: "",
+    decode() {
+      displaying.resolve();
+      return painted.promise;
+    },
+    removeAttribute() { this.src = ""; },
+    dispatchEvent() {},
+  };
+  globalThis.Image = class {
+    decode() {
+      preparing.resolve();
+      return detached.promise;
+    }
+  } as unknown as typeof Image;
+  globalThis.fetch = (() => Promise.resolve(new Response(
+    new Blob(["image"], { type: "image/png" }),
+  ))) as typeof fetch;
+  const release = setProtectedImageSource(image as unknown as HTMLImageElement, "/api/artifacts/new.png", preview);
+  try {
+    assertEquals(image.src, local);
+    await preparing.promise;
+    assertEquals(image.src, local);
+    detached.resolve();
+    await displaying.promise;
+    assert(image.src.startsWith("blob:"));
+    assertEquals(preview.url, local);
+    painted.resolve();
+    await painted.promise;
+    await Promise.resolve();
+    assertEquals(preview.url, undefined);
+  } finally {
+    release();
+    globalThis.Image = originalImage;
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("a failed canonical load leaves the mounted preview available until retirement", async () => {
+  const originalFetch = globalThis.fetch;
+  const result = Promise.withResolvers<void>();
+  const preview = { url: "data:image/png;base64,AAAA" };
+  const image = {
+    src: "",
+    removeAttribute() { this.src = ""; },
+    dispatchEvent() { result.resolve(); },
+  };
+  globalThis.fetch = (() => Promise.resolve(new Response(null, { status: 404 }))) as typeof fetch;
+  const release = setProtectedImageSource(image as unknown as HTMLImageElement, "/api/artifacts/unavailable.png", preview);
+  try {
+    await result.promise;
+    assertEquals(image.src, preview.url);
+  } finally {
+    release();
+    globalThis.fetch = originalFetch;
+  }
+  assertEquals(image.src, "");
+  assertEquals(preview.url, "data:image/png;base64,AAAA");
+});

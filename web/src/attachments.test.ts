@@ -5,6 +5,7 @@ import {
   type Attachment,
   blocksToAttachments,
   clipboardFiles,
+  fileToAttachment,
   imageBlockPreviewUrl,
   pendingClipboardImageAttachment,
   IMG_TOKEN_RE,
@@ -15,6 +16,66 @@ import {
   dropOrphanImageTokens,
   stripImageTokens,
 } from "./attachments.ts";
+
+function setRasterMock(name: string, value: unknown): () => void {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+  Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  return () => {
+    if (previous) Object.defineProperty(globalThis, name, previous);
+    else Reflect.deleteProperty(globalThis, name);
+  };
+}
+
+test("encoding retires the detached resize canvas after producing the exact raster", async () => {
+  const canvas = {
+    width: 1,
+    height: 1,
+    getContext: () => ({ drawImage() {} }),
+    toDataURL: () => "data:image/jpeg;base64,eA==",
+  };
+  let closed = 0;
+  const restoreDocument = setRasterMock("document", { createElement: () => canvas });
+  const restoreDecoder = setRasterMock("createImageBitmap", async () => ({
+    width: 1024,
+    height: 1024,
+    close: () => { closed++; },
+  }));
+  try {
+    const encoded = await fileToAttachment(new File(["png"], "fixture.png", { type: "image/png" }), "resize");
+    assertEquals(encoded.block, { type: "image", data: "eA==", mimeType: "image/jpeg" });
+    assertEquals(closed, 1);
+    assertEquals(canvas.width * canvas.height, 0);
+  } finally {
+    restoreDecoder();
+    restoreDocument();
+  }
+});
+
+test("a bitmap that arrives after resize timeout is closed while the fallback bytes remain exact", async () => {
+  const originalTimeout = globalThis.setTimeout;
+  const bitmap = Promise.withResolvers<{ close: () => void }>();
+  let closed = 0;
+  const restoreTimer = setRasterMock("setTimeout", (callback: () => void, delay: number) =>
+    originalTimeout(callback, delay === 4000 ? 0 : delay)
+  );
+  const restoreDecoder = setRasterMock("createImageBitmap", () => bitmap.promise);
+  const restoreReader = setRasterMock("FileReader", class {
+    result = "data:image/png;base64,eA==";
+    onload: (() => void) | undefined;
+    readAsDataURL() { this.onload?.(); }
+  });
+  try {
+    const fallback = await fileToAttachment(new File(["x"], "fixture.png", { type: "image/png" }), "late");
+    assertEquals(fallback.block, { type: "image", data: "eA==", mimeType: "image/png" });
+    bitmap.resolve({ close: () => { closed++; } });
+    await bitmap.promise;
+    assertEquals(closed, 1);
+  } finally {
+    restoreReader();
+    restoreDecoder();
+    restoreTimer();
+  }
+});
 
 test("native clipboard placeholders reserve image ids without fake bytes", () => {
   const pending = pendingClipboardImageAttachment(1, "clipboard-two");
@@ -132,7 +193,7 @@ test("deleted inline tokens remove only their image attachments", () => {
   );
 });
 
-test("undo restores deleted image bytes from the inline registry cache", () => {
+test("undo restores exact deleted image bytes from the editor's attachment lookup", () => {
   const inline = attachment("inline", true);
   const token = "![shot](cowboy-att:inline)";
 

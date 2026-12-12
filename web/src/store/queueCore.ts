@@ -9,7 +9,6 @@ import { productSyncDatabase as syncDatabase } from "../productSyncDatabase";
 import { type Inbound } from "../protocol";
 import { buildQueueMutationCommand } from "../queueMutationCommand";
 import { emptyQueueValue } from "../queueMutators.ts";
-import { rememberSendImagePreviews } from "../sendImagePreviews";
 import { sessionActionSnapshot } from "../sessionActionWait";
 import { type ArgsOf, type ReplicatedStore, replicatedStore, snapshotPatch } from "@cowboy/state-sync";
 import { DELIVERY_RECHECK_MS, type QValue, type QueuedMessage, SEND_CHECK_MS, SEND_TIMEOUT_MS, contentOf, qMut } from "./types";
@@ -405,9 +404,6 @@ export function commitQueue(sessionId: string): void {
     if (row.cmid !== undefined && suppressedInFlight.has(row.cmid)) continue;
     if (row.cmid !== undefined && bubbles.some((message) => message.cmid === row.cmid)) {
       continue;
-    }
-    if (row.cmid !== undefined) {
-      rememberSendImagePreviews(row.cmid, row.attachments, row.text);
     }
     const owner = ownerOf(row);
     bubbles.push(withDelivery(row, owner?.phase ?? "pending", owner?.id));

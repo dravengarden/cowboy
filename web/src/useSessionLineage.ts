@@ -4,6 +4,7 @@ import {
   cachedSessionLineage,
   fetchLineageHistoryPage,
   fetchSessionLineage,
+  lineageCacheRevision,
   LINEAGE_CHANGED,
   mergeAncestorEvents,
   setCachedAncestorSegment,
@@ -82,17 +83,17 @@ function applyFetchedHopPage(
   page: LineageHistoryPageResponse,
   cursor: number,
   replace: boolean,
+  keepCached: boolean,
 ): LoadedAncestorSegment {
   const sealed = page.is_sealed !== false;
   const events = mergeAncestorEvents(replace ? [] : seg.events, page.events, hop.before_seq ?? undefined);
   const nextBeforeSeq = sealed ? page.next_before_seq : cursor;
   const reachedStart = sealed && (page.reached_start || page.next_before_seq === null);
-  setCachedAncestorSegment(sessionId, hop.session_id, hop.edge_version, {
-    events,
-    nextBeforeSeq,
-    reachedStart,
-    isSealed: sealed,
-  });
+  if (keepCached) {
+    setCachedAncestorSegment(sessionId, hop.session_id, hop.edge_version, {
+      events, nextBeforeSeq, reachedStart, isSealed: sealed,
+    });
+  }
   return { ...seg, events, nextBeforeSeq, reachedStart, isSealed: sealed, loading: false, error: "" };
 }
 
@@ -134,6 +135,7 @@ export function useSessionLineage(
       if (attempt === 0) {
         setSegments((cur) => updateSegment(cur, hop.session_id, (seg) => ({ ...seg, loading: true, error: "" })));
       }
+      const revision = lineageCacheRevision();
       const result = await fetchLineageHistoryPage(
         sessionId,
         hop.session_id,
@@ -155,7 +157,9 @@ export function useSessionLineage(
       }
       const { page } = result;
       setSegments((cur) =>
-        updateSegment(cur, hop.session_id, (seg) => applyFetchedHopPage(sessionId, seg, hop, page, cursor, replace)),
+        signal.aborted ? cur : updateSegment(cur, hop.session_id, (seg) =>
+          applyFetchedHopPage(sessionId, seg, hop, page, cursor, replace, revision === lineageCacheRevision()),
+        ),
       );
       if (page.is_sealed === false && attempt < MAX_UNSEALED_RETRIES) {
         scheduleRetry(Math.min(250 * 2 ** attempt, 2000), signal, () => {

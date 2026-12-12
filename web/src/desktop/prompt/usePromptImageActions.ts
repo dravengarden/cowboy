@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ComposerEditorHandle } from "../../ComposerEditor";
-import { getInlineAttachment, setImageTapHandler } from "../../inlineImages";
+import { getInlineImageElementAttachment, setImageTapHandler } from "../../inlineImages";
 import { openLightbox } from "../../ResourceLightbox";
 import { useReliableTouchTap } from "../../useReliableTouchTap";
 import { exclusiveLayerOpen } from "../commands/desktopKeyOwnership";
@@ -53,7 +53,7 @@ export function usePromptImageActions(editorRef: React.RefObject<ComposerEditorH
     return () => window.removeEventListener("keydown", key, true);
   }, [imgSel, closeImgSel]);
   const imagePreviewTap = useReliableTouchTap<HTMLButtonElement>(() => {
-    const attachment = imgSel && getInlineAttachment(imgSel.id);
+    const attachment = imgSel && getInlineImageElementAttachment(imgSel.el);
     if (attachment) openLightbox([attachment], 0);
     closeImgSel();
   });

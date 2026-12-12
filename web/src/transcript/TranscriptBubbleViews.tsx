@@ -41,6 +41,7 @@ import {
   userBubbleFadeColor,
 } from "../messageBubble";
 import { ProtectedImage } from "../ProtectedImage";
+import type { ImagePreviewHandoff } from "../imageSources";
 import { ProtectedImageLightbox as ImageLightbox } from "../ProtectedImageLightbox";
 import type { PendingTranscriptMessage } from "./pendingTranscriptMessage";
 import {
@@ -167,9 +168,14 @@ export function CompactingWidget({
   );
 }
 
-export function TranscriptImage({ src, alt }: { src: string; alt: string }): React.JSX.Element {
-  const [open, setOpen] = useState(false);
-  const openTap = useReliableTouchTap<HTMLImageElement>(() => setOpen(true));
+export function TranscriptImage({ src, alt, imagePreview }: {
+  src: string;
+  alt: string;
+  imagePreview?: ImagePreviewHandoff | undefined;
+}): React.JSX.Element {
+  const [preview] = useState(imagePreview);
+  const [lightboxSource, setLightboxSource] = useState<string>();
+  const openTap = useReliableTouchTap<HTMLImageElement>(() => setLightboxSource(preview?.url ?? src));
   return (
     <>
       {/* The pixel cap sits on this frame so the fit-content user bubble
@@ -181,6 +187,7 @@ export function TranscriptImage({ src, alt }: { src: string; alt: string }): Rea
         <Box
           component={ProtectedImage}
           src={src}
+          preview={preview}
           alt={alt}
           loading={src.startsWith("data:") || src.startsWith("blob:") ? undefined : "lazy"}
           {...openTap}
@@ -204,12 +211,12 @@ export function TranscriptImage({ src, alt }: { src: string; alt: string }): Rea
           }}
         />
       </Box>
-      {open && (
+      {lightboxSource !== undefined && (
         <ImageLightbox
-          images={[{ src, alt }]}
+          images={[{ src: lightboxSource, alt }]}
           index={0}
           onIndex={(): void => undefined}
-          onClose={(): void => setOpen(false)}
+          onClose={(): void => setLightboxSource(undefined)}
           plate={false}
         />
       )}
@@ -223,6 +230,7 @@ export function ChunkView({
   shrink = false,
   streaming = false,
   previewLinks = false,
+  imagePreview,
 }: {
   chunk: ContentChunk;
   invert: boolean;
@@ -230,9 +238,10 @@ export function ChunkView({
   /** This is the text the model is still producing. */
   streaming?: boolean;
   previewLinks?: boolean;
+  imagePreview?: ImagePreviewHandoff | undefined;
 }): React.JSX.Element {
   if (chunk.type === "image") {
-    return <TranscriptImage src={chunk.src} alt={chunk.alt ?? ""} />;
+    return <TranscriptImage src={chunk.src} alt={chunk.alt ?? ""} imagePreview={imagePreview} />;
   }
   if (chunk.type === "file") {
     return <TranscriptFileChip name={chunk.name} mimeType={chunk.mimeType} invert={invert} />;

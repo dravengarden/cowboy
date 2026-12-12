@@ -102,8 +102,8 @@ export const PlatformComposerEditor = forwardRef<
         if (property === "hasFocus") return false;
         return undefined;
       }
-      const method = Reflect.get(child, property) as (...args: unknown[]) => unknown;
-      return Reflect.apply(method, child, args);
+      const method = Reflect.get(child, property) as ((...args: unknown[]) => unknown) | undefined;
+      return method === undefined ? undefined : Reflect.apply(method, child, args);
     },
   }), []);
   const forwardedRefRef = useRef(ref);

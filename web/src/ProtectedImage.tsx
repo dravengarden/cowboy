@@ -1,7 +1,7 @@
 import { Box } from "@mui/material";
-import { forwardRef, useEffect, useImperativeHandle, useRef, type ImgHTMLAttributes } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, type ImgHTMLAttributes } from "react";
 import { openExternalUrl, safeAuthenticationUrl } from "./openExternal";
-import { isProtectedImageSource, remoteImageHost, setProtectedImageSource } from "./imageSources";
+import { type ImagePreviewHandoff, isProtectedImageSource, remoteImageHost, setProtectedImageSource } from "./imageSources";
 
 /** The document CSP refuses remote images, so this names the host a click would
  * contact and opens the image outside the app. */
@@ -45,19 +45,26 @@ function RemoteImagePlaceholder(
 }
 
 /** Keeps the same img DOM, layout, load events and gesture ref as the host. */
-export const ProtectedImage = forwardRef<HTMLImageElement, ImgHTMLAttributes<HTMLImageElement>>(
-  function ProtectedImage({ src, ...props }, forwardedRef) {
+export const ProtectedImage = forwardRef<HTMLImageElement, ImgHTMLAttributes<HTMLImageElement> & {
+  preview?: ImagePreviewHandoff | undefined;
+}>(
+  function ProtectedImage({ src, preview, ...props }, forwardedRef) {
     const element = useRef<HTMLImageElement>(null);
     useImperativeHandle(forwardedRef, () => element.current!, []);
     const remote = src !== undefined && remoteImageHost(src) !== null;
+    useLayoutEffect(() => {
+      const image = element.current;
+      if (image && src && preview) return setProtectedImageSource(image, src, preview);
+      return undefined;
+    }, [src, preview]);
     useEffect(() => {
       const image = element.current;
-      if (image && src && !remote) return setProtectedImageSource(image, src);
+      if (image && src && !remote && !preview) return setProtectedImageSource(image, src);
       return undefined;
-    }, [src, remote]);
-    if (src && remote) {
+    }, [src, remote, preview]);
+    if (src && remote && !preview?.url) {
       return <RemoteImagePlaceholder source={src} alt={props.alt} className={props.className} />;
     }
-    return <img {...props} ref={element} src={src && !isProtectedImageSource(src) ? src : undefined} />;
+    return <img {...props} ref={element} src={src && !preview && !isProtectedImageSource(src) ? src : undefined} />;
   },
 );

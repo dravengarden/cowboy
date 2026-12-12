@@ -12,7 +12,7 @@ import { type DraftSchedule, type Envelope, type WireQueued } from "../protocol"
 import { syncRemoteQueueEditing } from "../queueEditingHold";
 import { QUEUE_TRANSITION_MUTATORS, deliveryConfirmations, settledTransitionIds } from "../queueMutators.ts";
 import { fromWire } from "../queueWire";
-import { promptEchoReadyToReplaceOptimistic, promptsEchoedBeforeReceipt, rememberSendImagePreviews, transcriptDeliveryVisible } from "../sendImagePreviews";
+import { promptEchoReadyToReplaceOptimistic, promptsEchoedBeforeReceipt, transcriptDeliveryVisible } from "../sendImagePreviews";
 import { type WrapUpOutboxFields, wrapUpOutboxPatch } from "../wrapUpDelivery";
 import { snapshotPatch } from "@cowboy/state-sync";
 import { type QValue, type QueuedMessage, SEND_CHECK_MS, contentOf, newCmid, sameQueuedContent } from "./types";
@@ -46,7 +46,6 @@ export async function qAdd(
       preparing = false;
     }
     : undefined;
-  if (target === "transcript") rememberSendImagePreviews(cmid, attachments, text);
   const row: QueuedMessage = {
     id: `opt-${cmid}`,
     text,
@@ -482,7 +481,6 @@ export function applyQueuePatch(sessionId: string, version: number, value: unkno
         base.drafts.some((item) => item.cmid === row.cmid) ||
         bubbles.some((item) => item.cmid === row.cmid) ||
         (row.cmid !== undefined && (echoed.has(row.cmid) || parked.has(row.cmid)))) continue;
-      if (row.cmid !== undefined) rememberSendImagePreviews(row.cmid, row.attachments, row.text);
       bubbles.push(withDelivery(row, "sending"));
     }
     if (bubbles.length) optimisticMessages.set(sessionId, bubbles);

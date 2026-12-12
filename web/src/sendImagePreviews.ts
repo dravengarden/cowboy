@@ -1,10 +1,9 @@
 import { type Attachment, attachmentDisplayParts, isLoadablePreviewUrl, stripImageTokens } from "./attachments";
+import type { ImagePreviewHandoff } from "./imageSources";
 import type { Envelope } from "./protocol";
 import type { State } from "./store";
 import { isTurnActivityUpdate } from "./turnWaiting";
 import { shouldPaintTranscriptLifecycle } from "./transcriptLoadingPresentation";
-
-const previewsByCmid = new Map<string, string[]>();
 
 export function transcriptDeliveryVisible(
   snapshot: Pick<State, "optimisticMessages" | "timelines">,
@@ -16,56 +15,24 @@ export function transcriptDeliveryVisible(
     promptEchoReadyToReplaceOptimistic({ cmid, attachments }, snapshot.timelines.get(sessionId) ?? []);
 }
 
-/** Keep the in-memory send preview so the confirmed bubble can paint the same
- * pixels instead of remounting an `/api/artifacts/…` fetch. */
-export function rememberSendImagePreviews(
-  cmid: string,
-  attachments: readonly Attachment[],
-  text = "",
-): void {
-  const ordered = attachmentDisplayParts(text, attachments).flatMap((part) =>
-    part.type === "attachment" ? [part.attachment] : []
-  );
-  const urls = ordered.flatMap((attachment) =>
-    attachment.isImage && isLoadablePreviewUrl(attachment.previewUrl)
-      ? [attachment.previewUrl]
-      : []
-  );
-  if (urls.length > 0) previewsByCmid.set(cmid, urls);
-}
+export type SendImagePreviews = readonly (ImagePreviewHandoff | undefined)[];
 
-export function sendImagePreview(
-  cmid: string | undefined,
-  imageIndex: number,
-): string | undefined {
-  if (cmid === undefined || imageIndex < 0) return undefined;
-  const url = previewsByCmid.get(cmid)?.[imageIndex];
-  return isLoadablePreviewUrl(url) ? url : undefined;
-}
-
-export function confirmedImageSrc(
-  chunkSrc: string,
-  cmid: string | undefined,
-  imageIndex: number,
-): string {
-  return sendImagePreview(cmid, imageIndex) ?? chunkSrc;
-}
-
-export function applySendImagePreviews<
-  T extends { type: string; src?: string },
->(chunks: readonly T[], cmid: string | undefined): readonly T[] {
-  if (cmid === undefined) return chunks;
-  let imageIndex = 0;
-  let changed = false;
-  const next = chunks.map((chunk) => {
-    if (chunk.type !== "image" || typeof chunk.src !== "string") return chunk;
-    const src = confirmedImageSrc(chunk.src, cmid, imageIndex);
-    imageIndex += 1;
-    if (src === chunk.src) return chunk;
-    changed = true;
-    return { ...chunk, src };
-  });
-  return changed ? next : chunks;
+/** Only the transcript that presented a local row can hand its image to the
+ * confirmed row. Preserve ordinal holes for images without a local preview. */
+export function sendImagePreviews(
+  rows: readonly { cmid?: string | undefined; text: string; attachments: readonly Attachment[]; status?: string | undefined }[],
+): Map<string, SendImagePreviews> {
+  const previews = new Map<string, SendImagePreviews>();
+  for (const row of rows) {
+    if (row.cmid === undefined || row.status === "failed" || !row.attachments.some((item) => item.isImage)) continue;
+    const images = attachmentDisplayParts(row.text, row.attachments).flatMap((part) => {
+      if (part.type !== "attachment" || !part.attachment.isImage) return [];
+      const url = part.attachment.previewUrl;
+      return [isLoadablePreviewUrl(url) && (url.startsWith("data:") || url.startsWith("blob:")) ? { url } : undefined];
+    });
+    if (images.some(Boolean)) previews.set(row.cmid, images);
+  }
+  return previews;
 }
 
 function userMessageChunkType(env: Envelope): string | undefined {

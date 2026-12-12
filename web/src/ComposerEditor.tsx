@@ -36,7 +36,8 @@ import {
   inlineImageTrailingLine,
 } from "./inlineImages";
 import { vimImageMode, vimImageModeSync } from "./inlineImageSourceReveal";
-import { clipboardFiles } from "./attachments";
+import { type Attachment, clipboardFiles } from "./attachments";
+import { useInlineAttachmentSeed } from "./composer/useInlineAttachmentSeed";
 import { dataTransferCarriesFiles } from "./composer/composerFileDrop";
 import {
   fileCompletionSource,
@@ -77,6 +78,7 @@ import {
   type ComposerEditorHandle,
   type ComposerEditorSelection,
   completionListVisible,
+  initialComposerSelection,
   revealFocusedSelection,
   useVimExtension,
   type VimApi,
@@ -114,6 +116,7 @@ export const ComposerEditor = memo(forwardRef<
   ComposerEditorHandle,
   {
     value: string;
+    inlineAttachments?: readonly Attachment[] | undefined;
     onChange: (value: string) => void;
     onSubmit?: (() => void) | undefined;
     // ⌃⏎ (mac) / Alt+⏎ — park the current text as a draft instead of sending.
@@ -183,6 +186,7 @@ export const ComposerEditor = memo(forwardRef<
 >(function ComposerEditor(
   {
     value,
+    inlineAttachments,
     onChange,
     onSubmit,
     onSaveDraft,
@@ -216,6 +220,7 @@ export const ComposerEditor = memo(forwardRef<
   // Clamp via CSS so a px persisted on a taller viewport can't overflow a short one.
   const expandedHeight = heightPx > 0 ? `min(${String(heightPx)}px, 82vh)` : "48vh";
   const cmRef = useRef<ReactCodeMirrorRef>(null);
+  const imageAttachments = useInlineAttachmentSeed(inlineAttachments);
   const selectedSlashCommandRef = useRef<string | null>(null);
   const acceptCompletionWhenReadyRef = useRef(false);
   // Keep latest callbacks/data in refs so the (memoized) extensions never go
@@ -493,6 +498,7 @@ export const ComposerEditor = memo(forwardRef<
       // Obsidian-style images: token stays on a real `.cm-line`; thumbnail
       // hangs below it. See inlineImages.ts.
       inlineImageField,
+      imageAttachments.extension,
       vimImageMode,
       // An image token under the Vim cursor shows its source text.
       ...(vimExt
@@ -716,6 +722,7 @@ export const ComposerEditor = memo(forwardRef<
       aboveCursor,
       touchInput,
       sourceMode,
+      imageAttachments.extension,
     ],
   );
 
@@ -752,17 +759,9 @@ export const ComposerEditor = memo(forwardRef<
       )}
       <CodeMirror
         ref={cmRef}
+        onCreateEditor={imageAttachments.onCreateEditor}
         value={ensureTrailingImageLine(value)}
-        {...(initialSelection !== undefined
-          ? {
-            selection: {
-              anchor: Math.min(
-                Math.max(0, initialSelection),
-                ensureTrailingImageLine(value).length,
-              ),
-            },
-          }
-          : {})}
+        {...initialComposerSelection(value, initialSelection)}
         onChange={handleChange}
         editable={!disabled}
         autoFocus={autoFocus}

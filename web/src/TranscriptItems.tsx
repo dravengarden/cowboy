@@ -18,7 +18,7 @@ import { PendingCallRow, TaskRow } from "./TaskRow";
 import { callKey, subagentKey } from "./backgroundTasks";
 import { type BackgroundTasks } from "./useBackgroundTasks";
 import { ThoughtCard } from "./ThoughtCard";
-import { applySendImagePreviews } from "./sendImagePreviews";
+import type { SendImagePreviews } from "./sendImagePreviews";
 import { PutBackButton } from "./PutBackButton";
 import { isRefusedInput } from "./turnRecovery";
 import { summarizeToolRow, toolTooltipRows } from "./tools/rowSummary";
@@ -205,7 +205,7 @@ export const MessageBubble = memo(function MessageBubble({
   streaming,
   previewLinks,
   origin,
-  cmid,
+  imagePreviews,
   provider,
   providerVersion,
   providerDigest,
@@ -218,7 +218,7 @@ export const MessageBubble = memo(function MessageBubble({
   streaming?: boolean;
   previewLinks?: boolean;
   origin?: PromptOrigin | undefined;
-  cmid?: string | undefined;
+  imagePreviews?: SendImagePreviews | undefined;
   provider: string;
   providerVersion?: string | undefined;
   providerDigest?: string | undefined;
@@ -226,9 +226,6 @@ export const MessageBubble = memo(function MessageBubble({
 }): React.JSX.Element | null {
   const mine = role === "user";
   const human = !mine || isHumanPrompt(origin);
-  const displayChunks: ContentChunk[] = mine
-    ? [...applySendImagePreviews(chunks, cmid)]
-    : chunks;
   // Claude Code's "Compacting..." auto-compaction notice → purpose-built widget
   // instead of a stray one-word assistant reply. `streaming` (last item + turn
   // busy) means it's condensing right now; otherwise it's a finished record.
@@ -259,8 +256,9 @@ export const MessageBubble = memo(function MessageBubble({
     // products. A second slash-command chip made Desktop diverge from Mobile.
     return null;
   }
-  const lastChunkIdx = displayChunks.length - 1;
-  const body = displayChunks.map((c, i) => (
+  const lastChunkIdx = chunks.length - 1;
+  let imageIndex = 0;
+  const body = chunks.map((c, i) => (
     <div key={i} style={RELATIVE_STYLE}>
       <ChunkView
         chunk={c}
@@ -268,6 +266,7 @@ export const MessageBubble = memo(function MessageBubble({
         shrink={mine && human}
         streaming={!!streaming && i === lastChunkIdx}
         previewLinks={!!previewLinks && !mine && i === lastChunkIdx}
+        imagePreview={c.type === "image" ? imagePreviews?.[imageIndex++] : undefined}
       />
       {streaming && i === lastChunkIdx && c.type === "text" && (
         <StreamingCaret />
@@ -486,6 +485,7 @@ export function ToolCard({
 type ItemViewProps = {
   item: RenderItem;
   sessionId: string;
+  imagePreviews?: SendImagePreviews | undefined;
   /** The session's live status — a failed turn is only continuable while its
    *  worker is still there (turnRecovery.ts). */
   status: Status;
@@ -517,6 +517,7 @@ export const ItemView = memo(function ItemView({
   streaming,
   previewLinks,
   sessionId,
+  imagePreviews,
   status,
   provider,
   providerVersion,
@@ -534,7 +535,7 @@ export const ItemView = memo(function ItemView({
   switch (item.kind) {
     case "message": {
       const isStreaming = !!streaming && item.role === "assistant";
-      const bubble = <MessageBubble role={item.role} chunks={item.chunks} streaming={isStreaming} previewLinks={previewLinks ?? isStreaming} origin={item.origin} cmid={item.cmid} provider={provider} providerVersion={providerVersion} providerDigest={providerDigest} desktop={desktop} />;
+      const bubble = <MessageBubble role={item.role} chunks={item.chunks} streaming={isStreaming} previewLinks={previewLinks ?? isStreaming} origin={item.origin} imagePreviews={imagePreviews} provider={provider} providerVersion={providerVersion} providerDigest={providerDigest} desktop={desktop} />;
       return <MessageWithActions item={item} sessionId={sessionId} streaming={isStreaming} desktop={desktop} readOnly={readOnly} forkEligible={forkEligible} forkPoint={readOnly ? undefined : forkPoint}>{bubble}</MessageWithActions>;
     }
     case "thought":

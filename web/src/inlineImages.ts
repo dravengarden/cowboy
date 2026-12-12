@@ -9,19 +9,16 @@
 // (fileTokenWidget.ts), so it is IME-safe — it is NOT a contenteditable widget
 // (the only IME hazard, table-widget.ts, stays excluded; see mdlive/PITFALLS.md).
 //
-// The bytes/preview never enter the doc. The widget resolves `<id>` → its
-// `Attachment` from a module-level registry that the host (Composer) populates
-// BEFORE dispatching the token insert, so the decoration — rebuilt on the
-// docChange the insert causes — finds the preview synchronously, with no React
-// render race. The doc text + the host's `attachments[]` remain the real sources
-// of truth; this registry is only a render-time lookup.
+// The bytes stay with the editor state or its actual Undo/Redo event. The host
+// remains responsible for persisting and delivering the current attachments.
+import { invertedEffects } from "@codemirror/commands";
 import {
   Decoration,
   type DecorationSet,
   EditorView,
   WidgetType,
 } from "@codemirror/view";
-import { EditorState, type Range, StateEffect, StateField } from "@codemirror/state";
+import { EditorState, Facet, type Range, StateEffect, StateField, Transaction } from "@codemirror/state";
 import {
   imageBelowSource,
   imageSourceRevealed,
@@ -29,6 +26,7 @@ import {
 } from "./inlineImageSourceReveal";
 import { type Attachment, isLoadablePreviewUrl } from "./attachments";
 import { openLightbox } from "./ResourceLightbox";
+import { finishPendingImageUrl } from "./pendingImageUrls";
 import { setProtectedImageSource } from "./imageSources";
 import {
   imageDeletionRange,
@@ -37,8 +35,8 @@ import {
   mapImageDeletionPosition,
 } from "./inlineImageSelection";
 
-const registry = new Map<string, Attachment>();
 const imageLifetimes = new WeakMap<HTMLElement, () => void>();
+const imageElementLookup = new WeakMap<HTMLElement, () => Attachment | undefined>();
 
 // Bridge from the (non-React) image widget to the host's selection popover. The
 // host (Composer) registers a handler; a tap on an inline image calls it with the
@@ -54,29 +52,68 @@ export function setImageTapHandler(
   imageTapHandler = fn;
 }
 
-/// Register an attachment's bytes/preview so its inline token renders. Call this
-/// BEFORE inserting the token (insertImageToken does it for you), and re-seed the
-/// whole set when restoring a draft so its tokens render on mount.
-export function registerInlineAttachment(a: Attachment): void {
-  registry.set(a.id, a);
+interface ImageAttachmentCell {
+  attachment: Attachment;
 }
-export function seedInlineAttachments(list: readonly Attachment[]): void {
-  for (const a of list) registry.set(a.id, a);
+
+// Encoding can settle after Delete, while the original token is still in Undo.
+// The pending input itself is the key, so completion cannot create a new owner.
+const pendingCells = new WeakMap<Attachment, ImageAttachmentCell>();
+
+function attachmentCell(attachment: Attachment): ImageAttachmentCell {
+  if (!attachment.pending) return { attachment };
+  let cell = pendingCells.get(attachment);
+  if (!cell) {
+    cell = { attachment };
+    pendingCells.set(attachment, cell);
+  }
+  return cell;
 }
-/// Look up a registered inline attachment by id. The registry holds EVERY inline
-/// image across all editor surfaces (main composer, draft/queue edit, the
-/// fullscreen overlay — each seeds/registers into it), so this resolves an image
-/// regardless of which editor's local `attachments` array it lives in. Use it for
-/// the tap popover's Preview so the lightbox opens even in the expanded/overlay
-/// editor (where the singleton tap handler's `attachments` is the wrong array).
-export function getInlineAttachment(id: string): Attachment | undefined {
-  return registry.get(id);
+
+export function finishInlineImageEncoding(
+  pending: readonly Attachment[],
+  completed: readonly Attachment[],
+): void {
+  const byId = new Map(completed.map((attachment) => [attachment.id, attachment]));
+  for (const input of pending) {
+    finishPendingImageUrl(input.previewUrl);
+    const cell = pendingCells.get(input);
+    if (!cell) continue;
+    const replacement = byId.get(input.id);
+    if (replacement) {
+      cell.attachment = replacement;
+    } else {
+      const { previewUrl: _, ...failed } = input;
+      cell.attachment = failed;
+    }
+  }
 }
-export function forgetInlineAttachment(id: string): void {
-  registry.delete(id);
+
+export function getInlineAttachment(state: EditorState, id: string): Attachment | undefined {
+  return state.field(inlineImageField, false)?.attachments.get(id)?.attachment;
+}
+
+export function getInlineImageElementAttachment(element: HTMLElement): Attachment | undefined {
+  return imageElementLookup.get(element)?.();
 }
 
 export const refreshInlineImages = StateEffect.define<null>();
+export const inlineAttachmentSource = Facet.define<() => readonly Attachment[] | undefined>();
+const putInlineAttachments = StateEffect.define<readonly ImageAttachmentCell[]>();
+
+export function insertInlineAttachments(attachments: readonly Attachment[]): StateEffect<readonly ImageAttachmentCell[]> {
+  return putInlineAttachments.of(attachments.filter((attachment) => attachment.isImage).map(attachmentCell));
+}
+
+export function seedInlineAttachments(view: EditorView, attachments: readonly Attachment[]): void {
+  if (!attachments.some((attachment) =>
+    attachment.isImage && getInlineAttachment(view.state, attachment.id) !== attachment
+  )) return;
+  view.dispatch({
+    effects: insertInlineAttachments(attachments),
+    annotations: Transaction.addToHistory.of(false),
+  });
+}
 
 class InlineImageWidget extends WidgetType {
   constructor(
@@ -97,7 +134,7 @@ class InlineImageWidget extends WidgetType {
       other.below === this.below;
   }
   override toDOM(view: EditorView): HTMLElement {
-    const att = registry.get(this.id);
+    const att = getInlineAttachment(view.state, this.id);
     if (att?.isImage && isLoadablePreviewUrl(att.previewUrl)) {
       const readOnly = !view.state.facet(EditorView.editable);
       const widget = document.createElement("span");
@@ -121,7 +158,16 @@ class InlineImageWidget extends WidgetType {
       img.className = this.selected
         ? "cm-inline-image cm-inline-image-selected"
         : "cm-inline-image";
-      imageLifetimes.set(widget, setProtectedImageSource(img, att.previewUrl));
+      const release = setProtectedImageSource(img, att.previewUrl);
+      const listeners = new AbortController();
+      const listenerOptions = { signal: listeners.signal };
+      imageElementLookup.set(img, () => getInlineAttachment(view.state, this.id));
+      imageLifetimes.set(widget, () => {
+        listeners.abort();
+        imageElementLookup.delete(img);
+        release();
+        img.removeAttribute("src");
+      });
       img.alt = att.name;
       img.draggable = false;
       if (readOnly) {
@@ -147,9 +193,12 @@ class InlineImageWidget extends WidgetType {
             y: "nearest",
           }),
         });
-      });
+      }, listenerOptions);
       const id = this.id;
-      const activateReadOnlyPreview = (): void => openLightbox([att], 0);
+      const activatePreview = (): void => {
+        const current = getInlineImageElementAttachment(img);
+        if (current) openLightbox([current], 0);
+      };
       // mousedown (not click): beat CM's own pointer handling and stop the press
       // from moving the caret into the atomic widget. Hand off to the host's
       // selection popover (preview / delete). Read-only pending cards bypass the
@@ -166,22 +215,22 @@ class InlineImageWidget extends WidgetType {
         // Hand the tap point to the host so the popover opens at the finger, not
         // anchored to this (possibly tall) image's bottom edge.
         if (imageTapHandler !== null) imageTapHandler(id, img, e.clientX, e.clientY);
-        else openLightbox([att], 0);
-      });
+        else activatePreview();
+      }, listenerOptions);
       img.addEventListener("click", (event) => {
         // Keep the click from bubbling into the pending row's edit target;
         // an editable image was already handed to the host on mousedown.
         event.preventDefault();
         event.stopPropagation();
-        if (readOnly) activateReadOnlyPreview();
-      });
+        if (readOnly) activatePreview();
+      }, listenerOptions);
       if (readOnly) {
         img.addEventListener("keydown", (event) => {
           if (event.key !== "Enter" && event.key !== " ") return;
           event.preventDefault();
           event.stopPropagation();
-          activateReadOnlyPreview();
-        });
+          activatePreview();
+        }, listenerOptions);
       }
       widget.appendChild(img);
       return widget;
@@ -217,13 +266,19 @@ interface ImageDecorations {
   readonly all: DecorationSet;
   /** The replaced tokens only: what the caret may not enter. */
   readonly atomic: DecorationSet;
+  readonly attachments: ReadonlyMap<string, ImageAttachmentCell>;
 }
 
-function buildImageDecorations(state: EditorState): ImageDecorations {
+function buildImageDecorations(
+  state: EditorState,
+  available?: ReadonlyMap<string, ImageAttachmentCell>,
+): ImageDecorations {
   const all: Range<Decoration>[] = [];
   const atomic: Range<Decoration>[] = [];
+  const attachments = new Map<string, ImageAttachmentCell>();
   const { doc } = state;
   const sel = state.selection.main;
+  const sources = state.facet(inlineAttachmentSource);
   for (let i = 1; i <= doc.lines; i++) {
     const line = doc.line(i);
     IMG_TOKEN_RE.lastIndex = 0;
@@ -233,7 +288,18 @@ function buildImageDecorations(state: EditorState): ImageDecorations {
       const from = line.from + match.index;
       const to = from + match[0].length;
       const selected = !sel.empty && sel.from <= from && sel.to >= to;
-      const previewUrl = registry.get(match[2])?.previewUrl;
+      let cell = available?.get(match[2]);
+      if (!cell) {
+        const id = match[2];
+        for (const source of sources) {
+          const attachment = source()?.find((entry) => entry.isImage && entry.id === id);
+          if (!attachment) continue;
+          cell = attachmentCell(attachment);
+          break;
+        }
+      }
+      if (cell) attachments.set(match[2], cell);
+      const previewUrl = cell?.attachment.previewUrl;
       // Under the Desktop Vim cursor the token is its source text, with the
       // picture below the line (inlineImageSourceReveal.ts).
       if (imageSourceRevealed(state, from, to)) {
@@ -252,21 +318,40 @@ function buildImageDecorations(state: EditorState): ImageDecorations {
       atomic.push(token);
     }
   }
-  return { all: Decoration.set(all, true), atomic: Decoration.set(atomic) };
+  return { all: Decoration.set(all, true), atomic: Decoration.set(atomic), attachments };
 }
 
 export const inlineImageField = StateField.define<ImageDecorations>({
   create: (state) => buildImageDecorations(state),
-  update: (value, tr) =>
-    tr.docChanged || tr.selection ||
-      tr.effects.some((effect) => effect.is(refreshInlineImages) || effect.is(setVimImageMode))
-      ? buildImageDecorations(tr.state)
-      : value,
+  update(value, tr) {
+    let available: Map<string, ImageAttachmentCell> | undefined;
+    let refresh = Boolean(tr.docChanged || tr.selection);
+    for (const effect of tr.effects) {
+      if (effect.is(putInlineAttachments)) {
+        available ??= new Map(value.attachments);
+        for (const cell of effect.value) available.set(cell.attachment.id, cell);
+        refresh = true;
+      } else if (effect.is(refreshInlineImages) || effect.is(setVimImageMode)) {
+        refresh = true;
+      }
+    }
+    return refresh ? buildImageDecorations(tr.state, available ?? value.attachments) : value;
+  },
   provide: (f) => [
     EditorView.decorations.from(f, (value) => value.all),
     EditorView.atomicRanges.of(
       (view) => view.state.field(f, false)?.atomic ?? Decoration.none,
     ),
+    invertedEffects.of((tr) => {
+      const before = tr.startState.field(f).attachments;
+      if (!tr.docChanged || before.size === 0) return [];
+      const after = tr.state.field(f, false)?.attachments;
+      const removed: ImageAttachmentCell[] = [];
+      for (const [id, cell] of before) {
+        if (!after?.has(id)) removed.push(cell);
+      }
+      return removed.length ? [putInlineAttachments.of(removed)] : [];
+    }),
   ],
 });
 
@@ -337,11 +422,10 @@ export const inlineImageTheme = EditorView.theme({
   },
 });
 
-/// Insert an image at the caret as an inline token (registers its bytes first so
+/// Insert an image at the caret as an inline token (carries its bytes so
 /// the decoration renders immediately). A trailing space keeps the atomic token
 /// from gluing to following text and lands the caret after it to keep typing.
 export function insertImageToken(view: EditorView, a: Attachment): void {
-  registerInlineAttachment(a);
   const { state } = view;
   const selection = state.selection.main;
   const edit = inlineImagePasteInsertion(
@@ -352,6 +436,7 @@ export function insertImageToken(view: EditorView, a: Attachment): void {
   );
   view.dispatch({
     changes: { from: edit.from, to: edit.to, insert: edit.insert },
+    effects: insertInlineAttachments([a]),
     selection: { anchor: edit.caret },
     // Best-effort immediate scroll (the image is still height-0 here); the
     // widget's load handler re-scrolls once it lays out for the real position.
@@ -362,7 +447,7 @@ export function insertImageToken(view: EditorView, a: Attachment): void {
 
 /// Remove a specific image (by id) from the doc — the popover's Delete action.
 /// Finds the lone-token line, deletes it plus its surrounding line breaks, and
-/// retains the registry entry for CM6 Undo. The host attachment array remains
+/// lets the inverse transaction retain the image for Undo. The host attachment array remains
 /// authoritative for persistence and sending. No-op if the token isn't present.
 export function removeImageTokenById(view: EditorView, id: string): void {
   const { doc } = view.state;

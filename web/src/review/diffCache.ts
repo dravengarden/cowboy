@@ -1,3 +1,4 @@
+import { MIB, RecoverablePayloadCache, retainedPayloadBytes } from "../clientResources/payloadBudget";
 import {
   type CodeDiffScope,
   type CodeDocument,
@@ -8,13 +9,15 @@ export type DiffResult = CodeDocument & { added: number; removed: number };
 
 const MAX_ENTRIES = 12;
 const MAX_AGE_MS = 30_000;
+const MAX_INACTIVE_DIFF_BYTES = 8 * MIB;
+const ENTRY_METADATA_BYTES = 64;
 
 interface CacheEntry {
   promise: Promise<DiffResult>;
   touchedAt: number;
 }
 
-const cache = new Map<string, CacheEntry>();
+const cache = new RecoverablePayloadCache<CacheEntry>(MAX_ENTRIES);
 
 function cacheKey(
   sessionId: string,
@@ -37,14 +40,9 @@ function cacheKey(
 }
 
 function prune(now: number): void {
-  for (const [key, entry] of cache) {
-    if (now - entry.touchedAt > MAX_AGE_MS) cache.delete(key);
-  }
-  while (cache.size > MAX_ENTRIES) {
-    const oldest = [...cache.entries()].reduce((left, right) =>
-      left[1].touchedAt <= right[1].touchedAt ? left : right
-    );
-    cache.delete(oldest[0]);
+  for (const key of cache.keys()) {
+    const entry = cache.peek(key);
+    if (entry && now - entry.touchedAt > MAX_AGE_MS) cache.delete(key);
   }
 }
 
@@ -85,22 +83,37 @@ export function loadCodeDiff(
   );
   let entry = cache.get(key);
   if (!entry) {
-    const promise = fetchCodeDiff(
-      sessionId,
-      path,
-      context,
-      showWhitespace,
-      scope,
-      comparison,
-      undefined,
-      changeFingerprint,
-    ).catch((error) => {
-      cache.delete(key);
-      throw error;
-    });
-    entry = { promise, touchedAt: now };
-    cache.set(key, entry);
-    prune(now);
+    const owner: CacheEntry = {
+      touchedAt: now,
+      promise: fetchCodeDiff(
+        sessionId,
+        path,
+        context,
+        showWhitespace,
+        scope,
+        comparison,
+        undefined,
+        changeFingerprint,
+      ).then(
+        (result) => {
+          if (cache.peek(key) === owner) {
+            const bytes = retainedPayloadBytes(result, MAX_INACTIVE_DIFF_BYTES);
+            if (bytes <= MAX_INACTIVE_DIFF_BYTES) {
+              cache.set(key, owner, bytes + ENTRY_METADATA_BYTES);
+            } else {
+              cache.delete(key);
+            }
+          }
+          return result;
+        },
+        (error) => {
+          if (cache.peek(key) === owner) cache.delete(key);
+          throw error;
+        },
+      ),
+    };
+    entry = owner;
+    cache.set(key, owner, ENTRY_METADATA_BYTES);
   } else {
     entry.touchedAt = now;
   }

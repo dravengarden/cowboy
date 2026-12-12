@@ -6,6 +6,7 @@ import {
   pendingImageAttachment,
 } from "../attachments";
 import type { ComposerEditorSelection } from "./PlatformComposerEditor";
+import { finishPendingImageUrl } from "../pendingImageUrls";
 
 const MAX_NATIVE_CLIPBOARD_IMAGES = 100;
 
@@ -69,27 +70,23 @@ export async function runNativeClipboardImagePaste(
   const extraPending = files.slice(initialPending.length).map((file) =>
     pendingImageAttachment(file)
   );
-  if (extraPending.length > 0) host.stage(extraPending);
   const pending = [...initialPending, ...extraPending];
 
-  const settled = await Promise.allSettled(
-    files.map((file, index) => fileToAttachment(file, pending[index]!.id)),
-  );
-  const completed = settled.flatMap((result) => {
-    if (result.status === "fulfilled") {
-      recordActionCompleted("attachment", "read");
-      return [result.value];
-    }
-    recordActionFailure("attachment", "read", clientCause(result.reason));
-    return [];
-  });
   try {
+    if (extraPending.length > 0) host.stage(extraPending);
+    const settled = await Promise.allSettled(
+      files.map((file, index) => fileToAttachment(file, pending[index]!.id)),
+    );
+    const completed = settled.flatMap((result) => {
+      if (result.status === "fulfilled") {
+        recordActionCompleted("attachment", "read");
+        return [result.value];
+      }
+      recordActionFailure("attachment", "read", clientCause(result.reason));
+      return [];
+    });
     host.settle(pending, completed);
   } finally {
-    pending.forEach((attachment) => {
-      if (attachment.previewUrl?.startsWith("blob:")) {
-        URL.revokeObjectURL(attachment.previewUrl);
-      }
-    });
+    extraPending.forEach((attachment) => finishPendingImageUrl(attachment.previewUrl));
   }
 }

@@ -10,9 +10,10 @@ import { composerEditableFocusTarget } from "../desktop/commands/desktopKeyOwner
 import { vimEscapeBelongsToApp } from "../desktop/vim/vimEscapeOwnership";
 import { textChanges } from "../documents/textMerge";
 import {
+  getInlineAttachment,
+  insertInlineAttachments,
   insertImageToken,
   refreshInlineImages,
-  registerInlineAttachment,
   removeImageTokenById,
 } from "../inlineImages";
 import { inlineImagePasteInsertion } from "../inlineImageSelection";
@@ -70,7 +71,7 @@ function buildCmImageAndClearMethods(
   deps: ComposerEditorHandleDeps,
 ): Pick<
   ComposerEditorHandle,
-  "insertImage" | "insertImages" | "refreshImages" | "deleteImage" | "clear"
+  "insertImage" | "insertImages" | "getInlineAttachment" | "refreshImages" | "deleteImage" | "clear"
 > {
   const { cmRef, selectedSlashCommandRef, afterTouchComposition } = deps;
   return {
@@ -85,7 +86,6 @@ function buildCmImageAndClearMethods(
     ): void => {
       const view = cmRef.current?.view;
       if (!view || attachments.length === 0) return;
-      attachments.forEach(registerInlineAttachment);
       afterTouchComposition(view, (deferred) => {
         const selection = deferred
           ? view.state.selection.main
@@ -98,12 +98,17 @@ function buildCmImageAndClearMethods(
         );
         view.dispatch({
           changes: { from: edit.from, to: edit.to, insert: edit.insert },
+          effects: insertInlineAttachments(attachments),
           selection: { anchor: edit.caret },
           scrollIntoView: true,
           userEvent: "input.paste",
         });
         focusComposerView(view);
       });
+    },
+    getInlineAttachment: (id): Attachment | undefined => {
+      const view = cmRef.current?.view;
+      return view ? getInlineAttachment(view.state, id) : undefined;
     },
     refreshImages: (): void => {
       cmRef.current?.view?.dispatch({ effects: refreshInlineImages.of(null) });

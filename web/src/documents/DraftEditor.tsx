@@ -9,8 +9,7 @@ import {
 } from "../composer/PlatformComposerEditor";
 import { COMPOSER_COMMANDS_BY_ID } from "../composerCommands";
 import { useComposerToolbar } from "../composerToolbarConfig";
-import { type Attachment, imageTokensInText } from "../attachments";
-import { seedInlineAttachments } from "../inlineImages";
+import { type Attachment, imageTokensInText, reconcileDeletedInlineImages } from "../attachments";
 import { useVimSetting } from "../vimSetting";
 import { useSurfaceProfile } from "../surface/SurfaceProfile";
 import { imeOwnsEditable } from "../imeKey";
@@ -112,10 +111,7 @@ function DraftEditingSession({
   const owner = draftRepository().document(initial.id);
   const [text, setText] = useState(initial.body);
   const textRef = useRef(initial.body);
-  const [attachments, setAttachments] = useState<readonly Attachment[]>(() => {
-    seedInlineAttachments(initial.attachments);
-    return initial.attachments;
-  });
+  const [attachments, setAttachments] = useState<readonly Attachment[]>(initial.attachments);
   const attachmentsRef = useRef(attachments);
   const [title, setTitle] = useState(initial.title);
   const titleRef = useRef(initial.title);
@@ -239,7 +235,6 @@ function DraftEditingSession({
         .catch((e: Error) => documentNotice(e.message));
     }
     if (JSON.stringify(next.attachments) !== JSON.stringify(attachmentsRef.current)) {
-      seedInlineAttachments(next.attachments);
       attachmentsRef.current = next.attachments;
       setAttachments(next.attachments);
       editor.current?.refreshImages();
@@ -605,11 +600,21 @@ function DraftEditingSession({
                 ref={editor}
                 documentId={initial.id}
                 value={mountSeed.current}
+                inlineAttachments={attachments}
                 nativeValue={text}
                 onChange={(value) => {
                   // A merged remote update already set textRef; it is not typing.
-                  const typed = value !== textRef.current;
+                  const previous = textRef.current;
+                  const typed = value !== previous;
                   textRef.current = value;
+                  if (typed && (previous.includes("cowboy-att:") || value.includes("cowboy-att:"))) {
+                    const current = attachmentsRef.current;
+                    const next = reconcileDeletedInlineImages(previous, value, current, editor.current?.getInlineAttachment);
+                    if (next !== current) {
+                      attachmentsRef.current = next;
+                      setAttachments(next);
+                    }
+                  }
                   setText(value);
                   if (typed) schedule();
                 }}

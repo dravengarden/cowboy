@@ -1,5 +1,6 @@
 import { apiFetch, apiReadBody } from "./api/httpClient";
 import { networkLoad } from "./networkUiTelemetry";
+import { retainPendingImageUrl } from "./pendingImageUrls";
 /** Native image elements cannot attach authentication headers. This lifetime
  * loads only protected Matrix resources through the authenticated fetch path. */
 export function isProtectedImageSource(source: string): boolean {
@@ -45,6 +46,10 @@ export interface ImageDisplayUrl {
   release: () => void;
 }
 
+export interface ImagePreviewHandoff {
+  url: string | undefined;
+}
+
 /** A URL for fetched bytes that is safe if the reader opens it as a page. A blob
  * URL has this origin, and Chrome does not apply the creator's CSP to a
  * browser-initiated navigation such as "Open image in new tab", so a repository
@@ -64,34 +69,72 @@ export async function imageDisplayUrl(blob: Blob): Promise<ImageDisplayUrl> {
   return { url: `data:${type || "application/octet-stream"};base64,${btoa(binary)}`, release: () => {} };
 }
 
-export function setProtectedImageSource(image: HTMLImageElement, source: string): () => void {
-  if (!isProtectedImageSource(source)) {
-    if (remoteImageHost(source) === null) image.src = source;
-    return () => {};
+async function presentCanonicalImage(
+  image: HTMLImageElement,
+  url: string,
+  signal: AbortSignal,
+  preview?: ImagePreviewHandoff,
+): Promise<void> {
+  if (preview?.url && preview.url !== url) {
+    const preparation = new Image();
+    preparation.src = url;
+    await preparation.decode();
   }
+  if (signal.aborted) return;
+  image.src = url;
+  if (preview?.url) {
+    await image.decode();
+    if (!signal.aborted) preview.url = undefined;
+  }
+}
+
+export function setProtectedImageSource(
+  image: HTMLImageElement,
+  source: string,
+  preview?: ImagePreviewHandoff,
+): () => void {
+  const protectedSource = isProtectedImageSource(source);
+  if (!protectedSource && !preview?.url) {
+    if (remoteImageHost(source) === null) image.src = source;
+    return retainPendingImageUrl(source) ?? (() => {});
+  }
+  if (preview?.url) image.src = preview.url;
+  if (!protectedSource && remoteImageHost(source) !== null) return () => {};
   const url = new URL(source, globalThis.location.href);
   const controller = new AbortController();
   let display: ImageDisplayUrl | undefined;
-  image.removeAttribute("src");
-  const started = performance.now();
-  const sessionId = /^\/api\/(?:code\/)?sessions\/([a-zA-Z0-9_.:-]+)\//.exec(url.pathname)?.[1];
+  if (!preview?.url) image.removeAttribute("src");
+  const started = protectedSource ? performance.now() : 0;
+  const sessionId = protectedSource
+    ? /^\/api\/(?:code\/)?sessions\/([a-zA-Z0-9_.:-]+)\//.exec(url.pathname)?.[1]
+    : undefined;
   let status: number | undefined;
-  void apiFetch(url, { credentials: "same-origin", signal: controller.signal }).then(async (response) => {
-    status = response.status;
-    if (!response.ok) throw new Error("Image access failed");
-    const blob = await apiReadBody(response, () => response.blob(), true, "http");
-    if (controller.signal.aborted) return;
-    const prepared = await imageDisplayUrl(blob);
-    if (controller.signal.aborted) {
-      prepared.release();
-      return;
+  const load = async (): Promise<void> => {
+    if (protectedSource) {
+      const response = await apiFetch(url, { credentials: "same-origin", signal: controller.signal });
+      status = response.status;
+      if (!response.ok) throw new Error("Image access failed");
+      const blob = await apiReadBody(response, () => response.blob(), true, "http");
+      if (controller.signal.aborted) return;
+      const prepared = await imageDisplayUrl(blob);
+      if (controller.signal.aborted) {
+        prepared.release();
+        return;
+      }
+      display = prepared;
     }
-    display = prepared;
-    image.src = prepared.url;
-    networkLoad(sessionId, "image", started, true, { kind: "protected", status: response.status });
-  }).catch(() => {
-    if (!controller.signal.aborted) networkLoad(sessionId, "image", started, false, { kind: "protected", status });
-    if (!controller.signal.aborted) image.dispatchEvent(new Event("error"));
+    await presentCanonicalImage(image, display?.url ?? source, controller.signal, preview);
+    if (protectedSource && !controller.signal.aborted) {
+      networkLoad(sessionId, "image", started, true, { kind: "protected", status });
+    }
+  };
+  void load().catch(() => {
+    if (controller.signal.aborted) return;
+    display?.release();
+    display = undefined;
+    if (preview?.url) image.src = preview.url;
+    if (protectedSource) networkLoad(sessionId, "image", started, false, { kind: "protected", status });
+    image.dispatchEvent(new Event("error"));
   });
   return () => {
     controller.abort();

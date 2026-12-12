@@ -10,7 +10,7 @@ import {
   settlePendingAttachments,
 } from "../attachments";
 import type { ComposerEditorHandle, ComposerEditorSelection } from "../composer/PlatformComposerEditor";
-import { getInlineAttachment, registerInlineAttachment, seedInlineAttachments } from "../inlineImages";
+import { finishInlineImageEncoding } from "../inlineImages";
 import { pendingContentCleared } from "../PendingPanel";
 import { pendingEditParkCmid } from "../pendingEditRecovery";
 import {
@@ -134,10 +134,10 @@ function usePendingBufferEffects({
   useEffect(() => {
     if (rowId === null) return undefined;
     return subscribePendingEditRestore(sessionId, kind, rowId, (restored) => {
-      seedInlineAttachments(restored.attachments);
       const ids = new Set(restored.attachments.map((a) => a.id));
+      const alreadyHeld = new Set(attachmentsRef.current.map((a) => a.id));
       for (const token of imageTokensInText(textRef.current)) {
-        if (!ids.has(token.id) && getInlineAttachment(token.id) === undefined) {
+        if (!ids.has(token.id) && !alreadyHeld.has(token.id)) {
           editorRef.current?.deleteImage(token.id);
         }
       }
@@ -225,7 +225,6 @@ function usePendingBufferFiles({
       const settleRecord = targetId
         ? beginPendingEditEncoding(sessionId, kind as "queued" | "draft", targetId, pending)
         : null;
-      pending.forEach(registerInlineAttachment);
       setAttachments((prev) => {
         const next = [...prev, ...pending];
         attachmentsRef.current = next;
@@ -236,7 +235,7 @@ function usePendingBufferFiles({
         images.map((f, idx) => fileToAttachment(f, pending[idx]!.id)),
       ).then((settled) => {
         const done = settled.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
-        done.forEach(registerInlineAttachment);
+        finishInlineImageEncoding(pending, done);
         settleRecord?.(done);
         setAttachments((current) => {
           const next = settlePendingAttachments(current, pending, done);
@@ -460,10 +459,7 @@ export function usePendingBufferController({
   const seedAttachments = recovery?.attachments ?? row?.attachments ?? [];
   const seedText = promoteUnplacedImageTokens(recovery?.text ?? row?.text ?? "", seedAttachments);
   const [mountSeed] = useState(seedText);
-  const [attachments, setAttachments] = useState<Attachment[]>(() => {
-    seedInlineAttachments(seedAttachments);
-    return seedAttachments;
-  });
+  const [attachments, setAttachments] = useState<Attachment[]>(seedAttachments);
   const [dirty, setDirty] = useState(() => initialBufferDirty(sessionId, kind, row, recovery));
   const textRef = useRef(seedText);
   const attachmentsRef = useRef(seedAttachments);
@@ -508,14 +504,14 @@ export function usePendingBufferController({
     const prev = textRef.current;
     textRef.current = next;
     const reconciled = attachmentsRef.current.length || prev.includes("cowboy-att:") || next.includes("cowboy-att:")
-      ? reconcileDeletedInlineImages(prev, next, attachmentsRef.current, getInlineAttachment)
+      ? reconcileDeletedInlineImages(prev, next, attachmentsRef.current, editorRef.current?.getInlineAttachment)
       : attachmentsRef.current;
     if (reconciled !== attachmentsRef.current) {
       attachmentsRef.current = reconciled;
       setAttachments(reconciled);
     }
     onMutate(next, attachmentsRef.current);
-  }, [onMutate]);
+  }, [editorRef, onMutate]);
 
   const { addFiles, removeAttachment } = usePendingBufferFiles({
     sessionId, kind, rowRef, editorRef, textRef, attachmentsRef, setAttachments, onMutate,

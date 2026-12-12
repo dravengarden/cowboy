@@ -1,4 +1,5 @@
 import { clientCause, recordActionFailure, recordActionCompleted } from "./clientFailure";
+import { createPendingImageUrl } from "./pendingImageUrls";
 // Turn a browser `File` (picked from disk or pasted from the clipboard) into an
 // ACP content block the daemon forwards verbatim to the agent. The wire path
 // already exists end-to-end: the composer sends `Inbound::Prompt { content }`
@@ -106,7 +107,7 @@ export function nextAttachmentId(): string {
   // keep their original ids (blocksToAttachments reuses them). A module-level
   // counter resets to 0 on every page reload, so the FIRST fresh paste after a
   // reload minted `att1` — colliding with a restored `att1` and overwriting its
-  // bytes in the inline-image registry (which is keyed by id): the first image
+  // bytes for that editor token: the first image
   // silently became the newly-pasted one ("末尾粘贴图片覆盖第一张"). A UUID can never
   // collide with a restored id. The helper also covers older WKWebView and HTTP
   // development origins where randomUUID is unavailable.
@@ -123,7 +124,7 @@ export function pendingImageAttachment(file: File, id = nextAttachmentId()): Att
     name: file.name || "pasted-image",
     mimeType,
     isImage: true,
-    previewUrl: URL.createObjectURL(file),
+    previewUrl: createPendingImageUrl(file),
     block: { type: "image", data: "", mimeType },
     pending: true,
   };
@@ -234,12 +235,18 @@ function drawScaled(bmp: ImageBitmap, maxEdge: number, quality: number): Raster 
   const canvas = document.createElement("canvas");
   canvas.width = w;
   canvas.height = h;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("no 2d context");
-  ctx.drawImage(bmp, 0, 0, w, h);
-  const dataUrl = canvas.toDataURL("image/jpeg", quality);
-  const comma = dataUrl.indexOf(",");
-  return { dataUrl, base64: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl, mimeType: "image/jpeg" };
+  try {
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("no 2d context");
+    ctx.drawImage(bmp, 0, 0, w, h);
+    const dataUrl = canvas.toDataURL("image/jpeg", quality);
+    const comma = dataUrl.indexOf(",");
+    return { dataUrl, base64: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl, mimeType: "image/jpeg" };
+  } finally {
+    // The result owns its encoded bytes. Release the detached canvas's pixels
+    // as soon as that encoding finishes.
+    canvas.width = 0;
+  }
 }
 
 // Downscale a picked/pasted image to ONE capped raster (from one decode). Why:
@@ -262,6 +269,8 @@ function drawScaled(bmp: ImageBitmap, maxEdge: number, quality: number): Raster 
 // Returns null when the browser can't rasterize (no canvas / decode failure);
 // the caller then falls back to embedding the original bytes verbatim.
 async function encodeImage(file: File): Promise<Raster | null> {
+  let timedOut = false;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     // Bound the decode. iOS Safari's createImageBitmap can hang indefinitely on
     // some images (e.g. right after the native photo picker closes); an
@@ -269,10 +278,18 @@ async function encodeImage(file: File): Promise<Raster | null> {
     // pending forever, so the attachment never stages and no preview ever
     // appears. On timeout we resolve null and fall back to embedding the raw
     // bytes — the chip/preview still shows.
-    const bmp = await Promise.race([
-      createImageBitmap(file),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
-    ]);
+    const decode = createImageBitmap(file).then((bitmap) => {
+      if (!timedOut) return bitmap;
+      bitmap.close();
+      return null;
+    });
+    const deadline = new Promise<null>((resolve) => {
+      timeout = setTimeout(() => {
+        timedOut = true;
+        resolve(null);
+      }, 4000);
+    });
+    const bmp = await Promise.race([decode, deadline]);
     if (!bmp) { recordActionFailure("attachment", "resize", "TimeoutError"); return null; }
     try {
       const result = drawScaled(bmp, 1568, 0.85);
@@ -285,6 +302,8 @@ async function encodeImage(file: File): Promise<Raster | null> {
   } catch (error) {
     recordActionFailure("attachment", "resize", clientCause(error));
     return null;
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
@@ -398,11 +417,9 @@ export function blocksToAttachments(
 ): Attachment[] {
   // A reconstructed image attachment MUST keep the same id as the inline
   // `![](cowboy-att:<id>)` token already embedded in `text` — the inline-image
-  // decoration resolves bytes by that id (inlineImages.ts registry), and a mismatch
-  // makes it fall back to a chip ("🖼 image.png") instead of the thumbnail. The ids
-  // are session-local counters (nextId), so a server round-trip / reload would
-  // otherwise mint fresh ids no token references (the "synced draft shows chips"
-  // bug). buildContentBlocks emits image blocks in DOCUMENT ORDER (tokened images
+  // decoration resolves bytes by that id, and a mismatch makes it fall back to
+  // a chip ("🖼 image.png") instead of the thumbnail. A server round-trip must
+  // reuse the existing token ids. buildContentBlocks emits image blocks in DOCUMENT ORDER (tokened images
   // first, interleaved with text), so align the Nth image block to the Nth token.
   const tokenIds = text !== undefined ? imageTokensInText(text).map((t) => t.id) : [];
   let imageSeen = 0;
@@ -439,7 +456,7 @@ export function blocksToAttachments(
 
 /// The inline-image token the composer writes into the literal doc at the paste
 /// position: `![name](cowboy-att:<id>)`. The bytes live in the host's
-/// `attachments[]` / the inline-image registry (see inlineImages.ts) — the doc
+/// `attachments[]` and its editor's inline image state (see inlineImages.ts). The doc
 /// only carries this marker, which a decoration renders as a thumbnail. The `id`
 /// matches an `Attachment.id`. Global flag for repeated `.exec`; callers MUST
 /// reset `.lastIndex` (or use `String.matchAll`) before scanning.
@@ -489,12 +506,12 @@ export function promoteUnplacedImageTokens(
  * and the eventual prompt regain the same image bytes instead of rendering the
  * token's filename fallback.
  */
-export function reconcileDeletedInlineImages(
+export function reconcileDeletedInlineImages<Owned extends readonly Attachment[]>(
   previousText: string,
   nextText: string,
-  attachments: Attachment[],
+  attachments: Owned,
   recoverAttachment?: (id: string) => Attachment | undefined,
-): Attachment[] {
+): Owned | Attachment[] {
   const previousIds = new Set(
     imageTokensInText(previousText).map((token) => token.id),
   );

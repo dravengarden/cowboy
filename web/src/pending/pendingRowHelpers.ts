@@ -19,7 +19,7 @@ import type {
   ComposerEditorSelection,
 } from "../composer/PlatformComposerEditor";
 import { desktopItemFocusBoxShadow } from "../desktop/desktopFocusPrimitives";
-import { registerInlineAttachment } from "../inlineImages";
+import { finishInlineImageEncoding } from "../inlineImages";
 import { beginPendingEditEncoding, type PendingEditEncode } from "../pendingEditStore";
 
 export interface PendingEditController {
@@ -92,7 +92,6 @@ export function addPendingEditFiles({
       // activation window and loses the keyboard/selection.
       const pending = images.map((file) => pendingImageAttachment(file));
       const settleRecord = beginPendingEditEncoding(sessionId, kind, messageId, pending);
-      pending.forEach(registerInlineAttachment);
       setEditAttachments((previous) => [...previous, ...pending]);
       activeEditEditor()?.insertImages(pending, options.selection);
       void Promise.allSettled(
@@ -101,7 +100,7 @@ export function addPendingEditFiles({
         const completed = settled.flatMap((result) =>
           result.status === "fulfilled" ? [result.value] : [],
         );
-        completed.forEach(registerInlineAttachment);
+        finishInlineImageEncoding(pending, completed);
         settleRecord(completed);
         const completedById = new Map(completed.map((item) => [item.id, item]));
         const failed = pending.filter((item) => !completedById.has(item.id));
@@ -120,10 +119,6 @@ export function addPendingEditFiles({
     .then((added) => {
       settleFiles(added);
       if (added.length === 0) return;
-      // Mirror addFiles: register bytes BEFORE inserting the token so the
-      // inline decoration resolves synchronously, keep editAttachments as the
-      // send source, then drop an inline `cowboy-att:` token at the caret.
-      added.forEach(registerInlineAttachment);
       setEditAttachments((prev) => [
         ...prev,
         ...added.filter((attachment) => !prev.some((held) => held.id === attachment.id)),
@@ -160,14 +155,13 @@ export function pastePendingEditClipboardImages({
         encode: beginPendingEditEncoding(sessionId, kind, messageId, editor ? pending : []),
         ids: new Set(pending.map((attachment) => attachment.id)),
       });
-      pending.forEach(registerInlineAttachment);
       flushSync(() => {
         setEditAttachments((previous) => [...previous, ...pending]);
         editor?.insertImages(pending, selection);
       });
     },
     settle: (pending, completed): void => {
-      completed.forEach(registerInlineAttachment);
+      finishInlineImageEncoding(pending, completed);
       for (const stage of stages) {
         stage.encode(completed.filter((attachment) => stage.ids.has(attachment.id)));
       }

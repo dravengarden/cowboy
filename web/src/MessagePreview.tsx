@@ -8,7 +8,8 @@ import { EditorView } from "@codemirror/view";
 import { cmTheme } from "./cmTheme";
 import { livePreviewExtensions } from "./composerExtensions";
 import { type Attachment, imageTokensInText } from "./attachments";
-import { inlineImageField, inlineImageTheme, seedInlineAttachments } from "./inlineImages";
+import { inlineImageField, inlineImageTheme } from "./inlineImages";
+import { useInlineAttachmentSeed } from "./composer/useInlineAttachmentSeed";
 import { useReliableTouchTap } from "./useReliableTouchTap";
 
 // Read-only live-preview of a queued/draft message, rendered with the EXACT same
@@ -23,6 +24,7 @@ import { useReliableTouchTap } from "./useReliableTouchTap";
 const COLLAPSED_MAX = "3.1em"; // ~2 lines at the composer's 1.5 line-height
 // One composer thumbnail (80px) plus a line of following text.
 const IMAGE_COLLAPSED_MAX = "124px";
+const NO_ATTACHMENTS: readonly Attachment[] = [];
 
 // Display-only whitespace tidy for the preview — like HTML's whitespace
 // collapsing, but markdown-aware (the STORED text is untouched; this only shapes
@@ -51,7 +53,7 @@ function compactForPreview(text: string): string {
 
 function MessagePreviewImpl({
   text,
-  attachments = [],
+  attachments = NO_ATTACHMENTS,
   onClick,
 }: {
   text: string;
@@ -71,10 +73,7 @@ function MessagePreviewImpl({
   // The disclosure lives in the Mobile Queue/Draft momentum scrollport, where
   // WebKit can deliver pointerup and drop the click after the scroll settles.
   const disclosureTap = useReliableTouchTap<HTMLButtonElement>(() => setExpanded((v) => !v));
-  seedInlineAttachments(attachments);
-  const attachmentKey = attachments
-    .map((attachment) => `${attachment.id}:${attachment.previewUrl ?? ""}`)
-    .join("|");
+  const imageAttachments = useInlineAttachmentSeed(attachments);
 
   // The SAME extensions the input uses (reused, not re-declared, so the preview
   // can never visually drift from the editor). Memoised per theme.
@@ -83,10 +82,11 @@ function MessagePreviewImpl({
       cmTheme(theme),
       ...livePreviewExtensions(),
       inlineImageField,
+      imageAttachments.extension,
       inlineImageTheme,
       EditorView.contentAttributes.of({ tabindex: "-1" }),
     ],
-    [theme],
+    [theme, imageAttachments.extension],
   );
   const display = useMemo(() => compactForPreview(text), [text]);
   const collapseMax = imageTokensInText(text).length > 0 ? IMAGE_COLLAPSED_MAX : COLLAPSED_MAX;
@@ -143,7 +143,7 @@ function MessagePreviewImpl({
         }}
       >
         <CodeMirror
-          key={attachmentKey}
+          onCreateEditor={imageAttachments.onCreateEditor}
           value={display}
           editable={false}
           theme="none"
