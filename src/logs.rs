@@ -17,6 +17,8 @@ pub mod storage;
 mod tests;
 pub mod wait_cache;
 
+pub(crate) const LOCAL_TRACE_SCOPE: &str = "cowboy.local_trace_scope.v1";
+
 #[cfg(feature = "machine-host")]
 pub use capture::append_standalone_failure;
 #[cfg(feature = "machine-host")]

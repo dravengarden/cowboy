@@ -83,11 +83,37 @@ impl Hub {
     /// rollover boundary seq after renewal).
     #[must_use]
     pub fn context_generation(&self, session_id: &str) -> Option<u64> {
-        self.inner
-            .sessions
-            .lock()
-            .get(session_id)
-            .and_then(Self::session_context_generation)
+        self.read_lineage(session_id, Self::session_context_generation)
+    }
+
+    /// Read immutable identity and current visibility under the same Hub lock.
+    #[must_use]
+    pub fn retained_trace_session(
+        &self,
+        session_id: &str,
+    ) -> Option<crate::trace_evidence::TraceSession> {
+        self.read_lineage(session_id, |session| {
+            let meta = &session.meta;
+            if meta.closing || meta.trashed_at_ms.is_some() {
+                return None;
+            }
+            Some(crate::trace_evidence::TraceSession {
+                session_id: meta.id.clone(),
+                owner_hash: crate::trace_evidence::owner_hash(meta.owner_user_id.as_deref()?),
+                created_at_ms: meta.created_at_ms?,
+                context_generation: Self::session_context_generation(session)?,
+                agent_no: meta.active_agent_no,
+                execution_machine: meta.machine_id.clone(),
+            })
+        })
+    }
+
+    fn read_lineage<T>(
+        &self,
+        session_id: &str,
+        project: impl FnOnce(&Session) -> Option<T>,
+    ) -> Option<T> {
+        self.inner.sessions.lock().get(session_id).and_then(project)
     }
 
     pub(super) fn session_context_generation(session: &Session) -> Option<u64> {

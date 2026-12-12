@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 mod aggregate;
 mod append;
+#[cfg(feature = "full")]
+pub(crate) mod diagnostics;
 mod wait_cache_daily;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub use wait_cache_daily::{
@@ -409,6 +411,14 @@ impl SqliteStore {
         Ok(segments)
     }
     fn connection(path: &Path, write: bool) -> Result<Connection> {
+        Self::connection_bounded(path, write, None)
+    }
+
+    fn connection_bounded(
+        path: &Path,
+        write: bool,
+        deadline: Option<Instant>,
+    ) -> Result<Connection> {
         private(path, false)?;
         for suffix in ["-journal", "-wal", "-shm"] {
             let side = PathBuf::from(format!("{}{suffix}", path.display()));
@@ -425,7 +435,10 @@ impl SqliteStore {
             path,
             flags | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
-        connection.busy_timeout(Duration::from_millis(250))?;
+        connection.busy_timeout(deadline.map_or(Duration::from_millis(250), |_| Duration::ZERO))?;
+        if let Some(deadline) = deadline {
+            query_deadline_until(&connection, deadline);
+        }
         connection.pragma_update(None, "trusted_schema", false)?;
         ensure!(
             connection.pragma_query_value(None, "application_id", |r| r.get::<_, i64>(0))?

@@ -5,71 +5,65 @@ description: Diagnose and fix Matrix performance regressions with measured evide
 
 # Matrix performance
 
-Load `matrix.skills.load("perf")` once. Use its immutable configuration
-(default window 24h, all surfaces, lab checks enabled); explicit user
-requirements override these defaults. This skill grants no extra access.
+Load `matrix.skills.load("perf")` once. Use its immutable defaults (24h, all
+surfaces, Lab checks enabled) unless the owner supplies other constraints.
 
-## Diagnose
+Discover `matrix.control.describe("diagnostics.perf")` and start with the catalog.
+Trace/Perf in Web uses the same read service. Keep scalar fields in `query`.
 
-Use the live Clio-native summaries through Matrix MCP; discover current control
-schemas on demand. Keep fields inside the query envelope:
+```js
+await matrix.control.read("diagnostics.perf", {query:{kind:"catalog"}}, {describe:false})
+```
 
-- `matrix.control.read("diagnostics.observability_overview", { query: { window: "2h", operation: "session.switch,prompt.input", build: "cowboy-v123", budget_status: "warn,breach" } })`
-- `matrix.control.read("diagnostics.ui_anomalies", { query: { window: "30m", code_prefix: "transcript.", limit: 30 } })`
+| Read | Parameters and evidence |
+| --- | --- |
+| find | Pick `signal_class` from anomaly, incident, slo or resource_budget. Retain the exact reference and source coverage. |
+| trace | Pass exact W3C `trace_id` and window, or a returned span `ref`. Include verified `session_id` where relevant. Check scope and parent links before assigning causality. |
+| around | Pass `ref` or `anchor_ms` with a bounded interval. Identify measured relationships and temporal coincidences. |
+| series | Pick `metric_ids` from the catalog, step and exact cohort. Read explicit gaps and sample counts. |
+| top | Rank a catalogued population. SQLite fingerprint example uses `population:"sqlite"`, `metric_ids:"sqlite.lock.hold.duration"`, `group_by:"pool,fingerprint"`, `stat:"sum"`. |
+| compare | Use equal-duration absolute windows, or an exact `build` and `baseline_build` in one range. Match units, revision, cohort and population. |
 
-Both accept window (5m..30d, e.g. 30m, 2h, 6h, 14d) OR from_ms/to_ms
-(epoch ms, 1m..30d, omitted to_ms = now). Inspect resolved_query for actual
-bounds; compare two exact ranges with the same build/cohort filters using two
-calls. CSV filters (up to 16; all alone): overview surface, engine, operation,
-milestone, build, budget_status; UI anomalies domain, level, surface
-(desktop,mobile,tablet,other), build. UI uses code OR code_prefix, and trace_id.
-Repeat filters with next_cursor to continue the pinned range. If truncated with
-no cursor, narrow from_ms/to_ms; a single busy segment can exceed the scan
-budget. For http_429 wait 2s before retrying; do not loop on unavailable data.
-Use these two reads for all supported ranges and comparisons; never hand-read
-raw /var/lib/matrix/frontend-performance or ui-logs files on disk unless
-diagnosing a confirmed Controller reader bug.
+Use `{kind,cursor}` under the same caller to continue the pinned read. Narrow a
+truncated result, retry busy reads after 2s and stop on unavailable evidence.
+Check target availability, scan, population and clock separately. Preserve
+source duration and uncertainty for unaligned clocks. Offline, absent,
+disabled and incomplete data withhold a pass. The catalog describes current
+capabilities. Scope private details to the verified owner or operator.
 
-Check overview.sqlite before blaming network. Align complete exports; see docs/design/sqlite-lock-observability.md.
+Use `diagnostics.observability_overview`, `diagnostics.ui_anomalies` and
+`diagnostics.incidents` for existing reports and older Controllers. Inspect
+resolved bounds and source coverage. Require complete frontend evidence,
+valid coverage, at least 20 samples and 80% delivery for p95. Preserve
+overflow and incompatible cohorts as unavailable comparisons. Read
+`specs/ui/web/performance-budgets.md` for exact verdict rules.
 
-Correlate runtime faults with diagnostics.incidents and diagnostics.logs
-(query: {window:"24h",severity:"error"}). Respect access denials; unavailable
-evidence is not a healthy system. Record exact bounds, surface, operation,
-build and sample count. Use specs/ui/web/performance-budgets.md as contract.
-Act on RUM p95_upper_ms as budget evidence ONLY when local_query_complete ==
-true, row coverage_status == "valid" (delivery_ratio >= 0.80) and sample_count
->= 20. Response omissions/response_budget_exhausted, UI-log and incident
-truncation are separate signals; narrow filters for omitted rows. Top-level
-coverage_status and status_counts describe the population before cohort filters.
-Coverage values: valid, incomplete, no_data. Budget values: pass, warn, breach,
-insufficient_samples, incomplete, observed. Missing/insufficient evidence is
-not a pass. Prioritize reproducible breaches and recurring anomalies; distinguish
-observations from proven causes.
+## Triage
 
-## Reproduce
+- Reconnects. Start with the typed close cause and delivery outcome. Follow the
+  verified connection or trace and inspect Controller and Machine liveness.
+- UI jank. Find the affected build and responsiveness cohort. Reproduce the
+  same interaction with the repository's frontend-performance skill.
+- Memory growth. Compare the same build, platform, process owner and repeated
+  workload. Attribute footprint with admitted Provider evidence and a
+  disposable profile.
+- SQLite contention. Check complete per-pool markers, lock hold and wait,
+  pool use, pump phases and fingerprint rankings in the same interval.
+  See `docs/design/sqlite-lock-observability.md`.
+- Tunnel stall. Follow dispatch and backpressure at the actual execution
+  placement. Check heartbeat coverage and clocks before assigning hop delay.
 
-Use an isolated worktree and representative data, not production mutation.
-Read the repository's frontend-performance skill and relevant budget/UX
-contracts. Run `just desktop-perf-profile` in the pinned Nix shell when
-appropriate, honoring its host-noise gate (loadavg < 4); otherwise use
-targeted unit/browser fixtures. Capture baseline counts and timings, exact
-scenario and environment. Do not compare noisy or mismatched runs.
+Use Clio's repository skill for generic offline reads and the Victoria tools
+for exported series. Keep raw local storage for confirmed reader bugs inside
+host authority. Cite exact queries or references, bounds, build, coverage
+and the evidence that supports each cause.
 
-## Fix and lock
+## Reproduce and verify
 
-Identify the root cause before making a narrow fix. Preserve real interaction
-semantics, including mobile swipe and typing responsiveness. Add a permanent
-deterministic ci-count regression lock (PERF-CI-*) for the affected operation,
-such as render, parse, subscription or request counts. Demonstrate that the
-lock detects the regression and passes with the fix; timing alone is not a
-stable CI guard.
-
-## Verify
-
-Repeat the same fixture and compare before/after evidence. Run
-`nix develop -c env RUST_TEST_THREADS=4 just check-compact`. Integrate the
-latest default branch and rerun verification. Merge and deploy only within
-the authorized task scope and component boundaries, following AGENTS.md.
-Report measured results, test receipts, remaining coverage gaps and actual
-activation receipts; never claim deployment or performance improvement
-without evidence.
+Use isolated data and disposable profiles. Record a fail-before/pass-after
+CI count or Lab regression lock. Run quiet, unprofiled
+`just desktop-perf-profile` in the pinned shell when applicable (loadavg < 4).
+Keep physical iOS/macOS WebKit evidence separate. Run
+`nix develop -c just check-compact` on the exact integrated commit. Follow
+AGENTS.md for release authority and component boundaries. Report results,
+coverage gaps and verified receipts.

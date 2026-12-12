@@ -218,7 +218,7 @@ export async function renderDesktopSidebarPreview(movePick = false, peekExample 
                         <DesktopNavigator
                           {...props}
                           desktop
-                          onCreate={(kind) => commands.push(`create:${kind}`)}
+                          onCreate={() => commands.push("create:session")}
                         />
                       </Stack>
                       {(movePick || peekExample) && (

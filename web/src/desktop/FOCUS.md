@@ -699,10 +699,10 @@ compact decision shell. Do not replay a sent request after a lost reply.
 
 ### Create
 
-**Desktop entry points.** The sidebar header carries a command-menu chip
-`[+ ▾ ␣N]` (dropdown caret) next to Filter. `␣N` (or a click) opens "New in <folder>": Session
-`S`, Draft `D`, Folder `F`, Remote browser `B` — an unordered set, so
-mnemonic letters, and `␣NS` is one motion. The new item lands in the folder
+**Desktop entry points.** The sidebar header carries a plain action chip
+`[+ ␣N]` (no dropdown caret) next to Filter. `␣N` (or a click) opens the
+Create dialog directly on its Session form; Folder is picked from the
+dialog's Type tabs. The new item lands in the folder
 under the sidebar cursor, else the focused folder, else the first. Each
 folder header also has a ghost row action `+` (new session in that folder),
 shown on hover and while the cursor is inside the folder.

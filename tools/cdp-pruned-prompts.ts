@@ -101,23 +101,11 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(report) }
       await writeFile(join(out, `${theme}-sidebar${stage}.png`), Buffer.from(shot.data, "base64"));
     };
     await capture("");
-    await sidebar.evaluate(`document.querySelector('[data-ui-choice-menu="Create"]').click()`);
-    await Bun.sleep(350);
-    const choices = await sidebar.evaluate<string[]>(
-      `Array.from(document.querySelectorAll('[data-ui-choice-menu-popup="Create"] [role="menuitem"]'), row => row.textContent)`,
+    const createMenus = await sidebar.evaluate<number>(
+      `document.querySelectorAll('[data-ui-choice-menu="Create"]').length`,
     );
-    if (
-      choices.length !== 2 ||
-      !choices.some((label) => label.includes("Session")) ||
-      !choices.some((label) => label.includes("Folder")) ||
-      choices.some((label) => /draft/i.test(label))
-    ) {
-      throw new Error(`Unexpected Sidebar Create options: ${JSON.stringify(choices)}`);
-    }
-    await capture("-create");
-    await sidebar.evaluate(
-      `Array.from(document.querySelectorAll('[data-ui-choice-menu-popup="Create"] [role="menuitem"]')).find(row => row.textContent.includes('Session')).click()`,
-    );
+    if (createMenus !== 0) throw new Error("Sidebar Create must not open a dropdown");
+    await sidebar.evaluate(`document.querySelector('[data-desktop-create] button').click()`);
     await Bun.sleep(250);
     if (
       !(await sidebar.evaluate<boolean>("__sidebarFixture.commands.includes('create:session')"))
@@ -132,7 +120,7 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(report) }
     if (mobileDraftActions) throw new Error("Mobile Sidebar contains a retired action");
     await capture("-mobile");
     console.log(
-      JSON.stringify({ theme, surface: "sidebar", browser: sidebar.browser, ok: true, choices }),
+      JSON.stringify({ theme, surface: "sidebar", browser: sidebar.browser, ok: true }),
     );
   } finally {
     await sidebar.close();

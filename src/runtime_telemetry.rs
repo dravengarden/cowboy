@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
-use sha2::{Digest as _, Sha256};
+pub use crate::trace_evidence::owner_hash;
+use crate::trace_evidence::{LocalTraceScope, TraceSession};
 
 use crate::runtime_trace::{
     MAX_AGE, Outcome, SpanRecord, SpanTimer, Stage, TraceCarrier, TraceContext,
@@ -20,6 +21,7 @@ struct Entry {
     seen: HashSet<String>,
     finished: bool,
     born: Instant,
+    scope: Option<TraceSession>,
 }
 
 #[derive(Default)]
@@ -40,6 +42,31 @@ impl RuntimeTelemetry {
         session: &str,
         cmid: &str,
         parent: &TraceContext,
+    ) {
+        self.bind_with_scope(principal, machine, session, cmid, parent, None);
+    }
+
+    pub fn bind_scoped(
+        &mut self,
+        principal: &str,
+        scope: TraceSession,
+        cmid: &str,
+        parent: &TraceContext,
+    ) {
+        let (machine, session) = (scope.execution_machine.clone(), scope.session_id.clone());
+        if scope.owner_hash == owner_hash(principal) {
+            self.bind_with_scope(principal, &machine, &session, cmid, parent, Some(scope));
+        }
+    }
+
+    fn bind_with_scope(
+        &mut self,
+        principal: &str,
+        machine: &str,
+        session: &str,
+        cmid: &str,
+        parent: &TraceContext,
+        scope: Option<TraceSession>,
     ) {
         self.prune();
         if !parent.valid()
@@ -84,6 +111,7 @@ impl RuntimeTelemetry {
                 seen: HashSet::new(),
                 finished: false,
                 born: Instant::now(),
+                scope,
             },
         );
     }
@@ -141,12 +169,6 @@ impl RuntimeTelemetry {
         {
             return None;
         }
-        let now = crate::runtime_trace::now_ns();
-        if record.started_ns < now.saturating_sub(7 * 86_400_000_000_000)
-            || record.started_ns + record.duration_ns > now.saturating_add(300_000_000_000)
-        {
-            return None;
-        }
         let entry = self.entries.get_mut(&record.context.correlation_id)?;
         if entry.machine != machine
             || entry.session != session
@@ -160,10 +182,23 @@ impl RuntimeTelemetry {
             || (record.stage == Stage::WorkerQueue && record.outcome != Outcome::Ok);
         Some(entry.owner.clone())
     }
-}
 
-pub fn owner_hash(principal: &str) -> String {
-    format!("{:x}", Sha256::digest(principal.as_bytes()))
+    /// Read only after the existing span/correlation admission succeeds.
+    pub(crate) fn local_scope(
+        &self,
+        record: &SpanRecord,
+        emitter_machine: Option<&str>,
+    ) -> Option<LocalTraceScope> {
+        let entry = self.entries.get(&record.context.correlation_id)?;
+        if entry.born.elapsed() > MAX_AGE || entry.parent.trace_id() != record.context.trace_id() {
+            return None;
+        }
+        Some(LocalTraceScope {
+            session: entry.scope.clone()?,
+            correlation_key: owner_hash(&record.context.correlation_id),
+            emitter_machine: emitter_machine.map(str::to_owned),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -202,11 +237,6 @@ mod tests {
         forged.context.traceparent =
             "00-44444444444444444444444444444444-5555555555555555-01".into();
         assert!(traces.accept("machine", "session", &forged).is_none());
-        let mut skewed = record.clone();
-        skewed.started_ns = crate::runtime_trace::now_ns() + 600_000_000_000;
-        assert!(traces.accept("machine", "session", &skewed).is_none());
-        skewed.started_ns = crate::runtime_trace::now_ns() - 8 * 86_400_000_000_000;
-        assert!(traces.accept("machine", "session", &skewed).is_none());
         assert_eq!(traces.accept("machine", "session", &record), Some(owner));
         assert!(traces.accept("machine", "session", &record).is_none());
         assert!(traces.delivery(&carrier.context, Outcome::Ok).is_some());
@@ -223,6 +253,31 @@ mod tests {
             .finish(Outcome::Ok)
             .unwrap();
         assert!(traces.accept("machine", "session", &extra).is_none());
+    }
+
+    #[test]
+    fn skewed_owned_spans_retain_duration_without_widening_legacy_export() {
+        let parent =
+            TraceContext::from_browser("00-11111111111111111111111111111111-2222222222222222-01")
+                .unwrap();
+        let mut traces = RuntimeTelemetry::default();
+        traces.bind("owner", "machine", "session", "cmid", &parent);
+        let (_, _, carrier) = traces.dispatch("session", "cmid").unwrap();
+        let now = crate::runtime_trace::now_ns();
+        for started in [now + 600_000_000_000, now - 8 * 86_400_000_000_000] {
+            let mut span = SpanTimer::start(&carrier.context, Stage::WorkerPrompt)
+                .unwrap()
+                .finish(Outcome::Ok)
+                .unwrap();
+            span.started_ns = started;
+            assert!(!crate::trace_evidence::legacy_export_allows_time(
+                span.started_ns,
+                span.duration_ns,
+                now
+            ));
+            assert!(traces.accept("machine", "session", &span).is_some());
+            assert!(traces.accept("machine", "session", &span).is_none());
+        }
     }
 
     #[test]

@@ -54,6 +54,7 @@
     "api_observability_incidents": "diagnostics.incidents",
     "evals::health::api_evals_health": "evals.health",
     "api_observability_overview": "diagnostics.observability_overview",
+    "api_observability_perf": "diagnostics.perf",
     "api_signal_digest": "diagnostics.signal_digest",
     "api_signal_triage": "diagnostics.signal_triage",
     "api_observability_ui_anomalies": "diagnostics.ui_anomalies",

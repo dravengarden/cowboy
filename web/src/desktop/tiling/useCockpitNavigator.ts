@@ -6,11 +6,10 @@ import { buildSessionTree, displayedSessionOrder } from "../../sessionTree";
 import { liveDrafts } from "../../trashModel";
 import { NO_COLLAPSED_FOLDERS } from "../../SessionList";
 import { sessionsRailGroups } from "../sessionsRailGroups";
-import type { NavigatorCreateKind } from "../sidebar/DesktopCreateMenu";
 import { useStageFleetSnapshot } from "./stageFleet";
 import { useDesktopStage } from "./stageContext";
 
-export function useCockpitNavigator(onNew: () => void) {
+export function useCockpitNavigator() {
   const stage = useDesktopStage();
   const { railFolders, railTrashFolders, workspaceOrder } = useAppRailFolderSlice();
   const pinnedDocs = usePinnedDocLibrary();
@@ -37,19 +36,5 @@ export function useCockpitNavigator(onNew: () => void) {
     railTrashFolders,
     workspaceOrder, pinnedDocs,
   ]);
-  function create(kind: NavigatorCreateKind) {
-    if (kind === "session") onNew();
-    else if (kind === "folder") {
-      stage.revealSidebar("workspace");
-      requestAnimationFrame(() =>
-        document.querySelector("[data-desktop-region='sessions.list'] ul")?.dispatchEvent(
-          new CustomEvent("cowboy:desktop-folders", {
-            cancelable: true,
-            detail: { action: "newFolder", row: null },
-          }),
-        ),
-      );
-    }
-  }
-  return { groups, create };
+  return { groups };
 }
