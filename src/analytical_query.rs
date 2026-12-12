@@ -6,6 +6,48 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeSet;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stat {
+    #[default]
+    P95,
+    Count,
+    Sum,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct Window {
+    pub from_ms: i64,
+    pub to_ms: i64,
+}
+
+impl Window {
+    pub(crate) fn contains(self, observed_ms: i64) -> bool {
+        (self.from_ms..self.to_ms).contains(&observed_ms)
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub(crate) struct Filters {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) build: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) engine: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) surface: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) platform: Vec<String>,
+}
+
+impl Filters {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.build.is_empty()
+            && self.engine.is_empty()
+            && self.surface.is_empty()
+            && self.platform.is_empty()
+    }
+}
+
 pub const MIN_WINDOW_MS: i64 = 5 * 60_000;
 pub const MAX_WINDOW_MS: i64 = 30 * 24 * 3_600_000;
 pub const MIN_RANGE_MS: i64 = 60_000;
@@ -78,6 +120,14 @@ impl ResolvedTimeRange {
 
 impl TimeRangeQuery<'_> {
     pub fn resolve(self, now_ms: i64) -> Result<ResolvedTimeRange, &'static str> {
+        self.resolve_with_minimum(now_ms, MIN_WINDOW_MS)
+    }
+
+    pub(crate) fn resolve_with_minimum(
+        self,
+        now_ms: i64,
+        minimum_window_ms: i64,
+    ) -> Result<ResolvedTimeRange, &'static str> {
         if self.window.is_some() && (self.from_ms.is_some() || self.to_ms.is_some()) {
             return Err("pass either window (<N>(m|h|d), 5m..30d) or from_ms/to_ms, not both");
         }
@@ -96,7 +146,7 @@ impl TimeRangeQuery<'_> {
             return Err("to_ms requires from_ms");
         }
         let window = self.window.unwrap_or("24h");
-        let duration = parse_window(window)?;
+        let duration = parse_window(window, minimum_window_ms)?;
         let canonical = match duration {
             HOUR => "1h".into(),
             DAY => "24h".into(),
@@ -164,25 +214,30 @@ fn parse_epoch(raw: &str) -> Result<i64, &'static str> {
     raw.parse().map_err(|_| EPOCH_ERROR)
 }
 
-fn parse_window(raw: &str) -> Result<i64, &'static str> {
+fn parse_window(raw: &str, minimum: i64) -> Result<i64, &'static str> {
+    let error = if minimum == MIN_WINDOW_MS {
+        WINDOW_ERROR
+    } else {
+        "window must be <N>(m|h|d) between 1m and 30d"
+    };
     let unit = match raw.as_bytes().last() {
         Some(b'm') => 60_000,
         Some(b'h') => HOUR,
         Some(b'd') => DAY,
-        _ => return Err(WINDOW_ERROR),
+        _ => return Err(error),
     };
     let digits = &raw[..raw.len() - 1];
     if !digits.starts_with(|c: char| ('1'..='9').contains(&c))
         || !digits.bytes().all(|b| b.is_ascii_digit())
     {
-        return Err(WINDOW_ERROR);
+        return Err(error);
     }
     digits
         .parse::<i64>()
         .ok()
         .and_then(|n| n.checked_mul(unit))
-        .filter(|n| (MIN_WINDOW_MS..=MAX_WINDOW_MS).contains(n))
-        .ok_or(WINDOW_ERROR)
+        .filter(|n| (minimum..=MAX_WINDOW_MS).contains(n))
+        .ok_or(error)
 }
 
 fn trend_bucket_ms(duration: i64) -> i64 {
@@ -293,7 +348,7 @@ pub fn encode_cursor(cursor: &impl Serialize) -> String {
     URL_SAFE_NO_PAD.encode(serde_json::to_vec(cursor).expect("closed analytical cursor"))
 }
 
-pub const OVERVIEW_QUERY_FIELDS: &str = "expected window or from_ms/to_ms, surface, engine, operation, milestone, build, budget_status, include_trends, refresh";
+pub const OVERVIEW_QUERY_FIELDS: &str = "expected window or from_ms/to_ms, surface, engine, operation, milestone, build, budget_status, include_trends, refresh, memory_schema";
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -309,6 +364,7 @@ pub struct OverviewQuery {
     pub budget_status: Option<String>,
     pub include_trends: bool,
     pub refresh: bool,
+    pub memory_schema: Option<u8>,
 }
 
 pub(crate) const BUDGET_STATUSES: &[&str] = &[
@@ -342,6 +398,7 @@ pub struct ResolvedOverviewQuery {
     pub filters: OverviewFilters,
     pub include_trends: bool,
     pub refresh: bool,
+    pub memory_schema: crate::memory_observability::MemorySchema,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -371,6 +428,7 @@ impl ResolvedOverviewQuery {
 impl OverviewQuery {
     pub fn resolve(&self, now: i64) -> Result<ResolvedOverviewQuery, &'static str> {
         Ok(ResolvedOverviewQuery {
+            memory_schema: crate::memory_observability::MemorySchema::resolve(self.memory_schema)?,
             range: TimeRangeQuery {
                 window: self.window.as_deref(),
                 from_ms: self.from_ms.as_deref(),

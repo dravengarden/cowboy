@@ -182,10 +182,23 @@ pub async fn api_admin_create_account(
 pub async fn api_admin_overview(
     State(state): State<ProductAuthState>,
     headers: HeaderMap,
+    query: Result<
+        Query<cowboy::memory_observability::MemorySchemaQuery>,
+        axum::extract::rejection::QueryRejection,
+    >,
 ) -> Response {
     if let Err(status) = require_admin(&state, &headers, crate::admin::AdminRole::Viewer) {
         return status.into_response();
     }
+    use cowboy::memory_observability::{MEMORY_SCHEMA_ERROR, MemorySchema, ProviderMemoryState};
+    let schema = query
+        .map_err(|_| MEMORY_SCHEMA_ERROR)
+        .and_then(|Query(query)| MemorySchema::resolve(query.memory_schema));
+    let (daemon_rss_bytes, memory) = match schema {
+        Ok(MemorySchema::Legacy) => (Some(daemon_memory().rss_bytes), None),
+        Ok(MemorySchema::Provider) => (None, Some(ProviderMemoryState::NOT_INSTALLED)),
+        Err(error) => return (StatusCode::BAD_REQUEST, error).into_response(),
+    };
     let healthy = match &state.runtime_health {
         Some(health) => {
             health.is_healthy(state.store.is_some())
@@ -229,7 +242,8 @@ pub async fn api_admin_overview(
         sessions_live: state.hub.session_list().len(),
         sessions_deleted,
         events_rows,
-        daemon_rss_bytes: daemon_memory().rss_bytes,
+        daemon_rss_bytes,
+        memory,
         runtime_workers,
         runtime_busy_workers,
         registration: registration_policy(&state.hub).public_view(),

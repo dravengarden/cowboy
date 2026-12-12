@@ -532,7 +532,9 @@ pub struct AdminOverview {
     pub sessions_live: usize,
     pub sessions_deleted: i64,
     pub events_rows: i64,
-    pub daemon_rss_bytes: u64,
+    pub daemon_rss_bytes: Option<u64>,
+    #[serde(flatten)]
+    pub memory: Option<cowboy::memory_observability::ProviderMemoryState>,
     pub runtime_workers: usize,
     pub runtime_busy_workers: usize,
     pub registration: crate::admin::RegistrationPolicyView,

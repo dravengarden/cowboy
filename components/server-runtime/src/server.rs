@@ -724,14 +724,8 @@ pub struct Metrics {
     pub sessions_live: usize,
     /// sessions soft-deleted, awaiting the 3-day purge.
     pub sessions_deleted: i64,
-    /// daemon resident memory (bytes), excluding agent subprocesses.
-    pub daemon_rss_bytes: u64,
-    /// lifetime high-water RSS for the daemon process (bytes).
-    pub daemon_rss_peak_bytes: u64,
-    /// Current memory charged to the complete Cowboy service cgroup (bytes).
-    pub cgroup_memory_bytes: u64,
-    /// Lifetime high-water memory for the complete service cgroup (bytes).
-    pub cgroup_memory_peak_bytes: u64,
+    #[serde(flatten)]
+    pub memory: crate::memory_observability::RuntimeMemoryFields,
     pub persistence_pending: usize,
     pub persistence_pending_bytes: usize,
     pub persistence_dropped: u64,

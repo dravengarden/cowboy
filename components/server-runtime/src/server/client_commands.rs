@@ -1,6 +1,8 @@
 //! The Inbound command steps that handle_command dispatches to: admission
 //! refusal, field extraction, and the larger per-command bodies.
 
+mod trace;
+
 use super::*;
 use std::ops::ControlFlow;
 
@@ -310,19 +312,13 @@ pub fn submit_command(
         }
         // Only an authorized, exact session can create runtime correlation
         // authority. The ephemeral key never enters durable queue rows.
-        if let (Some(trace), Some(cmid), Some(info)) = (
-            command_trace,
+        trace::bind_submit_trace(
+            state,
+            principal,
+            &session_id,
             cmid.as_deref(),
-            state.hub.session_info(&session_id),
-        ) {
-            state.observability.bind_runtime_trace(
-                &principal.user_id,
-                &info.meta.machine_id,
-                &session_id,
-                cmid,
-                trace,
-            );
-        }
+            command_trace,
+        );
         if wrap_up {
             return submit_wrap_up_command(
                 state,

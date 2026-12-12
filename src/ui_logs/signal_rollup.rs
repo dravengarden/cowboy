@@ -217,6 +217,7 @@ pub fn read_daily_signals(dir: &Path, from: i64, to: i64) -> Result<DailySignals
         owner: None,
         filter: &filter,
         until: Instant::now() + READ_TIME,
+        limits: super::UiReadLimits::default(),
         bytes: 0,
         lines: 0,
         codes: BTreeMap::new(),

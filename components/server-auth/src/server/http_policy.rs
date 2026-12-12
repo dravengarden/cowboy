@@ -129,6 +129,7 @@ fn operator_diagnostics(path: &str) -> bool {
             | "/api/logs"
             | "/api/observability/incidents"
             | "/api/observability/overview"
+            | "/api/observability/perf"
             | "/api/evals/health"
             | "/api/observability/ui-anomalies"
             | "/api/observability/signal-digest"

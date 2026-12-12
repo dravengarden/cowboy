@@ -2,6 +2,8 @@
 //! usage broadcast.
 
 use super::*;
+mod perf;
+pub use perf::api_observability_perf;
 
 pub async fn healthz(State(state): State<Arc<AppState>>) -> Response {
     if !state.runtime_health.is_healthy(state.store.is_some()) {
@@ -38,7 +40,22 @@ pub async fn version(State(state): State<Arc<AppState>>) -> Response {
     }
 }
 
-pub async fn api_metrics(State(state): State<Arc<AppState>>) -> Response {
+pub async fn api_metrics(
+    State(state): State<Arc<AppState>>,
+    query: Result<
+        Query<crate::memory_observability::MemorySchemaQuery>,
+        axum::extract::rejection::QueryRejection,
+    >,
+) -> Response {
+    use crate::memory_observability::{MEMORY_SCHEMA_ERROR, MemorySchema, RuntimeMemoryFields};
+    let Ok(Query(query)) = query else {
+        return analytical_bad_request(MEMORY_SCHEMA_ERROR);
+    };
+    let memory = match MemorySchema::resolve(query.memory_schema) {
+        Ok(MemorySchema::Provider) => RuntimeMemoryFields::not_installed(),
+        Ok(MemorySchema::Legacy) => legacy_service_memory(),
+        Err(error) => return analytical_bad_request(error),
+    };
     let sessions_live = state.hub.session_list().len();
     let (db_bytes, events_rows, sessions_deleted) = match &state.store {
         Some(s) => s.observed_storage_metrics().await.unwrap_or((0, 0, 0)),
@@ -46,62 +63,80 @@ pub async fn api_metrics(State(state): State<Arc<AppState>>) -> Response {
     };
     let runtime = state.runtime_router.stats();
     let code_cache = state.code.code_cache.metrics();
-    let daemon_memory = daemon_memory();
-    let cgroup_memory = crate::memory_observability::own_cgroup_memory().unwrap_or_default();
     let hub_memory = state.hub.memory_stats();
-    Json(Metrics {
-        db_bytes,
-        events_rows,
-        sessions_live,
-        sessions_deleted,
-        daemon_rss_bytes: daemon_memory.rss_bytes,
-        daemon_rss_peak_bytes: daemon_memory.rss_peak_bytes,
-        cgroup_memory_bytes: cgroup_memory.current_bytes,
-        cgroup_memory_peak_bytes: cgroup_memory.peak_bytes,
-        persistence_pending: state.persistence_health.as_ref().map_or(0, |h| h.pending()),
-        persistence_pending_bytes: state
-            .persistence_health
-            .as_ref()
-            .map_or(0, |h| h.pending_bytes()),
-        persistence_dropped: state.persistence_health.as_ref().map_or(0, |h| h.dropped()),
-        persistence_failed_batches: state
-            .persistence_health
-            .as_ref()
-            .map_or(0, |h| h.failed_batches()),
-        persistence_last_error: state
-            .persistence_health
-            .as_ref()
-            .and_then(|h| h.last_error()),
-        runtime_connected: state.runtime_router.has_connected_runtime(),
-        runtime_workers: runtime.workers,
-        runtime_busy_workers: runtime.busy_workers,
-        runtime_draining_workers: runtime.draining_workers,
-        runtime_handoff_workers: runtime.handoff_workers,
-        runtime_pending_commands: runtime.pending_commands,
-        code_cache_bytes: code_cache.bytes,
-        code_cache_hits: code_cache.hits,
-        code_cache_misses: code_cache.misses,
-        code_cache_evictions: code_cache.evictions,
-        observability_pending: state.observability.health().pending(),
-        observability_pending_bytes: state.observability.health().pending_bytes(),
-        observability_duplicate_batches: state.observability.health().duplicate_batches(),
-        observability_failed_file_batches: state.observability.health().failed_file_batches(),
-        observability_failed_incident_batches: state
-            .observability
-            .health()
-            .failed_incident_batches(),
-        observability_dropped_export_batches: state.observability.health().dropped_export_batches(),
-        observability_accepted_batches: state.observability.health().accepted_batches(),
-        observability_dropped_batches: state.observability.health().dropped_batches(),
-        observability_failed_log_batches: state.observability.health().failed_log_batches(),
-        observability_failed_metric_batches: state.observability.health().failed_metric_batches(),
-        observability_failed_trace_batches: state.observability.health().failed_trace_batches(),
-        observability_rejected_export_items: state.observability.health().rejected_export_items(),
-        hub_session_count: hub_memory.session_count,
-        hub_hot_log_bytes: hub_memory.hot_log_bytes,
-        hub_broadcast_last_bytes: hub_memory.broadcast_last_bytes,
-    })
-    .into_response()
+    no_store(
+        Json(Metrics {
+            db_bytes,
+            events_rows,
+            sessions_live,
+            sessions_deleted,
+            memory,
+            persistence_pending: state.persistence_health.as_ref().map_or(0, |h| h.pending()),
+            persistence_pending_bytes: state
+                .persistence_health
+                .as_ref()
+                .map_or(0, |h| h.pending_bytes()),
+            persistence_dropped: state.persistence_health.as_ref().map_or(0, |h| h.dropped()),
+            persistence_failed_batches: state
+                .persistence_health
+                .as_ref()
+                .map_or(0, |h| h.failed_batches()),
+            persistence_last_error: state
+                .persistence_health
+                .as_ref()
+                .and_then(|h| h.last_error()),
+            runtime_connected: state.runtime_router.has_connected_runtime(),
+            runtime_workers: runtime.workers,
+            runtime_busy_workers: runtime.busy_workers,
+            runtime_draining_workers: runtime.draining_workers,
+            runtime_handoff_workers: runtime.handoff_workers,
+            runtime_pending_commands: runtime.pending_commands,
+            code_cache_bytes: code_cache.bytes,
+            code_cache_hits: code_cache.hits,
+            code_cache_misses: code_cache.misses,
+            code_cache_evictions: code_cache.evictions,
+            observability_pending: state.observability.health().pending(),
+            observability_pending_bytes: state.observability.health().pending_bytes(),
+            observability_duplicate_batches: state.observability.health().duplicate_batches(),
+            observability_failed_file_batches: state.observability.health().failed_file_batches(),
+            observability_failed_incident_batches: state
+                .observability
+                .health()
+                .failed_incident_batches(),
+            observability_dropped_export_batches: state
+                .observability
+                .health()
+                .dropped_export_batches(),
+            observability_accepted_batches: state.observability.health().accepted_batches(),
+            observability_dropped_batches: state.observability.health().dropped_batches(),
+            observability_failed_log_batches: state.observability.health().failed_log_batches(),
+            observability_failed_metric_batches: state
+                .observability
+                .health()
+                .failed_metric_batches(),
+            observability_failed_trace_batches: state.observability.health().failed_trace_batches(),
+            observability_rejected_export_items: state
+                .observability
+                .health()
+                .rejected_export_items(),
+            hub_session_count: hub_memory.session_count,
+            hub_hot_log_bytes: hub_memory.hot_log_bytes,
+            hub_broadcast_last_bytes: hub_memory.broadcast_last_bytes,
+        })
+        .into_response(),
+    )
+}
+
+fn legacy_service_memory() -> crate::memory_observability::RuntimeMemoryFields {
+    let daemon = daemon_memory();
+    let cgroup = crate::memory_observability::own_cgroup_memory().unwrap_or_default();
+    crate::memory_observability::RuntimeMemoryFields {
+        daemon_rss_bytes: Some(daemon.rss_bytes),
+        daemon_rss_peak_bytes: Some(daemon.rss_peak_bytes),
+        cgroup_memory_bytes: Some(cgroup.current_bytes),
+        cgroup_memory_peak_bytes: Some(cgroup.peak_bytes),
+        provider: None,
+    }
 }
 
 pub async fn api_observability_batch(
@@ -916,6 +951,38 @@ mod analytical_tests {
                     .any(|row| row["domain"] == "signals")
             );
         }
+    }
+
+    #[tokio::test]
+    async fn negotiated_memory_projection_keeps_operational_metrics_without_a_provider() {
+        let fixture = super::super::peer_notices::tests::fixture().await;
+        let app = Router::new()
+            .route("/api/metrics", get(api_metrics))
+            .route(
+                "/api/observability/overview",
+                get(api_observability_overview),
+            )
+            .with_state(fixture.state.clone());
+        let get = |path| {
+            let app = app.clone();
+            async move { body(app.oneshot(req(path)).await.unwrap()).await }
+        };
+        let legacy = get("/api/metrics").await;
+        assert!(legacy["daemon_rss_bytes"].is_number());
+        assert!(legacy.get("memory_schema").is_none());
+        let modern = get("/api/metrics?memory_schema=2").await;
+        assert_eq!(modern["memory_schema"], 2);
+        assert_eq!(modern["memory_availability"], "not_installed");
+        assert_eq!(modern["cgroup_peak_source"], "unavailable");
+        assert!(modern["daemon_rss_bytes"].is_null());
+        assert!(modern["cgroup_memory_peak_bytes"].is_null());
+        assert!(modern["sessions_live"].is_number());
+        assert!(modern["events_rows"].is_number());
+        let overview = get("/api/observability/overview?window=1h&memory_schema=2").await;
+        assert_eq!(overview["storage"]["runtime"]["memory_schema"], 2);
+        assert!(overview["storage"]["runtime"]["daemon_rss_bytes"].is_null());
+        let legacy = get("/api/observability/overview?window=1h").await;
+        assert!(legacy["storage"]["runtime"].get("memory_schema").is_none());
     }
 
     #[tokio::test]

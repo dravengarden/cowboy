@@ -1753,6 +1753,11 @@ fn clio_diagnostics_are_read_only_query_envelope_routes() {
             "/api/observability/ui-anomalies",
             json!({"from_ms":1234567,"to_ms":2345678,"domain":"transcript,draft","level":"warning,error","surface":"desktop,mobile,tablet,other","build":"cowboy-v12","code_prefix":"transcript.","trace_id":"s:fixture","cursor":"opaque","limit":30}),
         ),
+        (
+            "diagnostics.perf",
+            "/api/observability/perf",
+            json!({"kind":"series","metric_ids":"cowboy.client.performance.session_switch.duration","from_ms":1234567,"to_ms":2345678,"limit":24}),
+        ),
     ] {
         assert!(!catalog::find(name).unwrap().write);
         let (method, pattern, _) = route(name).unwrap();
@@ -1770,6 +1775,35 @@ fn clio_diagnostics_are_read_only_query_envelope_routes() {
         }
         assert!(super::uri(pattern, &json!({"window":"1h"})).is_err());
     }
+}
+
+#[tokio::test]
+async fn trace_perf_read_checks_access_and_projects_controller_evidence() {
+    use web::capability_exposure::test_support::Fixture;
+    let fixture = Fixture::new(Arc::new(super::super::Bridge)).await;
+    let parent = fixture.add("perf-reader", "codex", false).await;
+    let args = json!({"name":"diagnostics.perf","input":{"query":{"kind":"catalog"}}});
+    fixture.state.hub.set_setting(
+        crate::admin::PERMISSIONS_SETTING.into(),
+        json!({"default_role":"viewer","grants":[]}),
+    );
+    assert_eq!(
+        read(&fixture.state, &parent, "control.read", args.clone())
+            .await
+            .unwrap_err(),
+        "permission_denied"
+    );
+    fixture.state.hub.set_setting(
+        crate::admin::PERMISSIONS_SETTING.into(),
+        json!({"default_role":"operator","grants":[]}),
+    );
+    let result = read(&fixture.state, &parent, "control.read", args)
+        .await
+        .unwrap();
+    let page = &result["page"]["data"];
+    assert_eq!(page["schema"], "matrix.observability.perf/v1");
+    assert_eq!(page["resolved_query"]["kind"], "catalog");
+    assert_eq!(page["providers"][0]["acquisition"], "not_installed");
 }
 
 #[tokio::test]

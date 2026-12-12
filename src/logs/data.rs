@@ -358,7 +358,23 @@ impl Entry {
                     .unwrap_or_default()
             }
             "traces" => {
-                let r = ExportTraceServiceRequest::decode(self.protobuf.as_slice())?;
+                let mut r = ExportTraceServiceRequest::decode(self.protobuf.as_slice())?;
+                let mut stripped = false;
+                for span in r
+                    .resource_spans
+                    .iter_mut()
+                    .flat_map(|resource| &mut resource.scope_spans)
+                    .flat_map(|scope| &mut scope.spans)
+                {
+                    let before = span.attributes.len();
+                    span.attributes.retain(|attribute| {
+                        attribute.key != crate::trace_evidence::LOCAL_TRACE_SCOPE
+                    });
+                    stripped |= span.attributes.len() != before;
+                }
+                if stripped {
+                    self.protobuf = r.encode_to_vec();
+                }
                 r.resource_spans
                     .first()
                     .and_then(|r| {
