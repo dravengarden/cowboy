@@ -304,7 +304,6 @@ export function ComposerWorkspace({
   }, []);
   const { imgSel, setImgSel, closeImgSel, imagePreviewTap, imageDeleteTap } =
     useInlineImageSelection({
-      attachments,
       setAttachments,
       editorRef,
       setMobileKeyboardDismissed,
@@ -590,6 +589,7 @@ export function ComposerWorkspace({
         mobilePromptSuggestion={mobilePromptSuggestion}
         availableCommands={availableCommands}
         queue={queue}
+        inlineAttachments={attachments}
         compactTrayAttachments={compactTrayAttachments}
         removeAttachment={removeAttachment}
         addFiles={addFiles}
@@ -642,6 +642,7 @@ export function ComposerWorkspace({
         setText={setText}
         initialDraftText={initialDraftText}
         messagePlaceholder={messagePlaceholder}
+        inlineAttachments={attachments}
         fullscreenTrayAttachments={fullscreenTrayAttachments}
         removeAttachment={removeAttachment}
         addFiles={addFiles}

@@ -21,7 +21,6 @@ import { useComposerToolbar } from "../composerToolbarConfig";
 import { documentNotice } from "../documents/DocumentNotifications";
 import { trashSessionDraft } from "../documents/sessionDraftTrash";
 import { importantHaptic } from "../haptic";
-import { getInlineAttachment, seedInlineAttachments } from "../inlineImages";
 import { useConfirmEnter } from "../Kbd";
 import { NetworkButton } from "../NetworkActionFeedback";
 import { pendingEditLiveText, pendingRowVisibleText } from "../pendingEditLifecycle";
@@ -248,11 +247,7 @@ function usePendingRowEditModel(props: PendingRowProps) {
   const [committedAttachments, setCommittedAttachments] = useState<Attachment[] | null>(null);
   const seedText = pendingRowVisibleText(message.text, committedText);
   const seedAttachments = committedAttachments ?? message.attachments;
-  const [editAttachments, setEditAttachments] = useState<Attachment[]>(() => {
-    const initial = recoveredEdit?.attachments ?? message.attachments;
-    seedInlineAttachments(initial);
-    return initial;
-  });
+  const [editAttachments, setEditAttachments] = useState<Attachment[]>(recoveredEdit?.attachments ?? message.attachments);
   const editAttachmentsPending = editAttachments.some((attachment) => attachment.pending);
   const [overlayOpen, setOverlayOpen] = useState(false);
   const [confirmDiscardEdit, setConfirmDiscardEdit] = useState(false);
@@ -267,7 +262,7 @@ function usePendingRowEditModel(props: PendingRowProps) {
     const previous = editTextRef.current;
     editTextRef.current = next;
     setEditAttachments((current) =>
-      reconcileDeletedInlineImages(previous, next, current, getInlineAttachment),
+      reconcileDeletedInlineImages(previous, next, current, (overlayEditorRef.current ?? editorRef.current)?.getInlineAttachment),
     );
     setDraft(next);
   };

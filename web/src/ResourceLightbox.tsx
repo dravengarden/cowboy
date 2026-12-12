@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { type GalleryImage } from "@cowboy/app-shell";
 import { ProtectedImageLightbox as ImageLightbox } from "./ProtectedImageLightbox";
 import type { Attachment } from "./attachments";
+import { retainPendingImageUrl } from "./pendingImageUrls";
 
 // Fullscreen preview for a staged/queued attachment. Thin wrapper over the SHARED
 // app-shell ImageLightbox (zoom / pan / swipe-to-dismiss / arrow nav) so the
@@ -18,7 +19,7 @@ import type { Attachment } from "./attachments";
 // remapped into it. `plate={false}`: attachments are screenshots/photos, so no
 // white framing behind them.
 
-type LightboxState = { images: GalleryImage[]; index: number } | null;
+type LightboxState = { images: GalleryImage[]; index: number; releases: (() => void)[] } | null;
 
 let current: LightboxState = null;
 const listeners = new Set<() => void>();
@@ -40,18 +41,21 @@ export function openLightbox(items: Attachment[], clickedIndex: number): void {
   // non-image (filtered out).
   const clicked = items[clickedIndex];
   const found = clicked ? imageItems.indexOf(clicked) : -1;
-  current = { images, index: found >= 0 ? found : 0 };
+  const releases = images.flatMap(({ src }) => retainPendingImageUrl(src) ?? []);
+  current?.releases.forEach((release) => release());
+  current = { images, index: found >= 0 ? found : 0, releases };
   emit();
 }
 
 function close(): void {
+  current?.releases.forEach((release) => release());
   current = null;
   emit();
 }
 
 function setIndex(index: number): void {
   if (!current) return;
-  current = { images: current.images, index };
+  current = { ...current, index };
   emit();
 }
 

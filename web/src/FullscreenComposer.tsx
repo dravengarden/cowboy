@@ -6,6 +6,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import type { Attachment } from "./attachments";
 import { Box, Button, IconButton, Tooltip, useTheme } from "@mui/material";
 import {
   AttachFile,
@@ -58,6 +59,7 @@ import { matchesShortcut, parseShortcut } from "./desktop/commands/shortcut";
 // suppressed by cowboy's Tauri keyboard-bar swizzle; this toolbar replaces it.
 export function FullscreenComposer({
   value,
+  inlineAttachments,
   onChange,
   onSubmit,
   onSaveDraft,
@@ -102,6 +104,7 @@ export function FullscreenComposer({
   commands: () => AvailableCommand[];
   placeholder: string;
   sendable: boolean;
+  inlineAttachments?: readonly Attachment[] | undefined;
   attachmentsSlot?: ReactNode;
   // The SHARED composer editor handle. Must be the same ref the parent's
   // `addFiles`/submit/clear use — else paste-an-image here inserts the inline
@@ -304,6 +307,7 @@ export function FullscreenComposer({
         <PlatformComposerEditor
           ref={editorRef}
           value={seed}
+          inlineAttachments={inlineAttachments}
           // The token-free touch path is a controlled native textarea. Keep its
           // live value separate from CM6's frozen mount seed so typing cannot be
           // reset by the next React render.

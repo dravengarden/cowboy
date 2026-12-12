@@ -1,4 +1,5 @@
 import { clientCause, recordActionFailure, recordActionCompleted } from "./clientFailure";
+import { createPendingImageUrl } from "./pendingImageUrls";
 // Turn a browser `File` (picked from disk or pasted from the clipboard) into an
 // ACP content block the daemon forwards verbatim to the agent. The wire path
 // already exists end-to-end: the composer sends `Inbound::Prompt { content }`
@@ -123,7 +124,7 @@ export function pendingImageAttachment(file: File, id = nextAttachmentId()): Att
     name: file.name || "pasted-image",
     mimeType,
     isImage: true,
-    previewUrl: URL.createObjectURL(file),
+    previewUrl: createPendingImageUrl(file),
     block: { type: "image", data: "", mimeType },
     pending: true,
   };
@@ -489,12 +490,12 @@ export function promoteUnplacedImageTokens(
  * and the eventual prompt regain the same image bytes instead of rendering the
  * token's filename fallback.
  */
-export function reconcileDeletedInlineImages(
+export function reconcileDeletedInlineImages<Owned extends readonly Attachment[]>(
   previousText: string,
   nextText: string,
-  attachments: Attachment[],
+  attachments: Owned,
   recoverAttachment?: (id: string) => Attachment | undefined,
-): Attachment[] {
+): Owned | Attachment[] {
   const previousIds = new Set(
     imageTokensInText(previousText).map((token) => token.id),
   );

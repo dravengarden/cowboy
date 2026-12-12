@@ -1,5 +1,6 @@
 import { apiFetch, apiReadBody } from "./api/httpClient";
 import { networkLoad } from "./networkUiTelemetry";
+import { retainPendingImageUrl } from "./pendingImageUrls";
 /** Native image elements cannot attach authentication headers. This lifetime
  * loads only protected Matrix resources through the authenticated fetch path. */
 export function isProtectedImageSource(source: string): boolean {
@@ -95,7 +96,7 @@ export function setProtectedImageSource(
   const protectedSource = isProtectedImageSource(source);
   if (!protectedSource && !preview?.url) {
     if (remoteImageHost(source) === null) image.src = source;
-    return () => {};
+    return retainPendingImageUrl(source) ?? (() => {});
   }
   if (preview?.url) image.src = preview.url;
   if (!protectedSource && remoteImageHost(source) !== null) return () => {};

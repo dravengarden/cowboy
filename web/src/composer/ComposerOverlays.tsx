@@ -43,6 +43,7 @@ export interface ComposerOverlaysProps {
   setText: (next: string) => void;
   initialDraftText: React.MutableRefObject<string>;
   messagePlaceholder: string;
+  inlineAttachments: readonly Attachment[];
   fullscreenTrayAttachments: Attachment[];
   removeAttachment: (id: string) => void;
   addFiles: (
@@ -117,6 +118,7 @@ function ComposerFullscreenOverlay(props: ComposerOverlaysProps): React.JSX.Elem
           // Mounts fresh on open, seeding from the CURRENT in-progress text (like
           // the edit overlay) so inline text carries in; markdown stays literal.
           value={text}
+          inlineAttachments={props.inlineAttachments}
           onChange={setText}
           onSubmit={(): void => requestDelivery(() => surfaces.setFullscreen(false))}
           sendButtonRef={queueBtnRef}

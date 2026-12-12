@@ -80,6 +80,7 @@ export interface ComposerMobileCardProps {
   mobilePromptSuggestion: string | null;
   availableCommands: AvailableCommand[];
   queue: QueuedMessage[];
+  inlineAttachments: readonly Attachment[];
   compactTrayAttachments: Attachment[];
   removeAttachment: (id: string) => void;
   addFiles: (files: File[], options?: { preserveFocus?: boolean }) => void;
@@ -382,6 +383,7 @@ function ComposerMobileEditorAndExpand(props: ComposerMobileCardProps): React.JS
             ref={editorRef}
             autoFocus={autoFocus}
             value={initialDraftText.current}
+            inlineAttachments={props.inlineAttachments}
             {...(touchInput ? { nativeValue: text } : {})}
             onChange={setText}
             onSubmit={submitAndNotify}

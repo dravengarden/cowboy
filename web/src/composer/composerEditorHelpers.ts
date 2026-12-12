@@ -6,7 +6,12 @@ import type { Attachment } from "../attachments";
 import { createLoadedDesktopVimRuntime } from "../desktop/vim/runtimeLoader";
 import type { VimEscapeState } from "../desktop/vim/vimEscapeOwnership";
 import { deleteEmptyCodeFenceBackward, deleteTokenBackward } from "../fileTokenWidget";
-import { deleteImageTokenBackward } from "../inlineImages";
+import { deleteImageTokenBackward, ensureTrailingImageLine } from "../inlineImages";
+
+export function initialComposerSelection(text: string, position: number | undefined) {
+  if (position === undefined) return undefined;
+  return { selection: { anchor: Math.min(Math.max(0, position), ensureTrailingImageLine(text).length) } };
+}
 
 export interface ComposerEditorSelection {
   anchor: number;
@@ -30,6 +35,7 @@ export interface ComposerEditorHandle {
   insertText: (text: string, selection?: ComposerEditorSelection) => void;
   insertImage: (a: Attachment) => void;
   insertImages: (attachments: Attachment[], selection?: ComposerEditorSelection) => void;
+  getInlineAttachment?: (id: string) => Attachment | undefined;
   refreshImages: () => void;
   deleteImage: (id: string) => void;
   clear: () => void;

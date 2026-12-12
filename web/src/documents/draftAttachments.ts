@@ -4,7 +4,7 @@ import type {
   ComposerEditorHandle,
   ComposerEditorSelection,
 } from "../composer/PlatformComposerEditor";
-import { seedInlineAttachments } from "../inlineImages";
+import { finishInlineImageEncoding } from "../inlineImages";
 import { draftAttachmentsFit } from "./model";
 
 export function attachDraftFiles({
@@ -45,6 +45,10 @@ export function attachDraftFiles({
       const placeholder = pending.find((item) => item.file === file)?.attachment;
       try {
         const attached = await fileToAttachment(file, placeholder?.id);
+        if (placeholder && !attachmentsRef.current.some((a) => a.id === placeholder.id)) {
+          finishInlineImageEncoding([placeholder], [attached]);
+          continue;
+        }
         const next = [...attachmentsRef.current.filter((a) => a.id !== attached.id), attached];
         // Refuse here what the server would refuse on every later save.
         if (!draftAttachmentsFit(next.filter((a) => !a.pending))) {
@@ -55,13 +59,14 @@ export function attachDraftFiles({
           );
         }
         attachmentsRef.current = next;
-        seedInlineAttachments([attached]);
+        if (placeholder) finishInlineImageEncoding([placeholder], [attached]);
         if (mounted.current) {
           setAttachments(attachmentsRef.current);
           editor.current?.refreshImages();
         }
       } catch (cause) {
         if (placeholder) {
+          finishInlineImageEncoding([placeholder], []);
           attachmentsRef.current = attachmentsRef.current.filter((a) => a.id !== placeholder.id);
           editor.current?.deleteImage(placeholder.id);
         }

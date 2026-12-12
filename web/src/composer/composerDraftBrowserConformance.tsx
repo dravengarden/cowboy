@@ -76,6 +76,7 @@ function Prompt(
         live.editor = handle;
       }}
       value={controller.initialText.current}
+      inlineAttachments={controller.attachments}
       onChange={controller.setText}
       onSubmit={() => false}
       sessionId={sessionId}

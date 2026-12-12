@@ -26,11 +26,7 @@ import {
   subscribeDraftRestore,
 } from "../draftStore";
 import { handOffSettledAttachments } from "./draftHandOff";
-import {
-  getInlineAttachment,
-  registerInlineAttachment,
-  seedInlineAttachments,
-} from "../inlineImages";
+import { finishInlineImageEncoding } from "../inlineImages";
 import type {
   ComposerEditorHandle,
   ComposerEditorSelection,
@@ -153,7 +149,6 @@ function addFilesToDraft(
       // replacement is committed in the Paste gesture itself. Stage a local
       // object-URL preview synchronously; encode its ACP bytes afterward.
       const pending = images.map((file) => pendingImageAttachment(file));
-      pending.forEach(registerInlineAttachment);
       setAttachments((previous) => [...previous, ...pending]);
       editorRef.current?.insertImages(pending, options.selection);
       void Promise.allSettled(
@@ -162,7 +157,7 @@ function addFilesToDraft(
         const completed = settled.flatMap((result) =>
           result.status === "fulfilled" ? [result.value] : []
         );
-        completed.forEach(registerInlineAttachment);
+        finishInlineImageEncoding(pending, completed);
         const completedById = new Map(completed.map((item) => [item.id, item]));
         const failed = pending.filter((item) => !completedById.has(item.id));
         failed.forEach((item) => editorRef.current?.deleteImage(item.id));
@@ -170,9 +165,6 @@ function addFilesToDraft(
           settlePendingAttachments(current, pending, completed)
         );
         editorRef.current?.refreshImages();
-        pending.forEach((item) => {
-          if (item.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(item.previewUrl);
-        });
       });
     }
     if (rest.length === 0) return;
@@ -180,7 +172,6 @@ function addFilesToDraft(
   }
   void filesToAttachments(files).then((added) => {
     if (added.length === 0) return;
-    added.forEach(registerInlineAttachment);
     setAttachments((previous) => [...previous, ...added]);
     editorRef.current?.insertImages(added);
     if (options.preserveFocus) {
@@ -234,10 +225,7 @@ export function useComposerDraftController(
       mountedRef.current = false;
     };
   }, []);
-  const [attachments, setAttachmentsState] = useState<Attachment[]>(() => {
-    seedInlineAttachments(seed.attachments);
-    return seed.attachments;
-  });
+  const [attachments, setAttachmentsState] = useState<Attachment[]>(seed.attachments);
 
   // The text is stored on every change, whatever else is still in flight. A
   // pasted image that is still encoding has no bytes to store yet, so it is
@@ -277,17 +265,16 @@ export function useComposerDraftController(
   useEffect(
     () =>
       subscribeDraftRestore(sessionId, (restored) => {
-        seedInlineAttachments(restored.attachments);
         const restoredIds = new Set(restored.attachments.map((attachment) => attachment.id));
+        const held = new Set(attachmentsRef.current.map((attachment) => attachment.id));
         for (const token of imageTokensInText(textRef.current)) {
-          if (!restoredIds.has(token.id) && getInlineAttachment(token.id) === undefined) {
+          if (!restoredIds.has(token.id) && !held.has(token.id)) {
             editorRef.current?.deleteImage(token.id);
           }
         }
         // Adopt what this composer does not hold yet. It may already hold
         // something newer (an image pasted while the bytes were on their way),
         // which must not make the restored ones unsendable.
-        const held = new Set(attachmentsRef.current.map((attachment) => attachment.id));
         const missing = restored.attachments.filter((attachment) => !held.has(attachment.id));
         if (missing.length > 0) setAttachments((current) => [...current, ...missing]);
         editorRef.current?.refreshImages();
@@ -306,7 +293,7 @@ export function useComposerDraftController(
         previous,
         next,
         currentAttachments,
-        getInlineAttachment,
+        editorRef.current?.getInlineAttachment,
       );
       if (reconciled !== currentAttachments) {
         attachmentsRef.current = reconciled;
@@ -330,7 +317,7 @@ export function useComposerDraftController(
     // every surface a session switch can unmount the composer first.
     persistDraft();
     if (mirrorTextInReact) setTextState(next);
-  }, [mirrorTextInReact, persistDraft]);
+  }, [editorRef, mirrorTextInReact, persistDraft]);
 
   useEffect(() => {
     persistDraft();
@@ -350,7 +337,6 @@ export function useComposerDraftController(
   ): Promise<void> =>
     runNativeClipboardImagePaste(request, {
       stage: (pending, selection): void => {
-        pending.forEach(registerInlineAttachment);
         const editor = editorRef.current;
         flushSync(() => {
           setAttachments((previous) => [...previous, ...pending]);
@@ -358,7 +344,7 @@ export function useComposerDraftController(
         });
       },
       settle: (pending, completed): void => {
-        completed.forEach(registerInlineAttachment);
+        finishInlineImageEncoding(pending, completed);
         const completedById = new Map(
           completed.map((attachment) => [attachment.id, attachment]),
         );

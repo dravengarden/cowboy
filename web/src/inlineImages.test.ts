@@ -1,6 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
-import { assertEquals } from "../../tools/test-assert.ts";
+import { history, isolateHistory, redo, undo, undoDepth } from "@codemirror/commands";
+import { EditorState, type StateCommand } from "@codemirror/state";
+import { assertEquals, assertStrictEquals } from "../../tools/test-assert.ts";
+import { type Attachment, pendingImageAttachment } from "./attachments";
+import { finishInlineImageEncoding, getInlineAttachment, inlineImageField, insertInlineAttachments } from "./inlineImages";
+import { retainPendingImageUrl } from "./pendingImageUrls";
 import {
   imageDeletionRange,
   inlineImageInsertion,
@@ -120,27 +125,82 @@ test("image decorations stay an inline token replace without a presentation bran
   assertEquals(source.includes("createInlineImageField"), false);
   assertEquals(source.includes("touchInlineImageField"), false);
   assertEquals(source.includes("tr.reconfigured"), false);
-  assertEquals(source.includes("Facet.define"), false);
   assertEquals(source.includes("inlineImagePresentation"), false);
 });
 
-test("reversible image deletion retains the registry entry for undo", async () => {
-  const source = await readFile(
-    new URL("./inlineImages.ts", import.meta.url), "utf8",
-  );
-  const popoverDelete = source.slice(
-    source.indexOf("export function removeImageTokenById"),
-    source.indexOf("const IMG_BLOCK_RE"),
-  );
-  const backspaceDelete = source.slice(
-    source.indexOf("export function deleteImageTokenBackward"),
-    source.indexOf(
-      "// Stage 1:",
-      source.indexOf("export function deleteImageTokenBackward"),
-    ),
-  );
-  assertEquals(popoverDelete.includes("forgetInlineAttachment"), false);
-  assertEquals(backspaceDelete.includes("forgetInlineAttachment"), false);
+function attachment(id: string): Attachment {
+  return {
+    id, name: "Fixture", mimeType: "image/png", isImage: true,
+    previewUrl: `data:image/png;base64,${id}`,
+    block: { type: "image", data: id, mimeType: "image/png" },
+  };
+}
+
+test("100 delete, Undo and Redo cycles release each retired editor's image ownership", () => {
+  const extensions = [inlineImageField, history({ minDepth: 4 })];
+  let state = EditorState.create({ extensions });
+  const run = (command: StateCommand): boolean =>
+    command({ state, dispatch: (transaction) => { state = transaction.state; } });
+  const isolate = isolateHistory.of("full");
+  for (let cycle = 0; cycle < 100; cycle++) {
+    const image = attachment(`image-${cycle}`);
+    const token = `![Fixture](cowboy-att:${image.id})`;
+    state = state.update({
+      changes: { from: 0, insert: token },
+      effects: insertInlineAttachments([image]),
+      annotations: isolate,
+    }).state;
+    assertStrictEquals(getInlineAttachment(state, image.id), image);
+    assertEquals(getInlineAttachment(EditorState.create({ doc: token, extensions }), image.id), undefined);
+    state = state.update({ changes: { from: 0, to: token.length }, annotations: isolate }).state;
+    assertEquals(getInlineAttachment(state, image.id), undefined);
+    assertEquals(run(undo), true);
+    assertStrictEquals(getInlineAttachment(state, image.id), image);
+    assertEquals(run(redo), true);
+    assertEquals(getInlineAttachment(state, image.id), undefined);
+  }
+  assertEquals(undoDepth(state) <= 24, true);
+  while (run(undo)) {
+    assertEquals(state.doc.toString().includes("cowboy-att:image-0)"), false);
+    assertEquals(getInlineAttachment(state, "image-0"), undefined);
+  }
+});
+
+test("encoding that finishes while the token is deleted updates its existing Undo entry", () => {
+  const image = attachment("late");
+  const pending = { ...image, block: { ...image.block, data: "" }, pending: true };
+  const isolate = isolateHistory.of("full");
+  const token = "![Fixture](cowboy-att:late)";
+  let state = EditorState.create({ extensions: [inlineImageField, history()] }).update({
+    changes: { from: 0, insert: token },
+    effects: insertInlineAttachments([pending]),
+    annotations: isolate,
+  }).state;
+  state = state.update({ changes: { from: 0, to: token.length }, annotations: isolate }).state;
+  finishInlineImageEncoding([pending], [image]);
+  assertEquals(getInlineAttachment(state, image.id), undefined);
+  assertEquals(undo({ state, dispatch: (transaction) => { state = transaction.state; } }), true);
+  assertEquals(state.doc.toString(), token);
+  assertStrictEquals(getInlineAttachment(state, image.id), image);
+});
+
+test("completed pasted blobs release after every mounted consumer retires", async () => {
+  for (let cycle = 0; cycle < 100; cycle++) {
+    const pending = pendingImageAttachment(new File(["preview"], "fixture.png", { type: "image/png" }));
+    const source = pending.previewUrl!;
+    const releaseThumbnail = retainPendingImageUrl(source)!;
+    const releaseLightbox = retainPendingImageUrl(source)!;
+    try {
+      finishInlineImageEncoding([pending], [attachment(pending.id)]);
+      releaseThumbnail();
+      releaseThumbnail();
+      assertEquals(await (await fetch(source)).text(), "preview");
+    } finally {
+      releaseThumbnail();
+      releaseLightbox();
+    }
+    assertEquals(await fetch(source).then(() => true, () => false), false);
+  }
 });
 
 test("image deletion maps carets before, inside, and after the removed block", () => {

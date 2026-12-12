@@ -144,7 +144,8 @@ test("pending inline images open the lightbox instead of starting an edit", () =
   // Activation is on click: a mouse-press open put the lightbox under the
   // pointer and the release dismissed it as a backdrop tap (Desktop).
   assertEquals(inlineImagesSource.includes("if (readOnly) return;"), true);
-  assertEquals(inlineImagesSource.includes("if (readOnly) activateReadOnlyPreview();"), true);
+  assertEquals(inlineImagesSource.includes("if (readOnly) activatePreview();"), true);
+  assertEquals(inlineImagesSource.includes("getInlineImageElementAttachment(img)"), true);
 });
 
 test("pending edit surfaces retain previews for attachments without inline tokens", () => {

@@ -95,7 +95,7 @@ test("tool UI selection uses fill instead of purple leading rails", () => {
 
 test("MessagePreview renders cowboy-att tokens as composer inline images", () => {
   assert(previewSource.includes("inlineImageField"));
-  assert(previewSource.includes("seedInlineAttachments(attachments)"));
+  assert(previewSource.includes("useInlineAttachmentSeed(attachments)"));
   assertEquals(previewSource.includes("compactForPreview(stripImageTokens(text))"), false);
 });
 

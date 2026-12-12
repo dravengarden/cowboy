@@ -7,7 +7,7 @@ import { BrowserProductTheme } from "../../browserProductTheme";
 import type { ComposerEditorHandle } from "../../ComposerEditor";
 import { PlatformComposerEditor } from "../../composer/PlatformComposerEditor";
 import { IME_COMPOSITION_END_HOLD_MS } from "../../imeKey";
-import { forgetInlineAttachment, registerInlineAttachment } from "../../inlineImages";
+import type { Attachment } from "../../attachments";
 import { SurfaceScope } from "../../surface/SurfaceProfile";
 import {
   getVimConfigSource,
@@ -255,14 +255,14 @@ export async function runComposerImeBrowserConformance(): Promise<string[]> {
   const originalConfig = getVimConfigSource();
   setVimSetting(true);
   setVimConfigSource(DEFAULT_VIM_CONFIG_SOURCE);
-  registerInlineAttachment({
+  const image: Attachment = {
     id: IMAGE_ID,
     name: "image",
     mimeType: "image/png",
     isImage: true,
     previewUrl: `data:image/png;base64,${IMAGE_DATA}`,
     block: { type: "image", data: IMAGE_DATA, mimeType: "image/png" },
-  });
+  };
   try {
     await pause(IME_COMPOSITION_END_HOLD_MS);
     flushSync(() =>
@@ -289,6 +289,7 @@ export async function runComposerImeBrowserConformance(): Promise<string[]> {
                   <PlatformComposerEditor
                     ref={editor}
                     value={PREFIX + SUFFIX}
+                    inlineAttachments={[image]}
                     onChange={() => {}}
                     vim
                     borderless
@@ -336,7 +337,6 @@ export async function runComposerImeBrowserConformance(): Promise<string[]> {
     root.unmount();
     container.remove();
     globalThis.matchMedia = matchMedia;
-    forgetInlineAttachment(IMAGE_ID);
     clearImeStatus();
     clearNativeCompositionHold();
     setVimConfigSource(originalConfig);

@@ -217,6 +217,7 @@ function DesktopWorkbenchCanvas(props: ComposerDesktopWorkbenchProps): React.JSX
         sx={{ display: "flex", flexDirection: "column", minHeight: 0, flex: 1 }}
       >
         <PlatformComposerEditor
+          inlineAttachments={props.attachments}
           ref={editorRef}
           autoFocus={autoFocus}
           value={initialDraftText.current}

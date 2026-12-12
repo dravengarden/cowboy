@@ -143,6 +143,7 @@ function PendingRowFullscreenEdit({
     <FullscreenComposer
       editorRef={props.overlayEditorRef}
       value={props.draft}
+      inlineAttachments={props.editAttachments}
       onChange={props.updateEditDraft}
       onSubmit={(): void => {
         if (props.touchInput) {
@@ -379,6 +380,7 @@ function PendingRowInlineEditorSurface({
       <PlatformComposerEditor
         ref={props.editorRef}
         value={props.draft}
+        inlineAttachments={props.editAttachments}
         borderless
         {...(props.touchInput ? { endInset: 36 } : {})}
         vim={props.touchInput ? false : props.vim}

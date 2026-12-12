@@ -8,18 +8,16 @@ import { dismissMobileSoftwareKeyboard, releaseMobileComposerFocus, noteMobileKe
 import { isImeKeyEvent } from "./imeKey";
 import { openLightbox } from "./ResourceLightbox";
 import { type Attachment } from "./attachments";
-import { getInlineAttachment, setImageTapHandler } from "./inlineImages";
+import { getInlineImageElementAttachment, setImageTapHandler } from "./inlineImages";
 import { useReliableTouchTap } from "./useReliableTouchTap";
 
 /** Inline-image selection popover. Tapping an inline image opens a small
  *  popover (Preview / Delete) anchored to its <img>, ringed while open. */
 export function useInlineImageSelection({
-  attachments,
   setAttachments,
   editorRef,
   setMobileKeyboardDismissed,
 }: {
-  attachments: Attachment[];
   setAttachments: React.Dispatch<React.SetStateAction<Attachment[]>>;
   editorRef: React.RefObject<ComposerEditorHandle | null>;
   setMobileKeyboardDismissed: (dismissed: boolean) => void;
@@ -37,12 +35,7 @@ export function useInlineImageSelection({
     });
   }, []);
   const previewSelectedImage = useCallback((): void => {
-    // Resolve from the INLINE-IMAGE REGISTRY (all surfaces register there),
-    // not the local `attachments` — otherwise Preview no-ops in the expanded
-    // editor whose image lives in editAttachments.
-    const id = imgSel?.id;
-    const att = (id ? getInlineAttachment(id) : undefined) ??
-      attachments.find((attachment) => attachment.id === id);
+    const att = imgSel && getInlineImageElementAttachment(imgSel.el);
     // Preview leaves writing for the lightbox, so collapse two-track chrome
     // and drop the software keyboard instead of leaving ∧∨✓ over the image.
     noteMobileKeyboardDismissed();
@@ -51,7 +44,7 @@ export function useInlineImageSelection({
     releaseMobileComposerFocus();
     if (att) openLightbox([att], 0);
     closeImgSel();
-  }, [attachments, closeImgSel, imgSel]);
+  }, [closeImgSel, imgSel]);
   const deleteSelectedImage = useCallback((): void => {
     if (imgSel) {
       editorRef.current?.deleteImage(imgSel.id);

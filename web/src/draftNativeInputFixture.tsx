@@ -8,11 +8,10 @@ import { PlatformComposerEditor } from "./composer/PlatformComposerEditor";
 import type { ComposerEditorHandle } from "./ComposerEditor";
 import { EditorExtensionsDialog } from "./editorExtensions/EditorExtensionsDialog";
 import { openEditorExtensions } from "./editorExtensions/host";
-import { fileToAttachment } from "./attachments";
-import { seedInlineAttachments } from "./inlineImages";
+import { type Attachment, fileToAttachment } from "./attachments";
 import { toggleComposerSourceMode } from "./composerSourceMode";
 
-export function mountDraftNativeInputFixture(): void {
+function collectNativeInputEvents() {
   const events: { type: string; data: string | null }[] = [];
   for (
     const type of [
@@ -27,11 +26,17 @@ export function mountDraftNativeInputFixture(): void {
       if (events.length > 120) events.shift();
     });
   }
+  return events;
+}
+
+export function mountDraftNativeInputFixture(): void {
+  const events = collectNativeInputEvents();
   function InputFixture() {
     const editor = useRef<ComposerEditorHandle | null>(null);
     const [epoch, setEpoch] = useState(0);
     const [seed, setSeed] = useState("");
     const [value, setValue] = useState("");
+    const [attachments, setAttachments] = useState<Attachment[]>([]);
     const [expanded, setExpanded] = useState(true);
     const [context, setContext] = useState<"document" | "session">("document");
     const current = useRef(value);
@@ -77,15 +82,16 @@ export function mountDraftNativeInputFixture(): void {
       }).webkit?.messageHandlers.clipboard.postMessage(kind);
     };
     const reset = (next: string): void => {
+      setAttachments([]);
       setSeed(next);
       setValue(next);
       setEpoch((n) => n + 1);
     };
     const pasteFiles = (files: File[]): void => {
       void Promise.all(files.map((file) => fileToAttachment(file))).then(
-        (attachments) => {
-          seedInlineAttachments(attachments);
-          editor.current?.insertImages(attachments);
+        (added) => {
+          setAttachments((current) => [...current, ...added]);
+          editor.current?.insertImages(added);
         },
       );
     };
@@ -158,6 +164,7 @@ export function mountDraftNativeInputFixture(): void {
             key={epoch}
             ref={editor}
             value={seed}
+            inlineAttachments={attachments}
             nativeValue={value}
             onChange={setValue}
             {...(context === "session"
