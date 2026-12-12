@@ -34,6 +34,9 @@ if (
   throw new Error("unknown flow");
 }
 
+// The Composer fixture explicitly enables editor Vim. Its Create flow
+// separately exercises the legacy modal field cursor.
+const vimPreference = flow === "composer" ? "0" : flow === "draft" ? "1" : null;
 let page = await openFixturePage(
   endpoint,
   // The surfaces flow mounts the whole App, whose store and Provider Catalog
@@ -44,7 +47,7 @@ let page = await openFixturePage(
 addEventListener("error", (e) => (globalThis.__errors ??= []).push(String(e.message)));
 { const report = console.error; console.error = (...a) => { (globalThis.__errors ??= []).push(a.map(String).join(" ").slice(0, 600)); report(...a); }; }
 addEventListener("unhandledrejection", (e) => (globalThis.__errors ??= []).push(String(e.reason?.stack ?? e.reason)));
-${flow === "draft" ? 'localStorage.setItem("cowboy:vim", "1");' : ""}
+${vimPreference === null ? "" : `localStorage.setItem("cowboy:vim", "${vimPreference}");`}
 ${
   flow === "run-config" || flow === "surfaces"
     ? 'globalThis.CowboyDeviceProof = { proof: async () => "fixture", resetChallenge() {}, install() {} };'
