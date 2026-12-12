@@ -11,10 +11,11 @@ rust-version = "1.98.1"
 resolver = "3"
 members = ["components/cli", "components/codeact-runtime", "components/integration-tests", "components/machine", "components/plugin-sdk", "components/provider-sdk", "components/server", "components/server-accounts",
   "components/server-auth", "components/server-code",
-  "components/server-code-buffers", "components/server-plugins", "components/server-agent-api", "components/server-routes", "components/server-runtime", "components/server-telemetry", "components/store", "components/wire", "components/sqlite-observe", "components/signal-codes"]
+  "components/server-code-buffers", "components/server-plugins", "components/server-agent-api", "components/server-routes", "components/server-runtime", "components/server-telemetry", "components/store", "components/wire", "components/sqlite-observe", "components/signal-codes", "components/evals-stats"]
 exclude = ["plugins/zed/adapter"]
 
 [workspace.dependencies]
+cowboy-evals-stats = { version = "0.1.0", path = "components/evals-stats" }
 blitz-protocol = { git = "https://github.com/dravengarden/blitz-mcp.git", rev = "09a6b08d5f2859eabc66e355703757f11b1cfe04", version = "=2.0.0" }
 blitz-discovery = { git = "https://github.com/dravengarden/blitz-mcp.git", rev = "09a6b08d5f2859eabc66e355703757f11b1cfe04", version = "=2.0.0" }
 blitz-skills = { git = "https://github.com/dravengarden/blitz-mcp.git", rev = "09a6b08d5f2859eabc66e355703757f11b1cfe04", version = "=2.0.0" }

@@ -11,7 +11,7 @@
 # Directories are Cargo flags, never CARGO_* variables: sccache hashes those
 # into every crate's key, so a checkout path there makes every key unique to
 # the checkout and no other worktree ever hits.
-rust_test_args := "-p cowboy -p cowboy-cli -p cowboy-store -p sqlite-observe -p cowboy-wire -p cowboy-server-auth -p cowboy-server-accounts -p cowboy-server-code -p cowboy-server-code-buffers -p cowboy-server-plugins -p cowboy-server-runtime -p cowboy-server-agent-api -p cowboy-server-telemetry -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-provider-sdk -p cowboy-plugin-sdk --all-targets --all-features --locked --target-dir " + justfile_directory() + "/target/test-graph"
+rust_test_args := "-p cowboy -p cowboy-cli -p cowboy-store -p cowboy-evals-stats -p sqlite-observe -p cowboy-wire -p cowboy-server-auth -p cowboy-server-accounts -p cowboy-server-code -p cowboy-server-code-buffers -p cowboy-server-plugins -p cowboy-server-runtime -p cowboy-server-agent-api -p cowboy-server-telemetry -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-provider-sdk -p cowboy-plugin-sdk --all-targets --all-features --locked --target-dir " + justfile_directory() + "/target/test-graph"
 # How every recipe runs that graph. The invoking Codex Plugin exports its own
 # signed package path; Cowboy's unit tests exercise embedded fixtures and must
 # not inherit that runtime. The graph always keeps rustc incremental state,
@@ -1110,6 +1110,16 @@ release-sources-check:
     cargo check --target-dir "$target" --config "build.build-dir=\"$target\"" --locked \
       -p cowboy-server --bin cowboy-controller
 
+# The oracle's standalone Cargo graph builds only the leaf crate and does
+# not disturb the shared test graph's unified dependency features.
+evals-stats-oracle:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    vectors="$(mktemp "${TMPDIR:-/tmp}/cowboy-evals-oracle.XXXXXX")"
+    trap 'rm -f "$vectors"' EXIT
+    python3 -B tools/evals-oracle/reference.py "$vectors" --check components/evals-stats/oracle/vectors.json
+    {{rust_test_env}} cargo nextest run --locked --target-dir target/evals-stats-oracle -p cowboy-evals-stats oracle
+
 test: test-rust zed-test test-web
 
 test-web:
@@ -1283,6 +1293,8 @@ check-gate: toolchain-check
     # Antigravity's native facade relay and PreToolUse hook live in their own workspace too.
     background antigravity-remote-relay "$cargo_js"
     just retained-worker-interface-check failure-signals-check failure-signals-approval-check fmt structure-check docs-index-check protocol-contract-check typecheck model-intel-audit
+    reap
+    env "$cargo_js" just evals-stats-oracle
     reap
     just idb-conformance-check site-check native-shell-check lint-plugins plugin-check
     reap
