@@ -180,7 +180,9 @@ test("schema-eight review packages have exact release envelopes and SDK negotiat
         },
         { platform: "linux", architecture: "x86_64", plugin_contracts: inventory },
       );
-    assert(problem(reviewInventory) === undefined);
+    assert(
+      problem({ ...reviewInventory, plugin_sdk_version: binding.plugin_sdk_version }) === undefined,
+    );
     assert(
       problem({ ...reviewInventory, max_release_schema: 7 })?.code ===
         "plugin_release_schema_unsupported",

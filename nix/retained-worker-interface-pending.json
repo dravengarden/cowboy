@@ -1,1 +1,17 @@
-null
+{
+  "files": {
+    "Cargo.lock": "4b6a82be7f5a88e378b0b368578749649085e43783e9cf5d358af77a9f015375",
+    "Cargo.toml": "960335ce2b141d0400f89b303b85cc0066f1a201f530167d446f55a0970c0cee",
+    "components/plugin-sdk/Cargo.toml": "06895dcb3f9b5350844b56aee9f0ab8ed7183c486380f603a8cd24a437945c56",
+    "components/plugin-sdk/src/bin/cowboy-plugin-pack.rs": "29b9e4329ce11328935f188d42ba0d19eff14dcce63fd1777ed1f17d90133edf",
+    "components/plugin-sdk/src/compatibility.rs": "b7bff0d2d00d1c276a35a5c9ccefff63c07c62421e26228bfb02e76865edc946",
+    "components/plugin-sdk/src/eval_metric_pack.rs": "728f7de1250a0430bd0e78352dfaca01af0b57155c0def254af560986c8e430a",
+    "components/plugin-sdk/src/lib.rs": "6874216d96f82631419afd6510ff3663869496f8a75ab8c3367b18305808ce45",
+    "components/plugin-sdk/src/payload_validation.rs": "ad92411dc3fee34327ce408ca9750e5492a7ef7882ecf5e618944412fc96ddf7",
+    "components/store/Cargo.toml": "8d37982317630ef7a32eed8628822c94ac558debc48e7b0019463e4cd3e75fdb",
+    "components/wire/Cargo.toml": "bf5af075fbf440c21e1f2770d7b7ad9aa9170dc7a4b96ada019f58ecfa651b9e",
+    "components/wire/src/machine_protocol/plugin_install.rs": "cb17ddb4924252d33f6718f58d58a2c0ed6dabcfa8e81c5b2c03e693d5fa6dd2"
+  },
+  "pin": "f621b15c87850206abe7ab1aa0e418f3a72ba7e4",
+  "change": "chg-7c77sv"
+}

@@ -224,7 +224,7 @@
       provider-manifest-files = [
         (pkgs.lib.fileset.fileFilter (file:
           file.name == "plugin.json" || file.name == "provider.json" ||
-          file.name == "contract.json"
+          file.name == "contract.json" || file.name == "pack.json"
         ) ./plugins)
         ./components/registry.json
         ./components/registry-archive.json
@@ -679,7 +679,7 @@
         pname = "cowboy";
         version = "0.1.0";
         src = cowboy-src;
-        hash = "sha256-gsPKBCDdoHyi4Izaa3N2ZB6HMIjoVuuNGVR3iWojeDY=";
+        hash = "sha256-JNnU38eFCK1vbuAGgixgjsylkCF/ICcPBC4Ihjuq+zs=";
         preBuild = staticCratesVendorPatch + ''
           export PATH="${cardeaVendorGit}/bin:$PATH"
         '';
