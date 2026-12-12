@@ -2,13 +2,12 @@ import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 import type { Envelope } from "./protocol.ts";
 import {
-  confirmedImageSrc,
   envelopeCompletesPromptEcho,
   promptEchoReadyToReplaceOptimistic,
   promptEchoText,
   promptsEchoedBeforeReceipt,
-  rememberSendImagePreviews,
   retainUnpresentedOptimistic,
+  sendImagePreviews,
 } from "./sendImagePreviews.ts";
 
 function envelope(
@@ -156,23 +155,21 @@ test("only agent work after the echo proves the whole prompt was echoed", () => 
   );
 });
 
-test("confirmed image rows keep the send preview instead of the artifact URL", () => {
-  rememberSendImagePreviews("c1", [{
+test("only the previously presented live prompt can supply a local canonical handoff", () => {
+  const attachments = [{
     id: "att-1",
     name: "shot.jpg",
     mimeType: "image/jpeg",
     isImage: true,
     previewUrl: "data:image/jpeg;base64,c2hvdA==",
-    block: { type: "image", data: "c2hvdA==", mimeType: "image/jpeg" },
-  }]);
-  assertEquals(
-    confirmedImageSrc("/api/artifacts/shot.jpg", "c1", 0),
-    "data:image/jpeg;base64,c2hvdA==",
-  );
-  assertEquals(
-    confirmedImageSrc("/api/artifacts/other.jpg", "missing", 0),
-    "/api/artifacts/other.jpg",
-  );
+    block: { type: "image" as const, data: "c2hvdA==", mimeType: "image/jpeg" },
+  }];
+  for (let i = 0; i < 100; i++) {
+    const row = { cmid: `send-${i}`, text: "", attachments };
+    assertEquals(sendImagePreviews([row]).get(row.cmid)?.[0]?.url, attachments[0]!.previewUrl);
+    assertEquals(sendImagePreviews([{ ...row, status: "failed" }]).size, 0);
+    assertEquals(sendImagePreviews([]).get(row.cmid), undefined);
+  }
 });
 
 test("an adjacent send cannot supply the missing image of an earlier echo", () => {
@@ -202,10 +199,13 @@ test("confirmed previews follow inline document order instead of attachment tray
     previewUrl: `data:image/png;base64,${data}`,
     block: { type: "image" as const, data, mimeType: "image/png" },
   });
-  rememberSendImagePreviews("reordered", [image("first", "YQ=="), image("second", "Yg==")],
-    "![second](cowboy-att:second) caption ![first](cowboy-att:first)");
-  assertEquals(confirmedImageSrc("/artifact/1", "reordered", 0), "data:image/png;base64,Yg==");
-  assertEquals(confirmedImageSrc("/artifact/2", "reordered", 1), "data:image/png;base64,YQ==");
+  const missing = { ...image("missing", ""), previewUrl: "cowboy-att:missing" };
+  const previews = sendImagePreviews([{
+    cmid: "reordered",
+    attachments: [image("first", "YQ=="), image("second", "Yg=="), missing],
+    text: "![second](cowboy-att:second) ![missing](cowboy-att:missing) caption ![first](cowboy-att:first)",
+  }]).get("reordered");
+  assertEquals(previews?.map((entry) => entry?.url), ["data:image/png;base64,Yg==", undefined, "data:image/png;base64,YQ=="]);
 });
 
 test("the echoed text of a tagged prompt is recovered for draft retirement", () => {

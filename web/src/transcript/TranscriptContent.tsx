@@ -1,6 +1,6 @@
 import { ScheduleOutlined, Stop } from "@mui/icons-material";
 import { Box, Button, ButtonBase, CircularProgress, Stack, Typography } from "@mui/material";
-import { memo, useMemo, type ComponentProps, type ReactNode } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, type ComponentProps, type ReactNode } from "react";
 import { useSessionSwitchFirstScreen } from "../app/useSessionSwitchMonitoring";
 import { optimisticQuestionKey } from "../explore/optimisticPages";
 import type { useBackgroundTasks, useStopStates } from "../useBackgroundTasks";
@@ -21,6 +21,7 @@ import { desktopShortcutCaps } from "../desktop/commands/DesktopKeycap";
 import { DESKTOP_SHORTCUTS } from "../desktop/commands/workspaceShortcuts";
 import { TranscriptCachedCaption } from "../TranscriptCachedCaption";
 import { CompactingWidget, ItemView, OptimisticUserBubble, ToolCard, ToolRunCard } from "../TranscriptItems";
+import { sendImagePreviews, type SendImagePreviews } from "../sendImagePreviews";
 import { transcriptRestoreCaption } from "../transcriptLoadingPresentation";
 import { transcriptRowContainment } from "../transcriptMotion";
 import {
@@ -381,8 +382,11 @@ export const TranscriptRowsList = memo(function TranscriptRowsList({
   background,
   taskStops,
   desktopForkPoints,
-  forkEligible
-}: Pick<TranscriptContentProps, "sessionId" | "status" | "provider" | "providerVersion" | "providerDigest" | "desktopNavigation" | "mountedItems" | "streamingRowKey" | "previewLinksRowKey" | "locatedToolKey" | "selectedToolKey" | "openTool" | "background" | "taskStops" | "desktopForkPoints" | "forkEligible">): React.JSX.Element {
+  forkEligible,
+  previousSendPreviews,
+}: Pick<TranscriptContentProps, "sessionId" | "status" | "provider" | "providerVersion" | "providerDigest" | "desktopNavigation" | "mountedItems" | "streamingRowKey" | "previewLinksRowKey" | "locatedToolKey" | "selectedToolKey" | "openTool" | "background" | "taskStops" | "desktopForkPoints" | "forkEligible"> & {
+  previousSendPreviews?: ReadonlyMap<string, SendImagePreviews> | undefined;
+}): React.JSX.Element {
   const groups = useMemo(() => groupToolRuns(mountedItems).reverse(), [mountedItems]);
   const renderRow = (item: RenderItem, grouped: boolean) => (
     <TranscriptRow
@@ -404,6 +408,7 @@ export const TranscriptRowsList = memo(function TranscriptRowsList({
       stops={item.kind === "subagent" || item.kind === "call" ? taskStops : undefined}
       forkEligible={forkEligible}
       forkPoint={desktopForkPoints?.get(item.key)}
+      imagePreviews={item.kind === "message" && item.role === "user" && item.cmid !== undefined ? previousSendPreviews?.get(item.cmid) : undefined}
     />
   );
   // Keep the same newest-first DOM order, both between runs and within a run.
@@ -446,9 +451,21 @@ function TranscriptRowsSection(props: TranscriptContentProps): React.JSX.Element
     onRetryScrollback,
     onContinueViewportBackfill,
   } = props;
+  const { optimisticMsgs } = props;
+  const previews = useMemo(() => sendImagePreviews(optimisticMsgs), [optimisticMsgs]);
+  const committed = useRef<{ sessionId: string; previews: Map<string, SendImagePreviews> } | undefined>(undefined);
+  const previousSendPreviews = committed.current?.sessionId === sessionId && committed.current.previews !== previews
+    ? committed.current.previews
+    : undefined;
+  // The first confirmed render borrows the previously presented pixels. Once
+  // that render commits, only mounted image views keep their individual leases.
+  useLayoutEffect(() => {
+    if (committed.current?.previews !== previews) committed.current?.previews.clear();
+    committed.current = { sessionId, previews };
+  }, [sessionId, previews]);
   return (
     <>
-      <TranscriptRowsList sessionId={sessionId} status={status} provider={provider} providerVersion={providerVersion} providerDigest={providerDigest} desktopNavigation={desktopNavigation} mountedItems={mountedItems} streamingRowKey={streamingRowKey} previewLinksRowKey={previewLinksRowKey} locatedToolKey={locatedToolKey} selectedToolKey={selectedToolKey} openTool={openTool} background={background} taskStops={taskStops} desktopForkPoints={desktopForkPoints} forkEligible={forkEligible} />
+      <TranscriptRowsList sessionId={sessionId} status={status} provider={provider} providerVersion={providerVersion} providerDigest={providerDigest} desktopNavigation={desktopNavigation} mountedItems={mountedItems} streamingRowKey={streamingRowKey} previewLinksRowKey={previewLinksRowKey} locatedToolKey={locatedToolKey} selectedToolKey={selectedToolKey} openTool={openTool} background={background} taskStops={taskStops} desktopForkPoints={desktopForkPoints} forkEligible={forkEligible} previousSendPreviews={previousSendPreviews} />
       {recycledHeight > 0 && (
         <Box
           aria-hidden

@@ -106,7 +106,8 @@ test("mdlive leaves cowboy-att images for the inline widget instead of hiding th
 test("confirmed user rows stay hidden while the optimistic image bubble is up", () => {
   assert(transcript.includes("optimisticCmids.has(item.cmid)"));
   assertEquals(transcript.includes("overlayHidesTailHumanKey"), false);
-  assert(transcript.includes("applySendImagePreviews(chunks, cmid)"));
+  assert(transcript.includes("sendImagePreviews(optimisticMsgs)"));
+  assert(transcript.includes("previousSendPreviews?.get(item.cmid)"));
   assert(transcript.includes("retainUnpresentedOptimistic("));
   assert(transcript.includes("presentedTimeline !== timeline,"));
   assert(transcript.includes("hasNewerLiveUserItem("));
@@ -158,7 +159,7 @@ test("local content paints and reveals before the durable transport barrier reso
   assert(add.indexOf('qStatus.set(cmid, "committing")') >= 0);
   assert(add.indexOf("revealPendingArrival({") < add.indexOf("await mutateQueueDurably"));
   assert(add.indexOf("await mutateQueueDurably") >= 0);
-  assert(add.includes("rememberSendImagePreviews(cmid, attachments, text)"));
+  assert(add.includes("attachments,"));
 
   const activateStart = store.indexOf("export async function activateDraft(");
   const activateEnd = store.indexOf("export function activateAllDrafts", activateStart);
