@@ -598,3 +598,36 @@ Source: `components/server-agent-api/src/server/agent_api/actions.rs`,
 - Verified-by: manual:Matrix gate `just check`, the conformance matrix and the provider-ID literal check pass on R3
 - Verified-by: manual:a rollback rehearsal from R3 to R2 keeps an owner-added gate enforced and every stored policy byte-identical
 - Verified-by: manual:Hawk acceptance: Claude Code starts a read-only review on `matrix-pi-openai` that returns a schema-valid result and cannot write; Codex, Claude Code and Antigravity call and delegation behaviour is unchanged apart from the listed expected differences
+
+## Status: deferred (owner decision 2026-12-12)
+
+Not approved; work paused after the third Gemini Neon design review
+(`call-nge5mtd7`, verdict needs-attention, 7 high findings) so the team can
+focus on matrix-pi split placement (Columbus `chg-ty9hns` E/F). Round-1..3
+review findings are kept next to this spec in `reviews/`.
+
+Remaining high findings at r3 (259c971):
+
+1. `own_vendor` replacing `same_family` everywhere makes distinct Providers of
+   one vendor (Codex and `matrix-pi-openai`) equivalent, bypassing opt-in Tools
+   policy and blocking cross-Provider Tools/image calls.
+2. The effective review output stored on `Record` is not in the R1 reader
+   floor (`deny_unknown_fields`), breaking pre-switch replays.
+3. Generic `call_policy.gates` cannot be enforced after an R3 -> R2 rollback
+   and lack a data-driven prompt/refusal contract.
+4. R1 write refusal and partial `delegation.options` wiring break Tools saves,
+   delegation creation and Codex budget ceilings on rollback.
+5. `Delegate::prepare` fixes an omitted `goal_mode` from the newest Catalog
+   generation, breaking Machines that run older generations.
+6. Validation order for `context_only` with `structured_output: none` versus
+   `review_schema_only` conflicts with the text-to-schema promotion (§B.10).
+7. The inventory cites non-existent `managed_calls/{cli,notice}.rs` paths and
+   omits `colocated_preparation.rs` and other hardcoded sites.
+
+Proposed restart plan (not yet decided by the owner): split into A1 (call
+targets and review eligibility from data, model-ID aliases, matrix-pi routing
+rows, same-model/same-family exclusion, family-keyed Astra/Fable gates on the
+existing enforcement path), A2 (provider-neutral delegation options across
+generations) and A3 (generic owner gates and `call_policy` overrides); and
+relax rollback from "any release pair" to "each switch behind a flag that can
+be turned off".
