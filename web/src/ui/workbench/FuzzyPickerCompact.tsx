@@ -391,6 +391,8 @@ function CompactPickerHeader<T extends FuzzyPickerItem>({
           onChange={(event) => props.onQueryChange(event.target.value)}
           inputProps={{
             "aria-label": "Search",
+            "data-mui-focusable": "",
+            tabIndex: 0,
             role: "combobox",
             "aria-autocomplete": "list",
             "aria-expanded": true,
