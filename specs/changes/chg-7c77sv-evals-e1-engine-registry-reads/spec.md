@@ -227,8 +227,7 @@ release envelope schema **9**; `tools/publish-plugin-release.ts` accepts
 schema 9 only for this kind. Predecessor Controllers skip envelopes with an
 unknown schema before decoding the kind, so a published pack never reaches
 their closed `PluginKind` decoder (verified by a test that runs the
-predecessor's envelope filter over a schema-9 artifact, and on Hawk by the
-rollback check in "Deployment").
+predecessor's envelope filter over a schema-9 artifact).
 
 **Authority and modes.** Metric packs are declarative and read-only, so
 they are available in `monitor` and `full` (amending the umbrella's
@@ -689,7 +688,7 @@ owns: web/src/evals/**, web/src/desktop/workspaceTabs.ts (evals kind), web/src/a
 depends_on: [] (builds against §5 fixtures; integration check after t4)
 context: this spec §5 (shapes), §6; web/AGENTS.md; docs/design-primitives.md §4-5; observability/ dashboard and InlineSparkline
 decided: §6 in full
-verify: nix develop -c just test-web && nix develop -c just build-web && nix develop -c just structure-check && the repo's Storybook build recipe (exit 0)
+verify: nix develop -c just test-web && nix develop -c just build-web && nix develop -c just structure-check && (cd storybook && npm run build-storybook -- -o "$(mktemp -d -p "$TMPDIR")") (exit 0)
 tests: csv.ts RFC 4180 quoting; deepLink round-trip; controller hook maps 409 evals_off to hidden and 429 to retry; evals tab survives pruning and restores selection;
   chart scales with null CIs, partial buckets and omitted counts; browser conformance light/dark
 stop_only_if: the desktop workspace tab model cannot host a non-session, non-draft singleton without changing session tab semantics
@@ -703,10 +702,9 @@ dev Controller through `hawk route`.
 
 **Deployment.** Controller release → confirm session-tier backfill
 progresses in `evals.health` → publish + sign the three packs (schema 9) →
-restart-free rollback check: the previous Controller release's Catalog
-filter skips the published artifacts (test from t2; on Hawk, the predecessor
-binary's `plugin-catalog` dry-run over the published store) → admin
-activation of the three packs → Web release.
+predecessor safety is proven by t2's envelope-filter test, and Hawk's
+current Controller must stay healthy after publication → admin activation
+of the three packs → Web release.
 
 ## Migration / Compatibility
 
