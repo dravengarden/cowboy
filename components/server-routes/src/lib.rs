@@ -23,6 +23,7 @@ pub fn platform_routes(state: &AppState) -> Router<Arc<AppState>> {
         .route("/healthz", get(healthz))
         .route("/version", get(version))
         .route("/api/metrics", get(api_metrics))
+        .route("/api/observability/perf", get(api_observability_perf))
         .route("/api/sync/dataset", get(sync_dataset::get_dataset))
         .route("/api/preferences/{scope}", get(preferences::read))
         .route(

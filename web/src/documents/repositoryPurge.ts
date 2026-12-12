@@ -72,13 +72,6 @@ export function purgedAnnouncement(entry: unknown): PurgedDraftReceipt | null {
   return { id: candidate.id, revision };
 }
 
-export function clearDocumentSnapshots(snapshots: Map<string, unknown>, id: string): void {
-  const prefix = `${id}:`;
-  for (const key of snapshots.keys()) {
-    if (key.startsWith(prefix)) snapshots.delete(key);
-  }
-}
-
 export function hasPendingAuthored(pending: readonly Mutation[]): boolean {
   return pending.some((m) => {
     const type = (m.args as DraftMutationArgs).change.type;

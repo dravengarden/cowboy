@@ -326,6 +326,7 @@ mod controller {
         fn records(&self) -> String;
         fn local_only(&self) -> Result<bool>;
         fn allows_frontend_performance(&self, scope: &str) -> bool;
+        fn legacy_browser_export(&self) -> Option<crate::otlp::Export>;
     }
 
     impl RequestControllerExt for Request {
@@ -393,17 +394,16 @@ mod controller {
                                     ),
                                     "unknown client span"
                                 );
+                                let start = span.start_time_unix_nano;
+                                let end = span.end_time_unix_nano;
                                 ensure!(
-                                    span.end_time_unix_nano >= span.start_time_unix_nano
-                                        && span
-                                            .end_time_unix_nano
-                                            .saturating_sub(span.start_time_unix_nano)
-                                            <= 1_800_000_000_000,
+                                    start == 0
+                                        || end == 0
+                                        || end
+                                            .checked_sub(start)
+                                            .is_some_and(|duration| duration <= 1_800_000_000_000),
                                     "invalid span duration"
                                 );
-                                span.start_time_unix_nano = time(span.start_time_unix_nano, now);
-                                span.end_time_unix_nano = time(span.end_time_unix_nano, now)
-                                    .max(span.start_time_unix_nano);
                                 span.trace_state.clear();
                                 span.flags &= 1;
                                 span.kind = span.kind.clamp(0, 5);
@@ -542,6 +542,35 @@ mod controller {
                     .data_points
                     .iter()
                     .all(|point| frontend_performance::allows_population(point, scope))
+        }
+
+        fn legacy_browser_export(&self) -> Option<crate::otlp::Export> {
+            let Self::Traces(request) = self else {
+                return Some(self.export());
+            };
+            let mut request = request.clone();
+            let now = now_nanos();
+            for scope in request
+                .resource_spans
+                .iter_mut()
+                .flat_map(|resource| &mut resource.scope_spans)
+            {
+                scope.spans.retain_mut(|span| {
+                    if !span
+                        .end_time_unix_nano
+                        .checked_sub(span.start_time_unix_nano)
+                        .is_some_and(|duration| duration <= 1_800_000_000_000)
+                    {
+                        return false;
+                    }
+                    span.start_time_unix_nano = time(span.start_time_unix_nano, now);
+                    span.end_time_unix_nano =
+                        time(span.end_time_unix_nano, now).max(span.start_time_unix_nano);
+                    true
+                });
+            }
+            let request = Self::Traces(request);
+            (request.count() > 0).then(|| request.export())
         }
 
         fn records(&self) -> String {
@@ -842,6 +871,25 @@ pub use controller::{
 };
 #[cfg(all(test, feature = "full"))]
 pub(crate) use controller::{PERFORMANCE_TEST_BOUNDS, text as test_otlp_text};
+
+#[cfg(feature = "full")]
+pub(crate) fn stamp_local_runtime_trace(
+    request: &mut Request,
+    scope: &crate::trace_evidence::LocalTraceScope,
+) {
+    if let Request::Traces(request) = request
+        && let Some(span) = request
+            .resource_spans
+            .first_mut()
+            .and_then(|resource| resource.scope_spans.first_mut())
+            .and_then(|scope| scope.spans.first_mut())
+        && let Ok(binding) = serde_json::to_string(scope)
+        && binding.len() <= 1024
+    {
+        span.attributes
+            .push(controller::text(crate::logs::LOCAL_TRACE_SCOPE, &binding));
+    }
+}
 
 #[cfg(feature = "full")]
 pub fn runtime_span(owner: &str, record: &crate::runtime_trace::SpanRecord) -> Request {
@@ -1161,7 +1209,7 @@ mod tests {
             .unwrap()
             .finish(Outcome::Ok)
             .unwrap();
-        let request = runtime_span(&crate::runtime_telemetry::owner_hash("principal"), &record);
+        let request = runtime_span(&crate::trace_evidence::owner_hash("principal"), &record);
         assert!(!request.records().contains("forged"));
         assert!(!request.records().contains("principal"));
         let Request::Traces(r) = request else {

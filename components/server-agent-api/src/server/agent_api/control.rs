@@ -19,6 +19,7 @@ mod apply;
 mod browser_routes;
 mod config_routes;
 mod context_routes;
+mod diagnostics_routes;
 mod experiments_control;
 mod sol_delegation;
 mod spawn;
@@ -749,56 +750,10 @@ fn route(name: &str) -> Option<(&'static str, &'static str, MethodRouter<Arc<App
             get(web::draft_documents::history_snapshot),
         ),
         _ => {
-            return diagnostics_route(name)
+            return diagnostics_routes::diagnostics_route(name)
                 .or_else(|| session_settings_route(name))
                 .or_else(|| context_routes::context_route(name));
         }
-    })
-}
-
-fn diagnostics_route(
-    name: &str,
-) -> Option<(&'static str, &'static str, MethodRouter<Arc<AppState>>)> {
-    Some(match name {
-        "diagnostics.metrics" => ("GET", "/api/metrics", get(web::api_metrics)),
-        "diagnostics.logs" => ("GET", "/api/logs", get(web::api_diagnostic_logs)),
-        "diagnostics.log" => ("GET", "/api/logs/{id}", get(web::api_diagnostic_log_detail)),
-        "diagnostics.incidents" => (
-            "GET",
-            "/api/observability/incidents",
-            get(web::api_observability_incidents),
-        ),
-        "diagnostics.upgrade_overview" => (
-            "GET",
-            "/api/upgrades/overview",
-            get(web::api_upgrade_overview),
-        ),
-        "evals.health" => (
-            "GET",
-            "/api/evals/health",
-            get(web::evals::health::api_evals_health),
-        ),
-        "diagnostics.observability_overview" => (
-            "GET",
-            "/api/observability/overview",
-            get(web::api_observability_overview),
-        ),
-        "diagnostics.signal_digest" => (
-            "GET",
-            "/api/observability/signal-digest",
-            get(web::api_signal_digest),
-        ),
-        "diagnostics.signal_triage" => (
-            "POST",
-            "/api/observability/signal-triage",
-            post(web::api_signal_triage),
-        ),
-        "diagnostics.ui_anomalies" => (
-            "GET",
-            "/api/observability/ui-anomalies",
-            get(web::api_observability_ui_anomalies),
-        ),
-        _ => return None,
     })
 }
 

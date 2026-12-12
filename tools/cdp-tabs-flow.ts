@@ -1,4 +1,5 @@
 /** Trusted T1 preview/keep/pin/close tab acceptance, shared by the Desktop gate. */
+import { UI_ICON } from "../web/src/ui/tokens/designTokens.ts";
 import type { AcceptanceDriver } from "./cdp-run-config-flow.ts";
 
 function tabDriver(
@@ -61,12 +62,33 @@ export async function tabsFlow(
   const { expect, tab, browse, body, leader, pointer } = tabDriver(driver, click);
   await until("document.querySelector('[data-desktop-tabs]')", "tab strip mounts", 20_000);
   await expect("alpha?*", "The item on screen has a preview tab");
-  const sizes = await page.evaluate<number[][]>(
-    `[...document.querySelectorAll('[data-desktop-tab] svg')].slice(0, 2).map((icon) => { const rect = icon.getBoundingClientRect(); return [Math.round(rect.width), Math.round(rect.height)]; })`,
-  );
+  const sizes = await page.evaluate<{
+    dot: [number, number];
+    glyph: [number, number];
+    expectedGlyph: number;
+  } | null>(`(() => {
+    const tab = document.querySelector('[data-desktop-tab="alpha"]');
+    const dot = tab?.querySelector('svg[aria-label]');
+    const glyph = tab?.querySelector('svg[data-desktop-tab-icon]');
+    if (!dot || !glyph) return null;
+
+    const probe = document.createElement('span');
+    probe.style.position = 'absolute';
+    probe.style.fontSize = ${JSON.stringify(UI_ICON.xs)};
+    glyph.after(probe);
+    const expectedGlyph = Math.round(Number.parseFloat(getComputedStyle(probe).fontSize));
+    probe.remove();
+
+    const size = (icon) => {
+      const { width, height } = icon.getBoundingClientRect();
+      return [Math.round(width), Math.round(height)];
+    };
+    return { dot: size(dot), glyph: size(glyph), expectedGlyph };
+  })()`);
   check(
-    sizes[0]?.[0] === 16 && sizes[0]?.[1] === 10 && sizes[1]?.[0] === 16 && sizes[1]?.[1] === 16,
-    `The 10px status dot reserves a 16px slot beside the 16px glyph: ${sizes.join(", ")}`,
+    sizes?.dot[0] === 16 && sizes.dot[1] === 10 &&
+      sizes.glyph[0] === sizes.expectedGlyph && sizes.glyph[1] === sizes.expectedGlyph,
+    `The status dot is 16 × 10 and the leading glyph follows the XS icon token (${JSON.stringify(sizes)})`,
   );
   await browse("beta");
   await expect("beta?*", "Browsing reuses the preview tab");
