@@ -83,6 +83,14 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Component release 3.237.0 records `cowboy.provider-runtime` 1.3.101, whose
+only change is the private Grok CLI pin: 1.0.100 → 1.0.106, the upstream npm
+`latest` (stable) channel. The offline billing capture reproduces every
+collector case unchanged, so `GROK_CLI_VERSION` and the fixture advance with
+it. Grok 3.2.110 ships it; the other 8 Plugins that pin provider-runtime
+take source-only patch versions (antigravity 0.2.111, claude-code 3.20.156, claude-deepseek 3.1.169, codex 3.6.118, codex-deepseek 3.1.168, deepseek-harness 1.0.125, matrix-pi-deepseek 0.1.15, matrix-pi-openai 0.1.11)
+with unchanged native pins and presets.
+
 Component release 3.235.0 records `cowboy.provider-runtime` 1.3.99, whose
 lock pins native Codex 0.177.3 and Codex ACP 2.14.0 (the source-built
 delta series is rebased onto v2.14.0; see the

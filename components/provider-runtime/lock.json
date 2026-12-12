@@ -78,24 +78,24 @@
     },
     "xai-grok": {
       "kind": "npm_brotli",
-      "version": "1.0.100",
+      "version": "1.0.106",
       "probe": [
         "--version"
       ],
       "targets": {
         "linux-x86_64": {
-          "url": "https://registry.npmjs.org/@xai-official/grok-linux-x64/-/grok-linux-x64-1.0.100.tgz",
-          "integrity": "sha512-ClTd5WhtpmPVEaLebxKGWZ+ChvEWYtrxerZcS0BoD2KYiZl2MWv6guseUMP4dd/KeJD8yuZZZc8hbjxrJp++bw==",
+          "url": "https://registry.npmjs.org/@xai-official/grok-linux-x64/-/grok-linux-x64-1.0.106.tgz",
+          "integrity": "sha512-ZYx23oPx9WicfBZ1M1QrvFt7YdEdLcz5M8XWCvypdQqxsOGHez4xrPOfQXJuvopQzkUUdvNOoZgW0Yn8Kh2EnA==",
           "entrypoint": "package/bin/grok.br"
         },
         "linux-aarch64": {
-          "url": "https://registry.npmjs.org/@xai-official/grok-linux-arm64/-/grok-linux-arm64-1.0.100.tgz",
-          "integrity": "sha512-6kGp+1NSaoOgSW/589fhFF5CZ9cy3HlNrKNqLVpS+V67Rgiby5iMGn+9LbGnulMCX6GbzIcwmlOA+hLL2CSR5A==",
+          "url": "https://registry.npmjs.org/@xai-official/grok-linux-arm64/-/grok-linux-arm64-1.0.106.tgz",
+          "integrity": "sha512-a9o0vbycbz4p4kPUFl3Iehg8rLhDtFJyrxJoXEluGDPc6HfylbzSmhxb1Xi/TQw3RpV0wCl3HL2Ju92Si2AQCA==",
           "entrypoint": "package/bin/grok.br"
         },
         "macos-aarch64": {
-          "url": "https://registry.npmjs.org/@xai-official/grok-darwin-arm64/-/grok-darwin-arm64-1.0.100.tgz",
-          "integrity": "sha512-alZBh2O6f1GyOlb3zSDJWAI/QvnBEShy2x/ronMlXUOvHMctw/U94vX1DSwtq5gk6bOoCY44ob9jhQ5vJHs1tg==",
+          "url": "https://registry.npmjs.org/@xai-official/grok-darwin-arm64/-/grok-darwin-arm64-1.0.106.tgz",
+          "integrity": "sha512-6Nt91h3GpVP6iBPjosYiXrNQha0Gx2KfwLxnNuhgg02HN+nMaQnmrO/9AHNZyNcaHVcypzrkRdqxakZ8i4mryg==",
           "entrypoint": "package/bin/grok.br"
         }
       }
