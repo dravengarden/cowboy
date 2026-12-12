@@ -70,6 +70,93 @@ gitignored `web/src/_shell` link left by the retired cross-repository UI seam.
 Bun is pinned in `nix/bun.nix`; `just toolchain-check` rejects any other
 version.
 
+### Rust build footprint on Hawk
+
+These measurements used Matrix revision `9aed652cb` on 2026-12-12, with
+Rust/Cargo 1.98.1 and sccache 0.15.0 from the pinned Nix shell. The build
+directories were on fast0. Sizes are allocated file blocks counted once
+per inode within each profile. The three profiles below held 31.38 GiB
+after the gate compiled its Rust lanes.
+
+| Profile | `deps` GiB | `build` GiB | `incremental` GiB | Total GiB | ELF DWARF GiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `debug` (shared test graph) | 9.13 | 0.08 | 10.56 | 19.78 | 3.27 |
+| `gate-clippy` | 0.92 | 0.08 | 3.89 | 4.90 | 0.004 |
+| `gate-slices` | 2.95 | 0.08 | 3.66 | 6.70 | 0.39 |
+
+DWARF is included in the profile totals. The section scan covers linked
+ELFs and loose ELF objects, with archive members outside the scan.
+
+Cold samples used fresh detached worktrees and empty output directories.
+The Clippy samples ran the existing `clippy` recipe through
+`just compact-run clippy`, retaining the shared sccache. The dev samples
+ran `cargo build --locked --jobs 20`. Warm samples repeated the command
+without edits, and edit samples added `#[inline(never)]` to
+`Fanout::write` in `src/logs.rs`. Timings exclude build-admission wait
+for these samples. The only experimental profile override was
+`profile.gate-clippy.incremental = false`.
+
+| Workload | Cold median (s) | Warm median (s) | Edit median (s) | Post-edit profile GiB |
+| --- | ---: | ---: | ---: | ---: |
+| Plain dev build | 86.15 | 0.21 | 9.90 | 4.50 |
+| Clippy, current profile | 113.04 | 0.40 | 17.10 | 7.77 |
+| Clippy, incremental disabled | 103.12 | 0.40 | 58.37 | 1.01 |
+
+Each table row has three samples. Clippy with incremental disabled saved
+6.76 GiB after the edit and added 41.27 s to the median edit check.
+Incremental allocation rose by 2.87 GiB after the edit, and 52 Clippy
+units held two cache generations. Rust 1.98.1's
+collector excludes the current session and retains the newest remaining
+candidate. Any earlier reclamation must preserve rustc's locking and
+concurrent readers. [Pinned rustc incremental GC](https://github.com/rust-lang/rust/blob/48a229ceaefd4985c50990b14116b6d856af0985/compiler/rustc_incremental/src/persist/fs.rs#L653-L780)
+
+The first `just check-compact` reached the test failure in 490.34 s
+including admission wait. That run reused about 0.59 GiB from an earlier
+attempt that stopped at a Git fixture. With the Rust outputs warm, a
+rerun reached the same failure in 115.38 s including admission wait.
+Both runs reported 6,304,120 incident bytes in
+`logs::sqlite_metrics::tests::sqlite_observe_daily_caps`, above the
+6,291,456-byte limit. These times describe execution to failure.
+
+On the integrated `a3e4ee6ea`, the shared test graph's targeted
+`sqlite_observe_concurrent_caps_reserve_once` run passed in 1.20 s
+warm and 37.37 s after the same one-line edit. The full gate reached the
+same daily-cap assertion in 325.95 s including admission wait.
+After integrating `058a2eb2f`, the full gate reached that assertion
+again in 158.16 s. Its Rust build lanes and Clippy passed.
+
+- **Share profile artifacts or check metadata.** Across the three profiles,
+  584 groups of same-name, same-size dependency artifacts had identical
+  SHA-256 hashes, representing 0.81 GiB of redundant blocks. The profiles
+  have separate Cargo locks so Clippy and the feature slices can compile
+  alongside the test graph. Merging profiles would serialize those lanes.
+  The Clippy and test graphs also use distinct check and build outputs.
+- **Cut incremental state.** The Clippy A/B above rules out a blanket
+  disable. Earlier Hawk measurements recorded in the gate recipes found a
+  25 s versus 114 s edit rebuild for the shared test graph. The slice
+  change in `3f253904d` measured 16 s versus 38 s for the execution-host
+  edit rebuild and 110 s versus 134 s for the gate. All three profiles have
+  active consumers.
+- **Reduce or compress debug information.** The dev profile already uses
+  line tables for workspace crates and zero debug info for dependencies.
+  A small `split-debuginfo = "unpacked"` probe added 28 KiB. Offline
+  `objcopy --compress-debug-sections=zlib-gabi` on the three largest test
+  ELFs saved 0.37 GiB in total, with median rewrites of 2.10–4.50 s per
+  file. Compiler and gate timing for linker-side compression remain to be
+  measured.
+- **Skip empty binary harnesses.** Five executables built through
+  `--all-targets` held no tests and occupied 36.11 MiB in total. Two other
+  binaries marked `test = false` had three tests between them, so changing
+  target selection would need to preserve that coverage.
+- **Reuse sccache.** The first gate build had 626 cache hits from 3,539
+  requests. These hits avoid compilation work while Cargo still
+  materializes artifacts in each profile. The per-worktree build directory
+  and sccache have separate storage costs.
+
+The measurements support retaining the current build profiles. A
+follow-up can measure reclaiming obsolete incremental generations while
+keeping the latest generation and retaining the gate's independent locks.
+
 ## CLI / daemon flags
 
 `cowboy serve` is the daemon. The flags that shape a deployment:
