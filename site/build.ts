@@ -11,6 +11,7 @@ interface PluginManifest {
     | "agent_provider"
     | "code_intelligence"
     | "authentication_provider"
+    | "eval_metric_pack"
     | "telemetry_backend"
     | "workspace_extension"
     | "review_extension"
@@ -130,6 +131,11 @@ const PLUGIN_KINDS = {
     translation: "authentication",
   },
   telemetry_backend: { label: "Telemetry", filterLabel: "Telemetry", translation: "telemetry" },
+  eval_metric_pack: {
+    label: "Eval metric pack",
+    filterLabel: "Eval metric packs",
+    translation: "evals",
+  },
 } satisfies Record<
   PluginManifest["kind"],
   { label: string; filterLabel: string; translation: string }
@@ -449,6 +455,29 @@ export async function loadSitePlugins(root: string): Promise<SitePlugin[]> {
           ...shared,
           name: contract.display_name,
           ...presentation,
+        };
+      }
+      if (manifest.kind === "eval_metric_pack") {
+        const pack = await readJson<{ schema: string; metrics: Array<{ domain: string }> }>(
+          joinPath(root, sourcePath, manifest.entrypoint),
+        );
+        if (pack.schema !== "matrix.eval_metric_pack/v1" || !Array.isArray(pack.metrics)) {
+          throw new Error(`${manifest.id}: unsupported eval metric pack`);
+        }
+        return {
+          ...shared,
+          name: manifest.id
+            .split("-")
+            .map((part) => (part === "mcp" ? "MCP" : part.charAt(0).toUpperCase() + part.slice(1)))
+            .join(" "),
+          vendor: "Matrix",
+          summary: `${pack.metrics.length} declarative metrics for the Matrix Evals Controller registry.`,
+          accentLight: "#168B78",
+          accentDark: "#75D5BE",
+          secondaryAccent: "#6E56CF",
+          markViewBox: "0 0 24 24",
+          markPath: "M4 19h16M7 15v-4m5 4V5m5 10V8",
+          markMode: "stroke" as const,
         };
       }
       if (manifest.kind !== "agent_provider") {

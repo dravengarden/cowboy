@@ -1,6 +1,9 @@
 import { readdir, readFile } from "node:fs/promises";
 import memoryBackendSchema from "../components/plugin-contract/memory-backend.schema.json";
-import { reviewPackageBinding } from "../components/provider-ui/src/pluginKinds.ts";
+import {
+  evalMetricPackBinding,
+  reviewPackageBinding,
+} from "../components/provider-ui/src/pluginKinds.ts";
 import { compareVersion } from "./plugin-component-closure.ts";
 import { resolveImmutableReceipt } from "./plugin-publication-receipt.ts";
 import { vendorHosted } from "./vendor-runtime-artifacts.ts";
@@ -17,6 +20,7 @@ interface PluginRelease {
   publisher: string;
   host_bundle_digest?: string;
   signature: string;
+  supported_platforms: unknown[];
   runtime_artifacts: Array<{
     os: string;
     architecture: string;
@@ -52,7 +56,8 @@ const releasePath = `${sourceRoot}/${pluginId}.release.json`;
 const release = JSON.parse(await readFile(releasePath, "utf8")) as PluginRelease;
 if (
   release.plugin_id !== pluginId ||
-  ![1, 2, 3, 4, 5, 6, 7, 8].includes(release.release_schema) ||
+  ![1, 2, 3, 4, 5, 6, 7, 8, 9].includes(release.release_schema) ||
+  (release.release_schema === 9) !== (release.plugin_kind === "eval_metric_pack") ||
   (release.release_schema === 3 && release.plugin_kind !== "workspace_extension") ||
   (release.release_schema === 4 && release.plugin_kind !== "agent_provider") ||
   (release.release_schema === 5 &&
@@ -89,6 +94,20 @@ if (release.plugin_kind === "workspace_extension" || release.plugin_kind === "re
     )
   ) {
     throw new Error("Invalid data-only review Plugin release binding");
+  }
+}
+if (release.plugin_kind === "eval_metric_pack") {
+  const binding = evalMetricPackBinding(JSON.parse(await readFile(packagePath, "utf8")));
+  if (
+    binding.plugin_id !== release.plugin_id ||
+    binding.plugin_version !== release.plugin_version ||
+    release.host_bundle_digest !== undefined ||
+    !Array.isArray(release.supported_platforms) ||
+    release.supported_platforms.length !== 0 ||
+    !Array.isArray(release.runtime_artifacts) ||
+    release.runtime_artifacts.length !== 0
+  ) {
+    throw new Error("Invalid declarative eval metric pack release binding");
   }
 }
 // Verification deliberately accepts previously signed packages. Publication

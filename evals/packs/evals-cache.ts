@@ -1,0 +1,58 @@
+import { count, firstPartyPack, sum } from "../registry/schema.ts";
+
+export default firstPartyPack("cache", [
+  {
+    id: "cache_hit_ratio",
+    title: "Cache hit ratio",
+    description: "Cached input divided by all input tokens, including cache writes.",
+    role: "driver",
+    statistic: "proportion",
+    numerator: sum("turn", "cache_read"),
+    denominator: sum("turn", "cache_read", "cache_write", "uncached_input"),
+    unit: "ratio",
+    direction: "higher_is_better",
+  },
+  {
+    id: "uncached_input_per_turn",
+    title: "Uncached input per turn",
+    description: "Uncached input tokens per turn that reports uncached input.",
+    role: "driver",
+    statistic: "ratio",
+    numerator: sum("turn", "uncached_input"),
+    denominator: count("turn", {}, "uncached_input"),
+    unit: "tokens",
+  },
+  {
+    id: "cache_write_per_turn",
+    title: "Cache write per turn",
+    description: "Cache-write tokens per turn that reports cache writes.",
+    role: "diagnostic",
+    statistic: "ratio",
+    numerator: sum("turn", "cache_write"),
+    denominator: count("turn", {}, "cache_write"),
+    unit: "tokens",
+  },
+  {
+    id: "cold_wake_rate",
+    title: "Cold wake rate",
+    description: "Fraction of classified warm and cold wakes that were cold.",
+    role: "driver",
+    statistic: "proportion",
+    numerator: count("cache_event", { kind: ["wake_classified"], outcome: ["cold"] }),
+    denominator: count("cache_event", {
+      kind: ["wake_classified"],
+      outcome: ["warm", "cold"],
+    }),
+    unit: "ratio",
+  },
+  {
+    id: "renewal_rate",
+    title: "Renewal rate",
+    description: "Fraction of turns marked as renewed.",
+    role: "diagnostic",
+    statistic: "proportion",
+    numerator: count("turn", { renewed: [true] }),
+    denominator: count("turn"),
+    unit: "ratio",
+  },
+]);

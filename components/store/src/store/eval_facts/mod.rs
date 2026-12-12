@@ -4,6 +4,7 @@ pub mod capture;
 pub mod events_map;
 pub mod families;
 mod ledger;
+pub mod metric_registry;
 mod retention;
 mod rollups;
 mod session_rollups;

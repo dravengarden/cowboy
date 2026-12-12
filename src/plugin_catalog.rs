@@ -27,6 +27,7 @@ use crate::plugin_activation::{HostActivationPolicy, HostPreflightReport, HostSo
 use crate::plugin_host_bundle::{
     HOST_BUNDLE_SCHEMA_VERSION, MAX_HOST_BUNDLE_BYTES, PluginHostBundle,
 };
+use crate::store::eval_facts::metric_registry::{MetricRegistry, PackGeneration};
 
 mod lease;
 mod retention;
@@ -78,6 +79,7 @@ pub struct CatalogArtifact {
 pub struct CatalogSnapshot {
     pub external: BTreeMap<(String, String, String), CatalogArtifact>,
     pub runtime: Option<Arc<crate::plugin_runtime::PluginRuntime>>,
+    eval_registry: Arc<MetricRegistry>,
 }
 
 /// One exact released host candidate. Every release is retained so installed
@@ -226,6 +228,7 @@ impl PluginCatalog {
             state: RwLock::new(Arc::new(CatalogSnapshot {
                 external,
                 runtime: None,
+                eval_registry: Arc::new(MetricRegistry::build([])),
             })),
             refresh_lock: tokio::sync::Mutex::new(()),
             roots,
@@ -260,6 +263,7 @@ impl PluginCatalog {
         *self.state.write() = Arc::new(CatalogSnapshot {
             external,
             runtime: None,
+            eval_registry: Arc::new(MetricRegistry::build([])),
         });
         Ok(())
     }
@@ -286,6 +290,15 @@ impl PluginCatalog {
         let current = self.state.read();
         let (releases, catalog_only_recorded) =
             self.select_host_releases(&current.external, &self.host_policy)?;
+        let registry = build_eval_registry(&current.external, &releases, None)?;
+        if let Some(pack) = registry.rejected.values().next() {
+            anyhow::bail!(
+                "eval metric pack {} {}: {}",
+                pack.id,
+                pack.version,
+                pack.error
+            );
+        }
         self.host_policy.report(&releases, catalog_only_recorded)
     }
 
@@ -382,6 +395,7 @@ impl PluginCatalog {
         let _refresh = self.refresh_lock.lock().await;
         let current = self.state.read().clone();
         let (releases, _) = self.select_host_releases(&current.external, &self.host_policy)?;
+        let eval_registry = build_eval_registry(&current.external, &releases, Some(&current))?;
         let candidate_ids = releases
             .iter()
             .map(|release| release.entry.plugin_id.clone())
@@ -401,6 +415,7 @@ impl PluginCatalog {
         *self.state.write() = Arc::new(CatalogSnapshot {
             external: current.external.clone(),
             runtime: Some(Arc::clone(&runtime)),
+            eval_registry,
         });
         Ok(runtime)
     }
@@ -418,6 +433,7 @@ impl PluginCatalog {
         let current = self.state.read().clone();
         let mut external = self.load_external()?;
         let (releases, _) = self.select_host_releases(&external, &self.host_policy)?;
+        let eval_registry = build_eval_registry(&external, &releases, Some(&current))?;
         let candidate_ids = releases
             .iter()
             .map(|release| release.entry.plugin_id.clone())
@@ -449,6 +465,7 @@ impl PluginCatalog {
         *accepted = Arc::new(CatalogSnapshot {
             external,
             runtime: Some(runtime),
+            eval_registry,
         });
         Ok(count)
     }
@@ -460,6 +477,7 @@ impl PluginCatalog {
         *current = Arc::new(CatalogSnapshot {
             external: current.external.clone(),
             runtime: Some(Arc::clone(&runtime)),
+            eval_registry: Arc::new(MetricRegistry::build([])),
         });
         runtime
     }
@@ -467,6 +485,11 @@ impl PluginCatalog {
     #[must_use]
     pub fn runtime(&self) -> Option<Arc<crate::plugin_runtime::PluginRuntime>> {
         self.state.read().runtime.clone()
+    }
+
+    #[must_use]
+    pub fn eval_registry(&self) -> Arc<MetricRegistry> {
+        Arc::clone(&self.state.read().eval_registry)
     }
 
     pub fn entries(&self) -> Vec<PluginCatalogEntry> {
@@ -518,7 +541,7 @@ impl PluginCatalog {
             .read()
             .external
             .values()
-            .filter(|artifact| artifact.entry.plugin_kind != PluginKind::AuthenticationProvider)
+            .filter(|artifact| artifact.entry.plugin_kind.machine_installable())
             .map(|artifact| artifact.desired.clone())
             .collect()
     }
@@ -719,6 +742,59 @@ impl PluginCatalog {
         }
         Ok(selected.desired.clone())
     }
+}
+
+fn build_eval_registry(
+    external: &BTreeMap<(String, String, String), CatalogArtifact>,
+    releases: &[CatalogHostRelease],
+    previous: Option<&CatalogSnapshot>,
+) -> Result<Arc<MetricRegistry>> {
+    let packs = releases.iter().filter_map(|release| {
+        let entry = &release.entry;
+        if !release.default_for_id || entry.plugin_kind != PluginKind::EvalMetricPack {
+            return None;
+        }
+        let key = (
+            entry.plugin_id.clone(),
+            entry.plugin_version.clone(),
+            entry
+                .artifact_digest
+                .clone()
+                .expect("verified artifact digest"),
+        );
+        let pack = external[&key]
+            .package
+            .eval_metric_pack()
+            .expect("verified payload kind");
+        Some((
+            PackGeneration {
+                id: key.0,
+                version: key.1,
+                generation_digest: key.2,
+            },
+            pack,
+        ))
+    });
+    let registry = MetricRegistry::build(packs);
+    if let Some(previous) = previous.filter(|snapshot| snapshot.runtime.is_some()) {
+        for pack in registry.rejected.values() {
+            // A startup rejection can survive unrelated Catalog refreshes.
+            // An invalid new selection must leave the live snapshot untouched.
+            ensure!(
+                previous.eval_registry.rejected.get(&pack.id) == Some(pack),
+                "eval metric pack {} {}: {}",
+                pack.id,
+                pack.version,
+                pack.error
+            );
+        }
+        if previous.eval_registry.digest == registry.digest
+            && previous.eval_registry.rejected == registry.rejected
+        {
+            return Ok(Arc::clone(&previous.eval_registry));
+        }
+    }
+    Ok(Arc::new(registry))
 }
 
 /// The publisher comes from the unsigned manifest and selects the key that
@@ -1107,11 +1183,11 @@ mod publisher_key_tests {
 }
 
 #[cfg(test)]
-mod review_extension_tests {
+mod release_tests {
     use super::*;
     use cowboy_plugin_sdk::{PluginPayload, PluginRuntimeArtifacts};
 
-    fn write_review_release(
+    fn write_fixture_release(
         directory: &Path,
         publisher: &crate::machine_auth::MachineIdentity,
         manifest: &str,
@@ -1120,7 +1196,8 @@ mod review_extension_tests {
         let supported_platforms = match &payload {
             PluginPayload::WorkspaceExtension(contract) => contract.supported_platforms.clone(),
             PluginPayload::ReviewExtension(contract) => contract.supported_platforms.clone(),
-            _ => unreachable!("review extension fixture"),
+            PluginPayload::EvalMetricPack(_) => Vec::new(),
+            _ => unreachable!("declarative plugin fixture"),
         };
         let manifest: PluginManifest = serde_json::from_str(manifest).unwrap();
         let package = PluginPackage::new(
@@ -1164,7 +1241,11 @@ mod review_extension_tests {
         .unwrap();
         let marker = directory.join(format!("{}.release.json", manifest.id));
         fs::write(&marker, serde_json::to_vec(&release).unwrap()).unwrap();
-        assert!(read_release_at_most(&marker, 7).unwrap().is_none());
+        assert!(
+            read_release_at_most(&marker, release.release_schema - 1)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(
             read_supported_release(&marker).unwrap(),
             Some(release.clone())
@@ -1186,13 +1267,13 @@ mod review_extension_tests {
             serde_json::from_str(include_str!("../plugins/github/contract.json")).unwrap();
         let review: cowboy_plugin_sdk::ReviewExtensionContract =
             serde_json::from_str(include_str!("../plugins/vasco/contract.json")).unwrap();
-        let github = write_review_release(
+        let github = write_fixture_release(
             &catalog_root,
             &publisher,
             include_str!("../plugins/github/plugin.json"),
             PluginPayload::WorkspaceExtension(workspace.clone()),
         );
-        let vasco = write_review_release(
+        let vasco = write_fixture_release(
             &catalog_root,
             &publisher,
             include_str!("../plugins/vasco/plugin.json"),
@@ -1207,6 +1288,7 @@ mod review_extension_tests {
             state: RwLock::new(Arc::new(CatalogSnapshot {
                 external,
                 runtime: None,
+                eval_registry: Arc::new(MetricRegistry::build([])),
             })),
             refresh_lock: tokio::sync::Mutex::new(()),
             roots: vec![catalog_root],
@@ -1249,6 +1331,7 @@ mod review_extension_tests {
         *catalog.state.write() = Arc::new(CatalogSnapshot {
             external: BTreeMap::new(),
             runtime: None,
+            eval_registry: Arc::new(MetricRegistry::build([])),
         });
         assert!(
             catalog
@@ -1268,5 +1351,123 @@ mod review_extension_tests {
         .unwrap();
         assert!(read_release_at_most(&marker, 7).unwrap().is_none());
         assert!(read_supported_release(&marker).is_err());
+    }
+    #[tokio::test]
+    async fn metric_pack_publication_and_activation_are_distinct() {
+        let root = tempfile::tempdir().unwrap();
+        let publisher =
+            crate::machine_auth::MachineIdentity::load_or_create(&root.path().join("publisher"))
+                .unwrap();
+        let catalog_root = root.path().join("catalog");
+        let trust = catalog_root.join("trusted-publishers");
+        fs::create_dir_all(&trust).unwrap();
+        fs::write(trust.join("fixture.pub"), publisher.public_key()).unwrap();
+        let mut catalog = PluginCatalog {
+            embedded: BTreeMap::new(),
+            state: RwLock::new(Arc::new(CatalogSnapshot {
+                external: BTreeMap::new(),
+                runtime: None,
+                eval_registry: Arc::new(MetricRegistry::build([])),
+            })),
+            refresh_lock: tokio::sync::Mutex::new(()),
+            roots: vec![catalog_root.clone()],
+            plugin_dir: crate::plugin_dir::PluginDir::inspect(root.path()),
+            host_policy: HostActivationPolicy::default(),
+            disabled: BTreeSet::new(),
+        };
+        catalog.host_policy.source = HostSourcePolicy::CatalogOnly;
+        catalog.initialize().unwrap();
+        let storage =
+            crate::plugin_storage::PluginStorage::sqlite_files(catalog.plugin_dir.clone());
+        catalog.activate_runtime(&storage).await.unwrap();
+        let empty = catalog.eval_registry();
+
+        let valid = eval_fixture(&catalog_root, &publisher, "evals-valid", "turn");
+        assert_eq!(valid.release_schema, 9);
+        assert_eq!(catalog.refresh_with_runtime(&storage).await.unwrap(), 1);
+        assert!(Arc::ptr_eq(&empty, &catalog.eval_registry()));
+        assert!(catalog.released_plugins().is_empty());
+
+        // Simulate a new exact selection at the same Catalog publication boundary.
+        let pin = |release: &PluginRelease| crate::plugin_activation::HostReleasePin {
+            plugin_id: release.plugin_id.clone(),
+            plugin_version: release.plugin_version.clone(),
+            artifact_digest: release.artifact_digest.clone(),
+        };
+        catalog.host_policy.pin(pin(&valid), true).unwrap();
+        catalog.refresh_with_runtime(&storage).await.unwrap();
+        let active = catalog.eval_registry();
+        assert!(active.metric("evals-valid/metric").is_some());
+        assert!(empty.declarations().is_empty());
+        assert_ne!(empty.digest, active.digest);
+
+        let invalid = eval_fixture(&catalog_root, &publisher, "evals-invalid", "unknown");
+        assert_eq!(catalog.refresh_with_runtime(&storage).await.unwrap(), 2);
+        assert!(Arc::ptr_eq(&active, &catalog.eval_registry()));
+        catalog.host_policy.pin(pin(&invalid), true).unwrap();
+        let error = catalog.refresh_with_runtime(&storage).await.unwrap_err();
+        assert!(error.to_string().contains("unknown family"));
+        assert!(Arc::ptr_eq(&active, &catalog.eval_registry()));
+
+        // At restart an invalid persisted selection is reported without
+        // preventing valid packs or other Controller hosts from activating.
+        let external = catalog.load_external().unwrap();
+        *catalog.state.write() = Arc::new(CatalogSnapshot {
+            external,
+            runtime: None,
+            eval_registry: Arc::clone(&empty),
+        });
+        assert!(catalog.host_preflight_report().is_err());
+        catalog.activate_runtime(&storage).await.unwrap();
+        let restarted = catalog.eval_registry();
+        assert!(restarted.metric("evals-valid/metric").is_some());
+        assert!(restarted.metric("evals-invalid/metric").is_none());
+        assert!(
+            restarted.rejected["evals-invalid"]
+                .error
+                .contains("unknown family")
+        );
+        assert_eq!(restarted.digest, active.digest);
+
+        catalog.host_policy = HostActivationPolicy::default();
+        catalog.host_policy.source = HostSourcePolicy::CatalogOnly;
+        catalog.refresh_with_runtime(&storage).await.unwrap();
+        assert!(catalog.eval_registry().declarations().is_empty());
+        assert!(active.metric("evals-valid/metric").is_some());
+    }
+
+    fn eval_fixture(
+        directory: &Path,
+        publisher: &crate::machine_auth::MachineIdentity,
+        id: &str,
+        family: &str,
+    ) -> PluginRelease {
+        let manifest = serde_json::json!({
+            "schema_version": 1, "id": id, "version": "1.0.0",
+            "component_release": "3.232.0", "publisher": "fixture",
+            "kind": "eval_metric_pack", "entrypoint": "pack.json",
+            "components": [
+                {"id": "cowboy.plugin-contract", "version": "1.16.0"},
+                {"id": "cowboy.plugin-sdk", "version": cowboy_plugin_sdk::PLUGIN_SDK_VERSION}
+            ]
+        });
+        let pack = serde_json::from_value(serde_json::json!({
+            "schema": "matrix.eval_metric_pack/v1", "registry_api": 1,
+            "metrics": [{
+                "id": "metric", "version": 1, "title": "Duration", "description": "Fixture",
+                "domain": "fixture", "role": "diagnostic", "statistic": "mean_per_unit",
+                "numerator": {"family": family, "sum": ["duration_ms"], "where": {}},
+                "unit": "ms", "direction": "neutral", "strata": [],
+                "population": {"session_origin": ["interactive"]}, "min_units": 30,
+                "lifecycle": "active", "owner": "fixture"
+            }]
+        }))
+        .unwrap();
+        write_fixture_release(
+            directory,
+            publisher,
+            &manifest.to_string(),
+            PluginPayload::EvalMetricPack(pack),
+        )
     }
 }

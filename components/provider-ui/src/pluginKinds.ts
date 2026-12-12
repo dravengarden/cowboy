@@ -12,7 +12,11 @@ export const MACHINE_PLUGIN_KINDS = [
   "mcp_server",
   "machine_browser",
 ] as const;
-export const PLUGIN_KINDS = [...MACHINE_PLUGIN_KINDS, "authentication_provider"] as const;
+export const PLUGIN_KINDS = [
+  ...MACHINE_PLUGIN_KINDS,
+  "authentication_provider",
+  "eval_metric_pack",
+] as const;
 export type MachinePluginKind = (typeof MACHINE_PLUGIN_KINDS)[number];
 export type PluginKind = (typeof PLUGIN_KINDS)[number];
 export const machinePluginKinds = new Set<string>(MACHINE_PLUGIN_KINDS);
@@ -27,7 +31,7 @@ function exactSdkVersion(value: unknown): value is string {
   );
 }
 
-/** Match the Rust SDK's exact schema reservation for review-aware packages.
+/** Match the Rust SDK's exact schema reservations for data-only packages.
  * Schema 8 is the rollback boundary: it MUST NOT be used to relabel a
  * historical workspace payload, and old envelopes must never carry schema 3.
  * Unknown future envelopes are otherwise left for compatibility negotiation. */
@@ -42,6 +46,9 @@ export function reviewReleaseSchemaMatches(
     plugin_sdk_version: sdk,
     host_bundle_schema: host,
   } = requirements;
+  if (kind === "eval_metric_pack" || release === 9) {
+    return kind === "eval_metric_pack" && release === 9 && payload === 1 && host === undefined;
+  }
   if (kind === "workspace_extension") {
     if (payload === 1 || payload === 2) {
       return release === 3 && host === undefined;
@@ -87,6 +94,8 @@ export function pluginPayloadInterval(
         inventory.max_authentication_provider_schema,
         "Authentication Provider payload schema",
       ];
+    case "eval_metric_pack":
+      return [1, 0, "Controller-only eval metric pack schema"];
     case "workspace_extension":
       return [
         1,
@@ -129,6 +138,41 @@ export function pluginPayloadInterval(
         "code-intelligence payload schema",
       ];
   }
+}
+
+/** Check the package binding before a non-Rust reader handles a pack. The
+ * Controller separately validates terms against its fact schemas. */
+export function evalMetricPackBinding(input: unknown) {
+  const record = (value: unknown): Record<string, unknown> | undefined =>
+    typeof value === "object" && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
+  const plugin = record(input);
+  const manifest = record(plugin?.manifest);
+  const payload = record(plugin?.payload);
+  const pack = record(payload?.contract);
+  if (
+    plugin?.package_schema !== 1 ||
+    manifest?.kind !== "eval_metric_pack" ||
+    manifest.entrypoint !== "pack.json" ||
+    typeof manifest.id !== "string" ||
+    !exactSdkVersion(manifest.version) ||
+    payload?.kind !== "eval_metric_pack" ||
+    Object.keys(payload).some((key) => key !== "kind" && key !== "contract") ||
+    pack?.schema !== "matrix.eval_metric_pack/v1" ||
+    pack.registry_api !== 1 ||
+    !Array.isArray(pack.metrics) ||
+    Object.keys(pack).some((key) => !["schema", "registry_api", "metrics"].includes(key))
+  ) {
+    throw new Error("Invalid eval metric pack binding");
+  }
+  return {
+    plugin_id: manifest.id,
+    plugin_version: manifest.version,
+    plugin_kind: manifest.kind,
+    payload_schema: pack.registry_api,
+    release_schema: 9,
+  };
 }
 
 /** The data-only package binding that non-Rust build/publication readers need.

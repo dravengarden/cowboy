@@ -1,0 +1,220 @@
+{
+  "schema": "matrix.eval_metric_pack/v1",
+  "registry_api": 1,
+  "metrics": [
+    {
+      "version": 1,
+      "domain": "cache",
+      "denominator": {
+        "family": "turn",
+        "sum": [
+          "cache_read",
+          "cache_write",
+          "uncached_input"
+        ],
+        "where": {}
+      },
+      "quantile": null,
+      "direction": "higher_is_better",
+      "population": {
+        "session_origin": [
+          "interactive",
+          "managed_child"
+        ]
+      },
+      "strata": [
+        "provider",
+        "model",
+        "execution_mode"
+      ],
+      "min_units": 30,
+      "guardrail": null,
+      "lifecycle": "active",
+      "owner": "matrix",
+      "id": "cache_hit_ratio",
+      "title": "Cache hit ratio",
+      "description": "Cached input divided by all input tokens, including cache writes.",
+      "role": "driver",
+      "statistic": "proportion",
+      "numerator": {
+        "family": "turn",
+        "sum": [
+          "cache_read"
+        ],
+        "where": {}
+      },
+      "unit": "ratio"
+    },
+    {
+      "version": 1,
+      "domain": "cache",
+      "denominator": {
+        "family": "turn",
+        "count": "uncached_input",
+        "where": {}
+      },
+      "quantile": null,
+      "direction": "lower_is_better",
+      "population": {
+        "session_origin": [
+          "interactive",
+          "managed_child"
+        ]
+      },
+      "strata": [
+        "provider",
+        "model",
+        "execution_mode"
+      ],
+      "min_units": 30,
+      "guardrail": null,
+      "lifecycle": "active",
+      "owner": "matrix",
+      "id": "uncached_input_per_turn",
+      "title": "Uncached input per turn",
+      "description": "Uncached input tokens per turn that reports uncached input.",
+      "role": "driver",
+      "statistic": "ratio",
+      "numerator": {
+        "family": "turn",
+        "sum": [
+          "uncached_input"
+        ],
+        "where": {}
+      },
+      "unit": "tokens"
+    },
+    {
+      "version": 1,
+      "domain": "cache",
+      "denominator": {
+        "family": "turn",
+        "count": "cache_write",
+        "where": {}
+      },
+      "quantile": null,
+      "direction": "lower_is_better",
+      "population": {
+        "session_origin": [
+          "interactive",
+          "managed_child"
+        ]
+      },
+      "strata": [
+        "provider",
+        "model",
+        "execution_mode"
+      ],
+      "min_units": 30,
+      "guardrail": null,
+      "lifecycle": "active",
+      "owner": "matrix",
+      "id": "cache_write_per_turn",
+      "title": "Cache write per turn",
+      "description": "Cache-write tokens per turn that reports cache writes.",
+      "role": "diagnostic",
+      "statistic": "ratio",
+      "numerator": {
+        "family": "turn",
+        "sum": [
+          "cache_write"
+        ],
+        "where": {}
+      },
+      "unit": "tokens"
+    },
+    {
+      "version": 1,
+      "domain": "cache",
+      "denominator": {
+        "family": "cache_event",
+        "count": "$facts",
+        "where": {
+          "kind": [
+            "wake_classified"
+          ],
+          "outcome": [
+            "warm",
+            "cold"
+          ]
+        }
+      },
+      "quantile": null,
+      "direction": "lower_is_better",
+      "population": {
+        "session_origin": [
+          "interactive",
+          "managed_child"
+        ]
+      },
+      "strata": [
+        "provider",
+        "model",
+        "execution_mode"
+      ],
+      "min_units": 30,
+      "guardrail": null,
+      "lifecycle": "active",
+      "owner": "matrix",
+      "id": "cold_wake_rate",
+      "title": "Cold wake rate",
+      "description": "Fraction of classified warm and cold wakes that were cold.",
+      "role": "driver",
+      "statistic": "proportion",
+      "numerator": {
+        "family": "cache_event",
+        "count": "$facts",
+        "where": {
+          "kind": [
+            "wake_classified"
+          ],
+          "outcome": [
+            "cold"
+          ]
+        }
+      },
+      "unit": "ratio"
+    },
+    {
+      "version": 1,
+      "domain": "cache",
+      "denominator": {
+        "family": "turn",
+        "count": "$facts",
+        "where": {}
+      },
+      "quantile": null,
+      "direction": "lower_is_better",
+      "population": {
+        "session_origin": [
+          "interactive",
+          "managed_child"
+        ]
+      },
+      "strata": [
+        "provider",
+        "model",
+        "execution_mode"
+      ],
+      "min_units": 30,
+      "guardrail": null,
+      "lifecycle": "active",
+      "owner": "matrix",
+      "id": "renewal_rate",
+      "title": "Renewal rate",
+      "description": "Fraction of turns marked as renewed.",
+      "role": "diagnostic",
+      "statistic": "proportion",
+      "numerator": {
+        "family": "turn",
+        "count": "$facts",
+        "where": {
+          "renewed": [
+            true
+          ]
+        }
+      },
+      "unit": "ratio"
+    }
+  ]
+}

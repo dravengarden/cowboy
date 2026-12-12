@@ -130,18 +130,8 @@ impl InstallStep {
             "invalid installation operation"
         );
         ensure!(
-            matches!(
-                self.plugin_kind,
-                PluginKind::AgentProvider
-                    | PluginKind::CodeIntelligence
-                    | PluginKind::TelemetryBackend
-                    | PluginKind::WorkspaceExtension
-                    | PluginKind::ReviewExtension
-                    | PluginKind::MemoryBackend
-                    | PluginKind::CallProfile
-                    | PluginKind::MachineBrowser
-                    | PluginKind::McpServer
-            ) && self.plugin_version.len() <= 128
+            self.plugin_kind.machine_installable()
+                && self.plugin_version.len() <= 128
                 && semver::Version::parse(&self.plugin_version).is_ok(),
             "invalid installation capability or version"
         );

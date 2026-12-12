@@ -1,6 +1,7 @@
 import { Command } from "./lib/command.ts";
 import pluginManifestSchema from "../components/plugin-contract/schema.json";
 import {
+  evalMetricPackBinding,
   type PluginKind,
   reviewPackageBinding,
 } from "../components/provider-ui/src/pluginKinds.ts";
@@ -317,6 +318,17 @@ async function validatePluginPayload(
     assert(
       !exists(`plugins/${pluginId}/host.json`),
       `${pluginId}: data-only review Plugin cannot ship a host bundle`,
+    );
+  } else if (manifest.kind === "eval_metric_pack") {
+    const contract = await readJson<unknown>(`plugins/${pluginId}/${manifest.entrypoint}`);
+    evalMetricPackBinding({
+      package_schema: 1,
+      manifest,
+      payload: { kind: manifest.kind, contract },
+    });
+    assert(
+      !exists(`plugins/${pluginId}/host.json`),
+      `${pluginId}: eval metric pack cannot ship a host bundle`,
     );
   } else {
     const contract = await readJson<{ id: string; version: string }>(

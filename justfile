@@ -333,6 +333,10 @@ plugin-check: component-package-check
     bun test ./tools/worker-registry-input_test.ts
     bun tools/worker-registry-input.ts
 
+evals-registry-check:
+    bun tools/generate-eval-packs.ts --check
+    just test-rust-filter first_party_eval_packs_validate
+
 plugin-build PLUGIN:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1306,6 +1310,7 @@ check-gate: toolchain-check
     collect_named test-graph-build
     export COWBOY_TEST_GRAPH_ARTIFACTS="$PWD/target/test-graph/artifacts.json"
     just composition-check
+    just evals-registry-check
     reap
     while ((${#pending[@]})); do
       job="${pending[0]}"
