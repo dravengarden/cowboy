@@ -21,7 +21,7 @@ macro_rules! run_observed_action {
 
 /// Lock the owner and load a portable revocation still in progress.
 macro_rules! locked_revocation { ($tx:expr, $owner:expr, $operation:expr) => {{
-    let locked = sqlite_observe::query_origin("provider_accounts::portable", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+    let locked = sqlite_observe::query_origin("provider_accounts::portable::revocation", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
         .bind($owner).execute(&mut *$tx)).await?;
     ensure!(locked.rows_affected() == 1, "account_unavailable");
     let value: String = sql::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
@@ -132,6 +132,43 @@ pub enum Use<'a> {
     Observe,
 }
 
+/// Fixed diagnostic call-site classes. These do not participate in admission.
+#[derive(Clone, Copy)]
+pub enum PortableCall {
+    Vault,
+    Refresh,
+    Registration,
+    Release,
+    EventObservation,
+    EventProjection,
+    WorkerSnapshot,
+    Command,
+    Usage,
+    Other,
+}
+
+impl PortableCall {
+    fn origin(self, usage: &Use<'_>) -> &'static str {
+        match (self, usage) {
+            (Self::Vault, Use::Commit) => "provider_accounts::portable::vault_commit",
+            (Self::Vault, Use::SignIn(_)) => "provider_accounts::portable::vault_sign_in",
+            (Self::Refresh, Use::SignIn(_)) => "provider_accounts::portable::refresh_sign_in",
+            (Self::Refresh, _) => "provider_accounts::portable::refresh",
+            (Self::Registration, Use::Insert(_) | Use::InsertWithEnrollment(..)) => {
+                "provider_accounts::portable::register_insert"
+            }
+            (Self::Registration, _) => "provider_accounts::portable::register_projection",
+            (Self::Release, _) => "provider_accounts::portable::release",
+            (Self::EventObservation, _) => "provider_accounts::portable::event_observation",
+            (Self::EventProjection, _) => "provider_accounts::portable::event_projection",
+            (Self::WorkerSnapshot, _) => "provider_accounts::portable::worker_snapshot",
+            (Self::Command, _) => "provider_accounts::portable::command",
+            (Self::Usage, _) => "provider_accounts::portable::usage_dispatch",
+            _ => "provider_accounts::portable::other",
+        }
+    }
+}
+
 /// Revocation evidence still missing for a portable account key, as
 /// `(kind, target)` pairs.
 pub(super) fn missing(receipt: &Receipt) -> Vec<(&'static str, String)> {
@@ -182,17 +219,20 @@ impl Store {
         owner: &str,
         account: &ProviderAccountId,
         usage: Use<'_>,
+        call: PortableCall,
         serves: impl Fn(&Account) -> bool + Sync,
         action: impl FnOnce() -> F + Send,
     ) -> Result<T> {
         let mut out: Option<T> = None;
         let slot = &mut out;
+        let origin = call.origin(&usage);
         // Keep the backend transaction futures out of every caller's
         // async state (including session dispatch and worker admission).
         Box::pin(self.with_portable_account_inner(
             owner,
             account,
             usage,
+            origin,
             &serves,
             Box::new(move || {
                 let fut = action();
@@ -212,6 +252,7 @@ impl Store {
         owner: &'a str,
         account: &'a ProviderAccountId,
         usage: Use<'a>,
+        origin: &'static str,
         serves: &'a (dyn Fn(&Account) -> bool + Sync),
         action: BoxedAsyncAction<'a>,
     ) -> Result<()> {
@@ -251,7 +292,7 @@ impl Store {
         }
         macro_rules! admit { ($db:expr, $enroll_fn:path, $created_column:literal, $created_expr:literal, $backend:ident, $mirror:path) => {{
             let mut tx = sql::begin(&$db.pool).await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::portable", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+            let locked = sqlite_observe::query_origin(origin, sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
                 .bind(owner).execute(&mut *tx)).await?;
             ensure!(locked.rows_affected() == 1, "account_unavailable");
             let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
@@ -500,6 +541,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn portable_observation_call_sites_have_distinct_bounded_origins() {
+        let meta = crate::store::fixtures::session("sess-observed-portable");
+        let existing = Use::Existing(&meta);
+        let labels = [
+            PortableCall::Vault.origin(&Use::Commit),
+            PortableCall::Refresh.origin(&Use::Commit),
+            PortableCall::Registration.origin(&Use::Insert(&meta)),
+            PortableCall::Registration.origin(&existing),
+            PortableCall::Release.origin(&existing),
+            PortableCall::EventObservation.origin(&existing),
+            PortableCall::EventProjection.origin(&existing),
+            PortableCall::WorkerSnapshot.origin(&existing),
+            PortableCall::Command.origin(&existing),
+            PortableCall::Usage.origin(&Use::Observe),
+            PortableCall::Other.origin(&existing),
+        ];
+        assert!(
+            labels.iter().all(
+                |label| label.starts_with("provider_accounts::portable::") && label.len() <= 80
+            )
+        );
+        assert_eq!(
+            labels
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            labels.len()
+        );
+    }
+
     #[tokio::test]
     async fn revocation_wipes_a_portable_key_everywhere_before_completing() {
         let root = tempfile::tempdir().unwrap();
@@ -513,7 +585,14 @@ mod tests {
             let (store, id) = (store.clone(), id.clone());
             async move {
                 store
-                    .with_portable_account(OWNER, &id, Use::Commit, |_| true, || async { Ok(()) })
+                    .with_portable_account(
+                        OWNER,
+                        &id,
+                        Use::Commit,
+                        PortableCall::Other,
+                        |_| true,
+                        || async { Ok(()) },
+                    )
                     .await
             }
         };

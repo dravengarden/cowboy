@@ -29,6 +29,7 @@ fn activated(id: &str, source: &str) -> ActivatedHostPlugin {
         refresh_free_collector: false,
         refresh_free_reset: false,
         idle_renewal: false,
+        refresh_free_translation: false,
     }
 }
 

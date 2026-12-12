@@ -245,7 +245,20 @@ current agent.
   conflict.
 - Completed rows are pruned after 7 days, and only once the source session is
   gone.
+- For selected isolated SQLite execution (req-rs7tq2), the domain's one
+  claim slot stays occupied through cancellation, task Drop and reaping;
+  a lost execution/result is not a successful, deferred or definitive
+  claim. It triggers no external dispatch, release or stale reschedule.
+  Reread the durable row in the next sweep and recover any committed
+  but unobserved claim under its original lease and attempt fences.
+  Closing the domain stops sweep admission and joins both the GC task
+  and its independently owned claim before persistence teardown; no
+  later due row begins after stop is observed. A previously enqueued
+  Machine operation retains the original uncertain-effect fence.
 
 - Verified-by: `test:components/store/src/store/native_conversation_purges/tests.rs::h4_transactional_purging_claim_blocks_reference_writers_until_reconciled`
 - Verified-by: `test:components/store/src/store/native_conversation_purges/tests.rs::sqlite_r4_f5_prune_retains_completed_row_while_source_session_survives`
 - Verified-by: `test:components/store/src/store/native_conversation_purges/tests.rs::purge_scope_uses_each_agents_provider_and_account`
+- Verified-by: `test:components/server-runtime/src/server/persistence_lifetime/claim.rs::sqlite_claim_slot_remains_busy_until_cancelled_task_is_reaped`
+- Verified-by: `test:components/server-runtime/src/server/persistence_lifetime/claim.rs::sqlite_claim_lost_commit_recovers_original_lease_and_attempt`
+- Verified-by: `test:components/server-runtime/src/server/persistence_lifetime/tests.rs::sqlite_persistence_stop_reaps_real_gc_and_claim_before_writer_drain`

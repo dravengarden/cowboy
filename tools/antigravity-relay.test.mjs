@@ -72,6 +72,12 @@ test("cowboy-agy-relay hook and agy-hook symlink match hook.mjs decisions byte-f
       managed: false,
       confined: true,
     },
+    {
+      env: { [HOOK_PROFILE_ENV]: HOOK_PROFILE_ORDINARY, COWBOY_HOOK_EXECUTOR: "executor-v1" },
+      managed: false,
+      confined: false,
+      executor: true,
+    },
     { env: { [HOOK_PROFILE_ENV]: HOOK_PROFILE_MANAGED }, managed: true, confined: false },
     { env: {}, managed: true, confined: false },
   ];
@@ -81,6 +87,7 @@ test("cowboy-agy-relay hook and agy-hook symlink match hook.mjs decisions byte-f
       const payload = JSON.stringify({ toolCall: tc });
       const expected = decide(payload, {
         managed: mode.managed,
+        executor: mode.executor,
         urlFetchConfined: mode.confined,
       });
       const viaSubcommand = runHook(RELAY_BIN, ["hook"], payload, mode.env);

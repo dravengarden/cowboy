@@ -945,6 +945,7 @@ test("codex manifest declares signed delegation_profiles.executor_v1 without dis
     "features.in_app_local_automation=false",
     "features.in_app_voice=false",
     "features.image_generation=false",
+    "tools.experimental_request_user_input.enabled=false",
     "features.tool_suggest=false",
     "features.daemon_updates=false",
     "notify=[]",
@@ -952,6 +953,12 @@ test("codex manifest declares signed delegation_profiles.executor_v1 without dis
     "memories.use_memories=false",
   ]) {
     assert.ok(split.configuration.includes(expected), `missing ${expected}`);
+  }
+  assert.ok(
+    !manifest.runtime.arguments.includes("tools.experimental_request_user_input.enabled=false"),
+  );
+  for (const managed of Object.values(manifest.runtime.managed_profiles)) {
+    assert.ok(!managed.arguments.includes("tools.experimental_request_user_input.enabled=false"));
   }
   const joined = profile.arguments.join(" ");
   assert.doesNotMatch(joined, /features\.hooks|features\.plugins|skip_host_skill_discovery/);
@@ -1098,6 +1105,8 @@ process.stdout.write("[]");
         "approval_policy=never",
         "-c",
         "sandbox_mode=danger-full-access",
+        "-c",
+        "tools.experimental_request_user_input.enabled=false",
         "--forwarded-arg",
       ],
       {
@@ -1116,6 +1125,7 @@ process.stdout.write("[]");
     assert.ok(process.env.COWBOY_PRIVATE_CODEX_BRIDGE, "delegated launch keeps ordinary bridge");
     const delegatedArgs = JSON.parse(process.env.COWBOY_PRIVATE_CODEX_ARGUMENTS);
     assert.ok(delegatedArgs.includes("approval_policy=never"));
+    assert.ok(delegatedArgs.includes("tools.experimental_request_user_input.enabled=false"));
     assert.ok(delegatedArgs.includes('web_search="disabled"'));
     assert.ok(delegatedArgs.includes('service_tier="fast"'));
     assert.ok(
@@ -1160,6 +1170,10 @@ process.stdout.write("[]");
     assert.equal(process.env.COWBOY_CODEX_PROMPT_SUGGESTIONS, "1");
     const ordinaryArgs = JSON.parse(process.env.COWBOY_PRIVATE_CODEX_ARGUMENTS);
     assert.equal(ordinaryArgs.includes('web_search="disabled"'), false);
+    assert.equal(
+      ordinaryArgs.includes("tools.experimental_request_user_input.enabled=false"),
+      false,
+    );
     assert.ok(
       ordinaryArgs.includes(`developer_instructions=${JSON.stringify(AGENT_CALLS_PROMPT)}`),
     );

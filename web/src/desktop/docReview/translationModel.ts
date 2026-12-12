@@ -81,14 +81,17 @@ export function blockTranslatedQuote(
 export interface TranslationView {
   results: TranslationResults;
   degradedReason: string | null;
+  /** The server's message for the degraded reason, when it sent one. */
+  degradedMessage: string | null;
   providerModel: string | null;
 }
 
-const failed = (unit: TranslationUnit, reason: string): TranslationResult => ({
+const failed = (unit: TranslationUnit, reason: string, code?: string): TranslationResult => ({
   id: unit.id,
   block_hash: unit.block_hash,
   status: "failed",
   unverified_reason: reason,
+  ...(code ? { failure_code: code } : {}),
 });
 
 function verifiedResponse(
@@ -117,6 +120,7 @@ export class TranslationQueue {
   private enabled = false;
   private disposed = false;
   private degradedReason: string | null = null;
+  private degradedMessage: string | null = null;
   private providerModel: string | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
   constructor(
@@ -132,6 +136,7 @@ export class TranslationQueue {
       this.publish({
         results: new Map(this.results),
         degradedReason: this.degradedReason,
+        degradedMessage: this.degradedMessage,
         providerModel: this.providerModel,
       });
   }
@@ -163,6 +168,7 @@ export class TranslationQueue {
   retry(index: number) {
     if (!this.enabled || this.disposed) return;
     this.degradedReason = null;
+    this.degradedMessage = null;
     const active = new Set(this.inFlight.map((unit) => unit.id));
     const selected = this.units.filter((unit) => unit.rowIndex === index && !active.has(unit.id));
     for (const unit of selected) {
@@ -213,12 +219,14 @@ export class TranslationQueue {
       if (this.disposed) return;
       this.providerModel = reply.provider_model;
       this.degradedReason = reply.degraded_reason || null;
+      this.degradedMessage = (this.degradedReason && reply.degraded_message) || null;
       const byId = new Map(reply.results.map((result) => [result.id, result]));
       for (const unit of batch)
         this.results.set(unit.id, verifiedResponse(unit, byId.get(unit.id)));
     } catch (error) {
       if (this.disposed) return;
-      for (const unit of batch) this.results.set(unit.id, failed(unit, String(error)));
+      const reason = error instanceof Error ? error.message : String(error);
+      for (const unit of batch) this.results.set(unit.id, failed(unit, reason, "http"));
     } finally {
       this.inFlight = [];
       if (!this.disposed) {
@@ -236,15 +244,40 @@ export class TranslationQueue {
   }
 }
 
-export function translationDegradedMessage(reason: string): string {
+/** The reader notice of a degraded route; the server's message (which names
+ * the account) wins over the generic text of its closed code. */
+export function translationDegradedMessage(reason: string, message?: string | null): string {
+  if (message) return message.endsWith(".") ? message : `${message}.`;
   switch (reason) {
-    case "auth_refresh_required":
-      return "Codex token expired — resume a Codex session to refresh or switch translation provider.";
+    case "sign_in_required":
+      return "The Codex translation account must sign in again.";
+    case "account_unavailable":
+      return "The translation account is unavailable; choose a Codex account in Settings.";
+    case "machine_update_required":
+      return "No Machine can translate yet; update the Machine and its Codex Plugin.";
+    case "machine_unavailable":
+      return "The translation Machine is offline.";
+    case "machine_not_allowed":
+      return "Host policy does not allow Codex on the translation Machine.";
     case "missing_api_key":
       return "No API key configured for the translation provider.";
+    case "invalid_api_key":
+      return "The translation provider rejected its API key.";
     case "daily_budget_exceeded":
       return "Daily document translation token budget reached.";
     default:
       return reason;
   }
+}
+
+/** The short reason shown beside a failed block: the server's reason (which
+ * names the account where it applies), else the closed code's text. */
+export function translationFailureReason(result: TranslationResult): string {
+  const reason = result.unverified_reason?.trim();
+  if (reason) return reason.replace(/\.$/, "");
+  const code = result.failure_code;
+  if (code && code !== "upstream" && code !== "http") {
+    return translationDegradedMessage(code).replace(/\.$/, "");
+  }
+  return "no reason reported";
 }

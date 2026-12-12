@@ -7,6 +7,95 @@ use super::{StorageBackend, Store};
 use crate::agent_model::Status;
 use crate::model::{SessionMeta, SessionOrigin};
 
+tokio::task_local! {
+    static SQLITE_WRITE_LATCH: std::sync::Arc<SqliteWriteLatch>;
+}
+
+/// A one-shot checkpoint in an actual SQLite Store operation.
+pub struct SqliteWriteLatch {
+    site: &'static str,
+    armed: std::sync::atomic::AtomicBool,
+    panic_on_release: std::sync::atomic::AtomicBool,
+    reached: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    exited: tokio::sync::Notify,
+}
+
+impl SqliteWriteLatch {
+    pub fn new(site: &'static str) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            site,
+            armed: true.into(),
+            panic_on_release: false.into(),
+            reached: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+            exited: tokio::sync::Notify::new(),
+        })
+    }
+
+    pub async fn reached(&self) {
+        self.reached.notified().await;
+    }
+
+    pub async fn exited(&self) {
+        self.exited.notified().await;
+    }
+
+    pub fn panic_on_release(&self) {
+        self.panic_on_release
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn release(&self) {
+        self.release.notify_one();
+    }
+
+    pub(crate) fn current() -> Option<std::sync::Arc<Self>> {
+        SQLITE_WRITE_LATCH.try_with(std::sync::Arc::clone).ok()
+    }
+
+    pub async fn scope<T>(self: &std::sync::Arc<Self>, work: impl Future<Output = T>) -> T {
+        SQLITE_WRITE_LATCH.scope(self.clone(), work).await
+    }
+
+    pub(crate) async fn scope_optional<T>(
+        latch: Option<std::sync::Arc<Self>>,
+        work: impl Future<Output = T>,
+    ) -> T {
+        match latch {
+            Some(latch) => SQLITE_WRITE_LATCH.scope(latch, work).await,
+            None => work.await,
+        }
+    }
+
+    pub(crate) async fn pause(site: &'static str) {
+        if let Some(latch) = Self::current()
+            && latch.site == site
+            && latch.armed.swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            let _exit = LatchExit(&latch.exited);
+            latch.reached.notify_one();
+            latch.release.notified().await;
+            assert!(
+                !latch
+                    .panic_on_release
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                "fixture panicked inside SQLite writer"
+            );
+        }
+    }
+}
+
+struct LatchExit<'a>(&'a tokio::sync::Notify);
+
+impl Drop for LatchExit<'_> {
+    fn drop(&mut self) {
+        self.0.notify_one();
+    }
+}
+
+pub use sqlite_observe::{ErrorCounters, PoolLane};
+
 /// A Web session on Machine `hawk` in workspace `cowboy`.
 #[must_use]
 pub fn session(id: &str) -> SessionMeta {

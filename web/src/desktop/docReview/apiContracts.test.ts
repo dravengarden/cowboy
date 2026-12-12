@@ -1,7 +1,11 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { fetchSpecIndex, fetchSpecFile, fetchSpecBlob, pinSpec } from "../../api/specReviewApi";
-import { translateDocBlocks, clearDocTranslationCache } from "../../api/docTranslationApi";
+import {
+  translateDocBlocks,
+  clearDocTranslationCache,
+  updateDocTranslationPreferences,
+} from "../../api/docTranslationApi";
 
 test("spec inspection clients use the Controller contract and pin only session metadata", async () => {
   const original = globalThis.fetch;
@@ -49,6 +53,47 @@ test("translation batches send exact canonical source and hashes, never abort di
     assert.equal(calls[0]![1]?.signal, undefined);
     assert.equal(calls[1]![0], "/api/doc-translation/cache?route_hash=route");
     assert.equal(calls[1]![1]?.method, "DELETE");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("translation settings round-trip the Codex account and Machine choices", async () => {
+  const original = globalThis.fetch;
+  const calls: [string, RequestInit | undefined][] = [];
+  globalThis.fetch = (input, init) => {
+    calls.push([String(input), init]);
+    const changes = JSON.parse(String(init?.body)).changes;
+    return Promise.resolve(
+      Response.json({
+        status: "committed",
+        preferences: { scope: "doc_translation", revision: 4, values: { ...changes } },
+      }),
+    );
+  };
+  try {
+    const account = "11111111-1111-4111-8111-111111111111";
+    const saved = await updateDocTranslationPreferences({
+      datasetId: "dataset",
+      expectedRevision: 3,
+      changes: { account_id: account, machine_id: "ovh" },
+    });
+    const body = JSON.parse(String(calls[0]![1]?.body));
+    assert.equal(body.scope, "doc_translation");
+    assert.equal(body.expected_revision, 3);
+    assert.deepEqual(body.changes, { account_id: account, machine_id: "ovh" });
+    assert.equal(saved.preferences?.values.account_id, account);
+    assert.equal(saved.preferences?.values.machine_id, "ovh");
+    // Null restores the default account and automatic placement.
+    await updateDocTranslationPreferences({
+      datasetId: "dataset",
+      expectedRevision: 4,
+      changes: { account_id: null, machine_id: null },
+    });
+    assert.deepEqual(JSON.parse(String(calls[1]![1]?.body)).changes, {
+      account_id: null,
+      machine_id: null,
+    });
   } finally {
     globalThis.fetch = original;
   }

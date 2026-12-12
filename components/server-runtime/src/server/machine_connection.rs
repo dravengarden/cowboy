@@ -529,6 +529,8 @@ fn report_runtime_writer_failure(machine: &str, runtime: &RemoteRuntime, error: 
         %error, machine,
         reader_phase = pump.phase, reader_phase_ms = pump.duration_ms,
         reader_recent_slow = ?pump.recent_slow,
+        reader_worker_stage = ?pump.worker_stage,
+        reader_recent_worker_stage = ?pump.recent_worker_stage,
         "Machine runtime writer stopped"
     );
 }

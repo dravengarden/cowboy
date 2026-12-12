@@ -7,6 +7,10 @@ use crate::config::schema::{
 use crate::core::Hub;
 use crate::core::settings_keys::DELEGATION_TASK_PREFIX;
 use crate::provider_account::ProviderAccountId;
+use crate::store::eval_facts::capture::{
+    self,
+    observations::{Delegation, SessionContext},
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -57,7 +61,32 @@ impl GateSnapshot {
     }
 }
 
-fn reject(code: &'static str, reason: &str) -> Value {
+fn sol_context(parent: &SessionMeta) -> SessionContext {
+    SessionContext::from_meta(parent).target_provider("codex")
+}
+
+fn capture_refusal(
+    parent: &SessionMeta,
+    preset: Option<&str>,
+    code: &str,
+    task: Option<(&str, &str)>,
+    at: i64,
+) {
+    if capture::enabled()
+        && let Some(observation) = (Delegation {
+            preset,
+            error_code: Some(code),
+            state: Some("refused"),
+            ..Delegation::default()
+        })
+        .observe("refused", task.as_ref(), at, sol_context(parent))
+    {
+        observation.emit();
+    }
+}
+
+fn reject(parent: &SessionMeta, preset: Option<&str>, code: &'static str, reason: &str) -> Value {
+    capture_refusal(parent, preset, code, None, crate::usage::now_ms());
     tracing::info!(
         event_name = signal_codes::SignalCode::CowboyDelegationRefused.as_str(),
         code,
@@ -66,8 +95,10 @@ fn reject(code: &'static str, reason: &str) -> Value {
     json!({"status":"rejected","error":code,"reason":reason})
 }
 
-fn pause_refusal() -> Value {
+fn pause_refusal(parent: &SessionMeta, preset: Option<&str>) -> Value {
     reject(
+        parent,
+        preset,
         PAUSED,
         "Policy delegation is paused after repeated provider refusals.",
     )
@@ -103,10 +134,12 @@ pub async fn reserve(
         return Ok(None);
     }
     if paused(state, &meta) {
-        return Err(pause_refusal());
+        return Err(pause_refusal(&meta, Some(preset)));
     }
     ensure_recovered(state).await.map_err(|_| {
         reject(
+            &meta,
+            Some(preset),
             BUSY,
             "Previous executor watches could not yet be reconciled.",
         )
@@ -116,7 +149,7 @@ pub async fn reserve(
         return Ok(None); // A context boundary retired this gate while recovering.
     }
     if paused(state, &meta) {
-        return Err(pause_refusal());
+        return Err(pause_refusal(&meta, Some(preset)));
     }
     slots::reserve(state, &meta, preset).map(Some)
 }
@@ -132,22 +165,30 @@ pub async fn check_quota(
     quota::remember(state, owner, account);
     let decision = quota::check(state, owner, account).await;
     if !decision.snapshot.available {
-        return Err(reject(QUOTA, decision.reason));
+        return Err(reject(parent, None, QUOTA, decision.reason));
     }
     // A second provider refusal may have settled while usage was refreshing.
     // Serialize our last pause check with the durable refusal writer.
     let _refusals = state.sol_delegation_gate.refusals.lock().await;
     if paused(state, parent) {
-        return Err(pause_refusal());
+        return Err(pause_refusal(parent, None));
     }
     Ok(())
 }
 
 /// A missing/unavailable target account in a legacy context is a definite
 /// quota refusal, not an unknown creation effect.
-pub fn account_unavailable(state: &AppState, owner: &str, code: &str) -> Value {
+pub fn account_unavailable(
+    state: &AppState,
+    parent: &SessionMeta,
+    preset: &str,
+    owner: &str,
+    code: &str,
+) -> Value {
     quota::unavailable(state, owner);
     reject(
+        parent,
+        Some(preset),
         QUOTA,
         &format!("No Codex account could be resolved ({code})."),
     )

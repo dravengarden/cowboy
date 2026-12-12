@@ -11,6 +11,10 @@ use sha2::Digest as _;
 
 const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     (
+        "0127_eval_ledger.sql",
+        "c15b5cda402ce6f5f10102bf25efad852fabad7d553f2e51e51c63691022f511",
+    ),
+    (
         "0126_session_agents.sql",
         "c56d0fa71002c5818236fae832676fbcdce35adbdd492724527746095b17d570",
     ),
@@ -1186,4 +1190,24 @@ fn sqlite_session_agents_preserves_predecessor_rows_and_conflict_targets() {
        INSERT INTO session_experiment_assignments(session_id,session_created_at_ms,experiment_id,layer,arm_id) VALUES ('legacy',5,'e','prompt','a') ON CONFLICT(session_id,session_created_at_ms,experiment_id) DO NOTHING;
        SELECT seq FROM events INDEXED BY events_context_boundary_idx WHERE session_id='legacy' AND json_extract(payload,'$.update.sessionUpdate') IN ('context_cleared','context_rolled_over');
        SELECT seq FROM events INDEXED BY events_session_context_marker_idx WHERE session_id='legacy' AND json_extract(payload,'$.kind')='update' AND json_extract(payload,'$.update.sessionUpdate') IN ('user_message_chunk','cowboy_fork_origin','context_cleared','context_rolled_over');").unwrap();
+}
+
+const PUBLISHED_EVALS_SQLITE_MIGRATIONS: &[(&str, &str)] = &[(
+    "0001_eval_ledger.sql",
+    "bbd712aca3755549283c44076fcf1ff44aea3975994bb1ad2e3b0ef75231be9a",
+)];
+
+#[test]
+fn published_evals_sqlite_migrations_are_immutable() {
+    let directory =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations/evals_sqlite");
+    assert_published_migrations_are_immutable(&directory, PUBLISHED_EVALS_SQLITE_MIGRATIONS);
+}
+
+#[test]
+fn eval_ledger_migrations_have_backend_parity() {
+    assert_eq!(
+        include_str!("../migrations/0127_eval_ledger.sql").replace("BIGINT", "INTEGER"),
+        include_str!("../migrations/evals_sqlite/0001_eval_ledger.sql"),
+    );
 }

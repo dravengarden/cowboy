@@ -1596,13 +1596,8 @@ impl SqliteStorage {
         // A file Store partitions the existing twelve slots: ten main,
         // one control and one foreground content. Pending writers can
         // exhaust the main pool but cannot consume either reserve.
-        let (name, parameters) = url.split_once('?').unwrap_or((url, ""));
-        let in_memory = matches!(name, "sqlite::memory:" | "sqlite://:memory:")
-            || options.get_filename() == std::path::Path::new(":memory:")
-            || url::form_urlencoded::parse(parameters.as_bytes())
-                .any(|(key, value)| key == "mode" && value == "memory");
-        let max_connections = if in_memory { 1 } else { 10 };
-        let database_path = (!in_memory).then(|| options.get_filename().to_owned());
+        let database_path = super::eval_facts::durable_sqlite_path(url, &options)?;
+        let max_connections = if database_path.is_none() { 1 } else { 10 };
         let namespace = options
             .get_filename()
             .file_stem()
@@ -1636,7 +1631,8 @@ impl SqliteStorage {
             _observe_lifeline: Some(lifeline),
             reservations,
             pool,
-            artifacts: crate::artifacts::ArtifactStore::new(artifact_dir)?,
+            artifacts: crate::artifacts::ArtifactStore::new(artifact_dir)?
+                .with_timings(observer.artifact_timings()),
             database_path,
         })
     }
@@ -4660,7 +4656,10 @@ impl SqliteStorage {
         .await?;
         let mut newly_inserted_turn_ends = std::collections::HashSet::new();
         for (envelope, sequence, mut payload) in prepared {
-            self.artifacts.externalize_images(&mut payload)?;
+            self.artifacts.externalize_images_for(
+                &mut payload,
+                crate::artifacts::ArtifactCaller::EventBatch,
+            )?;
             if super::turn_cache_facts::upsert_event_row_sqlite(
                 &mut transaction,
                 envelope,
@@ -4731,11 +4730,6 @@ impl SqliteStorage {
             .await
             .context("commit SQLite event batch")?;
         Ok(())
-    }
-
-    pub(super) async fn clear_events(&self, session_id: &str, calls_before_ms: i64) -> Result<()> {
-        self.clear_conversation(session_id, calls_before_ms, None)
-            .await
     }
 
     pub(super) fn artifact_path(&self, name: &str) -> Option<std::path::PathBuf> {
@@ -5001,10 +4995,6 @@ impl SqliteStorage {
         .fetch_all(&self.pool)
         .await
         .context("list targeted SQLite Plugin generations")
-    }
-
-    pub(super) async fn purge_deleted(&self, retention_days: i64) -> Result<u64> {
-        crate::store::session_lineage::purge_deleted_sqlite(self, retention_days).await
     }
 
     /// Return free pages to the filesystem in bounded steps. Each step is its

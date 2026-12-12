@@ -127,6 +127,16 @@ reads, each once the account's budget allows, until one reads past the
 pending distribution. Codex declares no idle renewal: its CLI does not
 serialize concurrent refreshes even in one home.
 
+Document translation (Machine protocol 75, `TranslatePortableBlocks`) reuses
+this admission for the Codex route: the exact release must declare
+refresh-free usage and `"translation": "ephemeral_turn"` (Codex 3.6.113), the
+collector's `translate` runs one ephemeral read-only turn on a private copy of
+the sealed credential, the account guard is held only while staging and
+rechecking (2 s each), and a per-account translation slot is drained by a
+wipe, fence or removal. The generic `InvokePluginHost` never carries
+`translate_blocks`. See [the design](doc-translation-account-routing.md) and
+[`req-9d4t6e`](../specs/domains/doc-translation.md#req-9d4t6e-translation-is-opt-in-and-refresh-free).
+
 Known residual (owner decision, 2026-11-24): the Controller cannot see a
 worker launch already past the gate whose status has not changed yet, a
 reconnecting Machine whose worker snapshots have not arrived, a session

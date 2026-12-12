@@ -142,6 +142,9 @@ pub async fn update_value(
     } else {
         None
     };
+    if change.scope == crate::store::preferences::DOC_TRANSLATION_SCOPE {
+        validate_doc_translation(state, owner, operation, &change.changes).await?;
+    }
     let _rollover_write = if change.scope == crate::context_rollover::PREFERENCE_SCOPE {
         Some(
             super::session_context::rollover::policy_lock()
@@ -172,6 +175,54 @@ pub async fn update_value(
         }
         PreferenceResult::Invalid(code) => Err(code),
     }
+}
+
+/// Owner-scoped references of a document translation patch. Only the patched
+/// keys are checked, and only for a new operation (a replayed receipt
+/// returns its saved outcome): `account_id` must be a Codex account the
+/// caller owns and `machine_id` an enrolled Machine. A later removed account
+/// or Machine never blocks editing other fields; it degrades at request time.
+async fn validate_doc_translation(
+    state: &AppState,
+    owner: &str,
+    operation: &str,
+    changes: &Value,
+) -> Result<(), &'static str> {
+    let store = state.store.as_ref().ok_or("unavailable")?;
+    let receipt = store
+        .preference_receipt(owner, operation)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "translation preference receipt unavailable");
+            "unavailable"
+        })?;
+    if receipt.is_some() {
+        return Ok(());
+    }
+    if let Some(account) = changes.get("account_id").and_then(Value::as_str) {
+        let Ok(id) = account.parse::<crate::provider_account::ProviderAccountId>() else {
+            return Err("translation_account_invalid");
+        };
+        if !super::provider_accounts::translation::owns_codex_account(&state.accounts, owner, &id)
+            .await?
+        {
+            return Err("translation_account_invalid");
+        }
+    }
+    if let Some(machine) = changes.get("machine_id").and_then(Value::as_str) {
+        let enrolled = store.list_machines().await.map_err(|error| {
+            tracing::warn!(%error, "enrolled Machines unavailable");
+            "unavailable"
+        })?;
+        // A revoked Machine is no longer enrolled.
+        if !enrolled
+            .iter()
+            .any(|record| record.id == machine && !record.revoked)
+        {
+            return Err("translation_machine_invalid");
+        }
+    }
+    Ok(())
 }
 
 #[derive(Default, Deserialize)]

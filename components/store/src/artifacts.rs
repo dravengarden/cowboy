@@ -3,12 +3,17 @@
 use std::collections::HashSet;
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result};
 use base64::Engine as _;
 use sha2::{Digest as _, Sha256};
+pub use sqlite_observe::ArtifactCaller;
+use sqlite_observe::{ArtifactPhase, ArtifactTimings};
+
+mod timing;
 
 static ARTIFACT_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -18,24 +23,12 @@ static ARTIFACT_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// old modification time therefore sees the refreshed one and keeps the file.
 static PIN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn pin_guard() -> std::sync::MutexGuard<'static, ()> {
-    PIN_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 /// Serializes publishing an object (create, rename, directory fsync, and the
 /// unlink when that fsync fails) with reusing, pinning or withdrawing one, so
 /// nothing can adopt an object another writer is about to withdraw: an
 /// object is visible to a pin or a reuse only once its installation is
 /// durable. Taken after [`PIN_LOCK`] when both are held.
 static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn write_guard() -> std::sync::MutexGuard<'static, ()> {
-    WRITE_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
 
 // The worker-side half (prompt-echo image references) lives in `echo.rs`, the
 // only part of this module hashed into the worker generation.
@@ -46,6 +39,7 @@ pub use echo::{ECHO_ARTIFACT_FIELD, large_image_digest, reference_echoed_image};
 #[derive(Clone)]
 pub struct ArtifactStore {
     root: PathBuf,
+    timings: Option<Arc<ArtifactTimings>>,
 }
 
 impl ArtifactStore {
@@ -58,21 +52,69 @@ impl ArtifactStore {
     /// A store over `root` that never creates it, for a read-only `Store`
     /// that only inspects rows and never writes an artifact.
     pub(crate) fn unopened(root: PathBuf) -> Self {
-        Self { root }
+        Self {
+            root,
+            timings: None,
+        }
+    }
+
+    pub(crate) fn with_timings(mut self, timings: Option<Arc<ArtifactTimings>>) -> Self {
+        self.timings = timings;
+        self
+    }
+
+    fn pin_guard(&self, caller: ArtifactCaller) -> timing::TimedLock<'_> {
+        timing::lock(
+            &PIN_LOCK,
+            self.timings.as_deref(),
+            ArtifactPhase::PinWait,
+            caller,
+        )
+    }
+
+    fn write_guard(&self, caller: ArtifactCaller) -> timing::TimedLock<'_> {
+        timing::lock(
+            &WRITE_LOCK,
+            self.timings.as_deref(),
+            ArtifactPhase::WriteWait,
+            caller,
+        )
+    }
+
+    fn sync_install_directory(&self, caller: ArtifactCaller) -> Result<()> {
+        sync_directory_io(&self.root, self.timings.as_deref(), caller)
+            .with_context(|| format!("syncing artifact directory {}", self.root.display()))
     }
 
     /// Replace embedded ACP image data with a stable HTTP reference. Live ACP
     /// traffic remains inline; this runs only on the copy written to history.
     pub fn externalize_images(&self, value: &mut serde_json::Value) -> Result<()> {
-        self.externalize(value, crate::managed_calls::media::generated_update(value))
+        self.externalize_images_for(value, ArtifactCaller::Other)
     }
 
-    fn externalize(&self, value: &mut serde_json::Value, force: bool) -> Result<()> {
+    pub fn externalize_images_for(
+        &self,
+        value: &mut serde_json::Value,
+        caller: ArtifactCaller,
+    ) -> Result<()> {
+        self.externalize(
+            value,
+            crate::managed_calls::media::generated_update(value),
+            caller,
+        )
+    }
+
+    fn externalize(
+        &self,
+        value: &mut serde_json::Value,
+        force: bool,
+        caller: ArtifactCaller,
+    ) -> Result<()> {
         let force = force || crate::managed_calls::media::generated_update(value);
         match value {
             serde_json::Value::Array(values) => {
                 for value in values {
-                    self.externalize(value, force)?;
+                    self.externalize(value, force, caller)?;
                 }
             }
             serde_json::Value::Object(object) => {
@@ -83,18 +125,18 @@ impl ArtifactStore {
                         .and_then(serde_json::Value::as_str)
                         .unwrap_or("image/png")
                         .to_owned();
-                    externalize_object(self, object, &mime, force)?;
+                    externalize_object(self, object, &mime, force, caller)?;
                     if let Some(serde_json::Value::Object(source)) = object.get_mut("source") {
                         let source_mime = source
                             .get("media_type")
                             .and_then(serde_json::Value::as_str)
                             .unwrap_or(&mime)
                             .to_owned();
-                        externalize_object(self, source, &source_mime, force)?;
+                        externalize_object(self, source, &source_mime, force, caller)?;
                     }
                 }
                 for child in object.values_mut() {
-                    self.externalize(child, force)?;
+                    self.externalize(child, force, caller)?;
                 }
             }
             _ => {}
@@ -118,12 +160,12 @@ impl ArtifactStore {
                 .get("mimeType")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("image/png");
-            stored |= self.put(data, mime)?.is_some();
+            stored |= self.put(data, mime, ArtifactCaller::Prompt)?.is_some();
         }
         Ok(stored)
     }
 
-    fn put(&self, encoded: &str, mime: &str) -> Result<Option<String>> {
+    fn put(&self, encoded: &str, mime: &str, caller: ArtifactCaller) -> Result<Option<String>> {
         // Small icons cost more as separate HTTP requests; externalize only
         // payloads large enough to materially affect JSONB/WS history.
         if encoded.len() < INLINE_IMAGE_LIMIT_BYTES {
@@ -136,7 +178,7 @@ impl ArtifactStore {
                 return Ok(None);
             }
         };
-        self.put_bytes(&bytes, mime).map(Some)
+        self.put_bytes_for(&bytes, mime, caller).map(Some)
     }
 
     /// The URL [`Self::put_bytes`] stores `bytes` under, computed without
@@ -155,10 +197,14 @@ impl ArtifactStore {
     /// Explicit binary deliveries also persist small images. Callers validate
     /// the format and limits before publishing a managed artifact.
     pub fn put_bytes(&self, bytes: &[u8], mime: &str) -> Result<String> {
+        self.put_bytes_for(bytes, mime, ArtifactCaller::Delivery)
+    }
+
+    fn put_bytes_for(&self, bytes: &[u8], mime: &str, caller: ArtifactCaller) -> Result<String> {
         let hash = format!("{:x}", Sha256::digest(bytes));
         let extension = extension_for_mime(mime);
         let name = format!("{hash}.{extension}");
-        self.write_object(&name, bytes)?;
+        self.write_object(&name, bytes, caller)?;
         Ok(format!("/api/artifacts/{name}"))
     }
 
@@ -169,13 +215,18 @@ impl ArtifactStore {
     /// an object a crash could lose. A failure removes what this call staged
     /// and, when the directory fsync after the rename fails, the object it
     /// published, so a failed call leaves nothing a later reuse could adopt.
-    fn write_object(&self, name: &str, bytes: &[u8]) -> Result<bool> {
-        let _guard = write_guard();
-        self.write_object_locked(name, bytes)
+    fn write_object(&self, name: &str, bytes: &[u8], caller: ArtifactCaller) -> Result<bool> {
+        let _guard = self.write_guard(caller);
+        self.write_object_locked(name, bytes, caller)
     }
 
     /// [`Self::write_object`] for a caller holding [`WRITE_LOCK`].
-    fn write_object_locked(&self, name: &str, bytes: &[u8]) -> Result<bool> {
+    fn write_object_locked(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        caller: ArtifactCaller,
+    ) -> Result<bool> {
         let path = self.root.join(name);
         if path.exists() {
             // Refresh the age of a content-addressed object when a new event
@@ -184,10 +235,10 @@ impl ArtifactStore {
             // reference from a concurrent sweep. The entry may be one a
             // crashed process renamed but never made durable.
             refresh_age(&path)?;
-            sync_directory(&self.root)?;
+            self.sync_install_directory(caller)?;
             return Ok(false);
         }
-        let temp = self.stage(name, bytes)?;
+        let temp = self.stage(name, bytes, caller)?;
         let created = match std::fs::rename(&temp, &path) {
             Ok(()) => true,
             Err(error) if path.exists() => {
@@ -200,7 +251,7 @@ impl ArtifactStore {
                 return Err(error).context("publishing artifact");
             }
         };
-        if let Err(error) = sync_directory(&self.root) {
+        if let Err(error) = self.sync_install_directory(caller) {
             if created {
                 let _ = std::fs::remove_file(&path);
             }
@@ -211,7 +262,7 @@ impl ArtifactStore {
 
     /// Write `bytes` to a fresh staged file for `name` and fsync it; nothing
     /// is published. A failure removes the staged file.
-    fn stage(&self, name: &str, bytes: &[u8]) -> Result<PathBuf> {
+    fn stage(&self, name: &str, bytes: &[u8], caller: ArtifactCaller) -> Result<PathBuf> {
         let temp = self.root.join(format!(
             ".{name}.{}.{}.tmp",
             std::process::id(),
@@ -236,7 +287,13 @@ impl ArtifactStore {
             }) {
                 anyhow::bail!("injected staging failure");
             }
-            file.sync_all().context("syncing artifact")
+            timing::sync(
+                &file,
+                self.timings.as_deref(),
+                ArtifactPhase::FileSync,
+                caller,
+            )
+            .context("syncing artifact")
         })();
         if let Err(error) = staged {
             let _ = std::fs::remove_file(&temp);
@@ -255,20 +312,22 @@ impl ArtifactStore {
         let Some(path) = self.path(name) else {
             return Ok(false);
         };
-        let _pin = pin_guard();
-        let _write = write_guard();
+        let caller = ArtifactCaller::Pin;
+        let _pin = self.pin_guard(caller);
+        let _write = self.write_guard(caller);
         if !path.is_file() {
             return Ok(false);
         }
         refresh_age(&path)?;
-        sync_directory(&self.root)?;
+        self.sync_install_directory(caller)?;
         Ok(true)
     }
 
     /// `put_bytes` ordered against collection like [`Self::pin`].
     pub fn put_pinned(&self, bytes: &[u8], mime: &str) -> Result<String> {
-        let _guard = pin_guard();
-        self.put_bytes(bytes, mime)
+        let caller = ArtifactCaller::Widget;
+        let _guard = self.pin_guard(caller);
+        self.put_bytes_for(bytes, mime, caller)
     }
 
     /// Store every `(bytes, mime)` of a batch, pinned against collection,
@@ -289,8 +348,9 @@ impl ArtifactStore {
         if batch.is_empty() {
             return Ok(());
         }
-        let _pin = pin_guard();
-        let _write = write_guard();
+        let caller = ArtifactCaller::Widget;
+        let _pin = self.pin_guard(caller);
+        let _write = self.write_guard(caller);
         let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
         let mut existing = Vec::new();
         let withdraw_staged = |staged: &[(PathBuf, PathBuf)]| {
@@ -308,7 +368,7 @@ impl ArtifactStore {
             if staged.iter().any(|(_, staged)| *staged == path) {
                 continue;
             }
-            match self.stage(&name, bytes) {
+            match self.stage(&name, bytes, caller) {
                 Ok(temp) => staged.push((temp, path)),
                 Err(error) => {
                     withdraw_staged(&staged);
@@ -329,7 +389,7 @@ impl ArtifactStore {
             if FAIL_BATCH_PUBLISH.with(std::cell::Cell::get) {
                 anyhow::bail!("injected publish failure");
             }
-            sync_directory(&self.root)
+            self.sync_install_directory(caller)
         })();
         if let Err(error) = result {
             withdraw_staged(&staged);
@@ -339,7 +399,7 @@ impl ArtifactStore {
                 .iter()
                 .filter(|path| unlink_published(path).is_err())
                 .count();
-            let synced = sync_directory(&self.root).is_ok();
+            let synced = self.sync_install_directory(caller).is_ok();
             if lingering > 0 || !synced {
                 tracing::warn!(
                     objects = published.len(),
@@ -390,7 +450,7 @@ impl ArtifactStore {
                             >= minimum_age
                 });
                 if stale {
-                    let _guard = write_guard();
+                    let _guard = self.write_guard(ArtifactCaller::Collect);
                     match std::fs::remove_file(entry.path()) {
                         Ok(()) => removed = removed.saturating_add(1),
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -416,7 +476,7 @@ impl ArtifactStore {
             }
             // Re-read the age under the pin lock: a reference pinned since
             // the scan refreshed it, and must survive this sweep.
-            let _guard = pin_guard();
+            let _guard = self.pin_guard(ArtifactCaller::Collect);
             let fresh = std::fs::metadata(entry.path())
                 .and_then(|metadata| metadata.modified())
                 .map_or(true, |modified| {
@@ -594,11 +654,15 @@ fn nonempty_parent(path: &std::path::Path) -> Option<&std::path::Path> {
 
 /// Make a rename into `directory` durable.
 fn sync_directory(directory: &std::path::Path) -> Result<()> {
-    sync_directory_io(directory)
+    sync_directory_io(directory, None, ArtifactCaller::Other)
         .with_context(|| format!("syncing artifact directory {}", directory.display()))
 }
 
-fn sync_directory_io(directory: &std::path::Path) -> std::io::Result<()> {
+fn sync_directory_io(
+    directory: &std::path::Path,
+    timings: Option<&ArtifactTimings>,
+    caller: ArtifactCaller,
+) -> std::io::Result<()> {
     #[cfg(test)]
     if FAIL_DIRECTORY_SYNC.with(std::cell::Cell::get) {
         return Err(std::io::Error::other("injected directory fsync failure"));
@@ -612,7 +676,12 @@ fn sync_directory_io(directory: &std::path::Path) -> std::io::Result<()> {
     }) {
         return Err(kind.into());
     }
-    std::fs::File::open(directory).and_then(|directory| directory.sync_all())?;
+    timing::sync(
+        &std::fs::File::open(directory)?,
+        timings,
+        ArtifactPhase::DirectorySync,
+        caller,
+    )?;
     #[cfg(test)]
     DIRECTORY_SYNCS.fetch_add(1, Ordering::Relaxed);
     Ok(())
@@ -632,12 +701,13 @@ fn externalize_object(
     object: &mut serde_json::Map<String, serde_json::Value>,
     mime: &str,
     force: bool,
+    caller: ArtifactCaller,
 ) -> Result<()> {
     let Some(data) = object.get("data").and_then(serde_json::Value::as_str) else {
         return resolve_echo_reference(store, object, mime);
     };
     let url = if force {
-        match store_generated_image(store, data, mime) {
+        match store_generated_image(store, data, mime, caller) {
             Ok(url) => Some(url),
             Err(code) => {
                 // One rejected image must never poison the shared event batch.
@@ -656,7 +726,7 @@ fn externalize_object(
             }
         }
     } else {
-        store.put(data, mime)?
+        store.put(data, mime, caller)?
     };
     if let Some(url) = url {
         object.remove("data");
@@ -669,6 +739,7 @@ fn store_generated_image(
     store: &ArtifactStore,
     data: &str,
     mime: &str,
+    caller: ArtifactCaller,
 ) -> std::result::Result<String, &'static str> {
     use crate::managed_calls::media::MAX_IMAGE_BYTES;
     if data.len() > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
@@ -681,7 +752,7 @@ fn store_generated_image(
         return Err("artifact_too_large");
     }
     store
-        .put_bytes(&bytes, mime)
+        .put_bytes_for(&bytes, mime, caller)
         .map_err(|_| "artifact_storage_failed")
 }
 
@@ -731,6 +802,27 @@ fn extension_for_mime(mime: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn artifact_timing_counts_existing_locks_and_syncs_without_dynamic_labels() {
+        let dir = tempfile::tempdir().unwrap();
+        let timings = Arc::new(ArtifactTimings::default());
+        let store = ArtifactStore::new(dir.path().to_owned())
+            .unwrap()
+            .with_timings(Some(timings.clone()));
+        let url = store.put_pinned(b"widget", "image/png").unwrap();
+        assert!(store.pin(url.rsplit('/').next().unwrap()).unwrap());
+        let observed = timings.drain();
+        assert_eq!(observed.0[ArtifactPhase::PinWait as usize].0, 2);
+        assert_eq!(observed.0[ArtifactPhase::WriteWait as usize].0, 2);
+        assert_eq!(observed.0[ArtifactPhase::LockHeld as usize].0, 4);
+        assert_eq!(observed.0[ArtifactPhase::FileSync as usize].0, 1);
+        assert_eq!(
+            observed.0[ArtifactPhase::FileSync as usize].2,
+            ArtifactCaller::Widget as u8
+        );
+        assert_eq!(observed.0[ArtifactPhase::DirectorySync as usize].0, 2);
+    }
 
     #[test]
     fn externalizes_large_images_but_keeps_small_ones_inline() {
@@ -859,8 +951,12 @@ mod tests {
         let store = ArtifactStore::new(root.path().to_owned()).unwrap();
         let bytes = b"png-pinned".as_slice();
         let name = format!("{:x}.png", Sha256::digest(bytes));
-        assert!(store.write_object(&name, bytes).unwrap());
-        let installing = write_guard();
+        assert!(
+            store
+                .write_object(&name, bytes, ArtifactCaller::Other)
+                .unwrap()
+        );
+        let installing = store.write_guard(ArtifactCaller::Other);
         let (tx, rx) = std::sync::mpsc::channel();
         let pinning = std::thread::spawn({
             let store = store.clone();
@@ -888,7 +984,11 @@ mod tests {
         let store = ArtifactStore::new(root.path().to_owned()).unwrap();
         let name = |bytes: &[u8]| format!("{:x}.png", Sha256::digest(bytes));
         let existing = b"png-existing".to_vec();
-        assert!(store.write_object(&name(&existing), &existing).unwrap());
+        assert!(
+            store
+                .write_object(&name(&existing), &existing, ArtifactCaller::Other)
+                .unwrap()
+        );
         let (first, second) = (b"png-first".to_vec(), b"png-second".to_vec());
         let batch = vec![
             (existing.clone(), "image/png".to_owned()),
@@ -914,7 +1014,11 @@ mod tests {
         let store = ArtifactStore::new(root.path().to_owned()).unwrap();
         let name = |bytes: &[u8]| format!("{:x}.png", Sha256::digest(bytes));
         let existing = b"png-kept".to_vec();
-        assert!(store.write_object(&name(&existing), &existing).unwrap());
+        assert!(
+            store
+                .write_object(&name(&existing), &existing, ArtifactCaller::Other)
+                .unwrap()
+        );
         let batch = vec![
             (existing.clone(), "image/png".to_owned()),
             (b"png-one".to_vec(), "image/png".to_owned()),
@@ -1041,24 +1145,40 @@ mod tests {
         let name = |bytes: &[u8]| format!("{:x}.png", Sha256::digest(bytes));
         let (a, b) = (b"png-a".as_slice(), b"png-b".as_slice());
         FAIL_DIRECTORY_SYNC.with(|fail| fail.set(true));
-        assert!(store.write_object(&name(a), a).is_err());
+        assert!(
+            store
+                .write_object(&name(a), a, ArtifactCaller::Other)
+                .is_err()
+        );
         assert!(
             entries(root.path()).is_empty(),
             "{:?}",
             entries(root.path())
         );
         FAIL_DIRECTORY_SYNC.with(|fail| fail.set(false));
-        assert!(store.write_object(&name(a), a).unwrap());
+        assert!(
+            store
+                .write_object(&name(a), a, ArtifactCaller::Other)
+                .unwrap()
+        );
         // Reuse fsyncs the directory too, and fails when it cannot.
         let syncs = DIRECTORY_SYNCS.load(Ordering::Relaxed);
-        assert!(!store.write_object(&name(a), a).unwrap());
+        assert!(
+            !store
+                .write_object(&name(a), a, ArtifactCaller::Other)
+                .unwrap()
+        );
         assert!(DIRECTORY_SYNCS.load(Ordering::Relaxed) > syncs);
         FAIL_DIRECTORY_SYNC.with(|fail| fail.set(true));
         assert!(store.put_pinned(a, "image/png").is_err());
         FAIL_DIRECTORY_SYNC.with(|fail| fail.set(false));
         // A failure before the rename removes the staged file.
         FAIL_STAGE.with(|fail| fail.set(true));
-        assert!(store.write_object(&name(b), b).is_err());
+        assert!(
+            store
+                .write_object(&name(b), b, ArtifactCaller::Other)
+                .is_err()
+        );
         FAIL_STAGE.with(|fail| fail.set(false));
         assert_eq!(entries(root.path()), vec![name(a)]);
     }

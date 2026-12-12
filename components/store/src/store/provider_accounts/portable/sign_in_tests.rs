@@ -76,6 +76,7 @@ async fn sign_in(
             OWNER,
             account,
             Use::SignIn(who),
+            PortableCall::Other,
             |_| true,
             || {
                 ran = true;
@@ -666,8 +667,16 @@ async fn portable_observation_rechecks_antigravity_kill_switch_under_owner_lock(
         panic!("create")
     };
     let id = created.account_id;
-    let observe =
-        || store.with_portable_account(OWNER, &id, Use::Observe, |_| true, || async { Ok(7) });
+    let observe = || {
+        store.with_portable_account(
+            OWNER,
+            &id,
+            Use::Observe,
+            PortableCall::Other,
+            |_| true,
+            || async { Ok(7) },
+        )
+    };
     assert_eq!(observe().await.unwrap(), 7);
     let state = |state, revision| StateChange {
         account_id: id.as_str(),
@@ -690,6 +699,7 @@ async fn portable_observation_rechecks_antigravity_kill_switch_under_owner_lock(
             OWNER,
             &id,
             Use::Observe,
+            PortableCall::Other,
             |_| true,
             || async { panic!("blocked observation reached dispatch") },
         )

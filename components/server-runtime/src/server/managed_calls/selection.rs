@@ -2,7 +2,12 @@
 //! Routine and high-risk Codex reviews default to Sol Max (`sol-6-2-max`), and
 //! Claude reviews default to Opus High (routine) / Opus Max (high). Both Fable
 //! and Astra Max are restricted and gated by the Controller.
+use crate::core::SessionMeta;
 use crate::managed_calls::service::ReviewRoundCounts;
+use crate::store::eval_facts::capture::{
+    self,
+    observations::{Delegation, SessionContext},
+};
 use crate::store::preferences::skills::ReviewSkillConfig;
 use serde_json::{Value, json};
 
@@ -240,6 +245,13 @@ fn cross_vendor_same_model(
     }
 }
 
+#[derive(Default)]
+pub(super) struct ReviewAdmission<'a> {
+    pub config: Option<&'a ReviewSkillConfig>,
+    pub parent: Option<&'a SessionMeta>,
+    pub call_id: Option<&'a str>,
+}
+
 /// A fresh review's preset at admission, or the refusal to return. A high
 /// tier needs a reason the caller wrote; the CLI fills an omitted reason
 /// with its own default, which is no reason.
@@ -261,12 +273,12 @@ pub fn admit(
         explicit,
         (same_vendor, caller),
         quota,
-        None,
+        ReviewAdmission::default(),
     )
 }
 
 #[allow(clippy::too_many_arguments)] // Config augments the existing immutable route inputs.
-pub fn admit_with_config(
+pub(super) fn admit_with_config(
     request: &crate::managed_calls::Request,
     presets: &Value,
     provider: &str,
@@ -274,8 +286,9 @@ pub fn admit_with_config(
     explicit: Option<&str>,
     (same_vendor, caller): (bool, Option<Option<&str>>),
     quota: Option<(&Value, i64)>,
-    config: Option<&ReviewSkillConfig>,
+    admission: ReviewAdmission<'_>,
 ) -> Result<String, Value> {
+    let config = admission.config;
     let runnable = presets;
     let presets = &exclude_caller_model(runnable, same_vendor, caller);
     let risk = request
@@ -294,6 +307,16 @@ pub fn admit_with_config(
         .flatten()
         .unwrap_or("none");
     let decided = |outcome: &str, preset: Option<&str>| {
+        if let Some(parent) = admission.parent {
+            emit_routed(
+                parent,
+                admission.call_id,
+                request,
+                provider,
+                preset.or(explicit),
+                outcome,
+            );
+        }
         // Journal-retained (not evidence-only): routing is low volume and its
         // refusals leave no ledger row, so this is their only record.
         tracing::info!(
@@ -414,17 +437,25 @@ pub fn check_fresh_rounds(
     explicit: Option<&str>,
     counts: ReviewRoundCounts,
 ) -> Result<(), Value> {
-    check_fresh_rounds_with_config(request, provider, same_vendor, explicit, counts, None)
+    check_fresh_rounds_with_config(
+        request,
+        provider,
+        same_vendor,
+        explicit,
+        counts,
+        ReviewAdmission::default(),
+    )
 }
 
-pub fn check_fresh_rounds_with_config(
+pub(super) fn check_fresh_rounds_with_config(
     request: &crate::managed_calls::Request,
     provider: &str,
     same_vendor: bool,
     explicit: Option<&str>,
     counts: ReviewRoundCounts,
-    config: Option<&ReviewSkillConfig>,
+    admission: ReviewAdmission<'_>,
 ) -> Result<(), Value> {
+    let config = admission.config;
     let risk = request
         .labels
         .get(crate::managed_calls::review::RISK)
@@ -439,6 +470,16 @@ pub fn check_fresh_rounds_with_config(
         return Ok(());
     };
     let rounds = rounds::logged_rounds(has_task, false, counts);
+    if let Some(parent) = admission.parent {
+        emit_routed(
+            parent,
+            None,
+            request,
+            provider,
+            explicit,
+            "review_rounds_exhausted",
+        );
+    }
     tracing::info!(
         event_name = signal_codes::SignalCode::CowboyReviewRouted.as_str(),
         request_id = %request.request_id,
@@ -476,19 +517,20 @@ pub fn admit_continuation(
         preference,
         (child_preset, has_task, counts),
         same_vendor,
-        None,
+        ReviewAdmission::default(),
     )
 }
 
-pub fn admit_continuation_with_config(
+pub(super) fn admit_continuation_with_config(
     request: &crate::managed_calls::Request,
     presets: &Value,
     provider: &str,
     preference: &super::super::agent_tools::ReviewPreferences,
     (child_preset, has_task, counts): (Option<&str>, bool, ReviewRoundCounts),
     same_vendor: bool,
-    config: Option<&ReviewSkillConfig>,
+    admission: ReviewAdmission<'_>,
 ) -> Result<(), Value> {
+    let config = admission.config;
     let risk = request
         .labels
         .get(crate::managed_calls::review::RISK)
@@ -496,6 +538,16 @@ pub fn admit_continuation_with_config(
     let high_risk = risk == "high";
     let rounds = rounds::logged_rounds(has_task, true, counts);
     let decided = |outcome: &str| {
+        if let Some(parent) = admission.parent {
+            emit_routed(
+                parent,
+                admission.call_id,
+                request,
+                provider,
+                child_preset,
+                outcome,
+            );
+        }
         tracing::info!(
             event_name = signal_codes::SignalCode::CowboyReviewRouted.as_str(),
             request_id = %request.request_id,
@@ -569,6 +621,44 @@ pub fn admit_continuation_with_config(
     }
     decided("continued");
     Ok(())
+}
+
+/// Before admission a refusal is keyed by the parent and observation time.
+pub(super) fn emit_routed(
+    parent: &SessionMeta,
+    call_id: Option<&str>,
+    request: &crate::managed_calls::Request,
+    provider: &str,
+    preset: Option<&str>,
+    outcome: &str,
+) {
+    if !capture::enabled() {
+        return;
+    }
+    let accepted = matches!(outcome, "explicit" | "automatic" | "continued" | "approved");
+    let context = SessionContext::from_meta(parent).target_provider(provider);
+    let fact = Delegation {
+        purpose: Some(request.purpose),
+        preset,
+        risk: request
+            .labels
+            .get(crate::managed_calls::review::RISK)
+            .map(String::as_str),
+        state: accepted
+            .then_some("queued")
+            .or_else(|| (outcome != "astra_max_approval_pending").then_some("refused")),
+        error_code: (!accepted).then_some(outcome),
+        ..Delegation::default()
+    };
+    let key = call_id.filter(|_| accepted);
+    if let Some(observation) = fact.observe(
+        "routed",
+        key,
+        chrono::Utc::now().timestamp_millis(),
+        context,
+    ) {
+        observation.emit();
+    }
 }
 
 /// A high tier needs a reason the caller wrote; the CLI fills an omitted

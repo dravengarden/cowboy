@@ -389,8 +389,25 @@ async fn deliver(
             super::effectiveness::observe(&info.meta, policy, observation, compute_time, delivered);
         }
     };
+    let capture_push = |outcome: &str, event_id: Option<&str>| {
+        use crate::store::eval_facts::capture::{
+            self,
+            observations::{SessionContext, post_edit},
+        };
+        if capture::enabled() {
+            post_edit(
+                SessionContext::from_meta(&info.meta),
+                "push",
+                event_id,
+                outcome,
+                i64::try_from(start.elapsed().as_millis()).ok(),
+                None,
+            );
+        }
+    };
     let Some(text) = note(&value) else {
         record(false);
+        capture_push("nothing_to_deliver", None);
         tracing::info!(
             event_name = signal_codes::SignalCode::CowboyCodePostEditPush.as_str(),
             session,
@@ -410,6 +427,7 @@ async fn deliver(
         super::deliveries::digest(&value),
     ) else {
         record(false);
+        capture_push("suppressed", None);
         tracing::info!(
             event_name = signal_codes::SignalCode::CowboyCodePostEditPush.as_str(),
             session,
@@ -462,6 +480,7 @@ async fn deliver(
             };
             record(outcome == "injected");
             super::deliveries::finish(session, &delivery_id, state, None);
+            capture_push(&outcome, Some(&delivery_id));
             tracing::info!(
                 event_name = signal_codes::SignalCode::CowboyCodePostEditPush.as_str(),
                 session,
@@ -472,6 +491,7 @@ async fn deliver(
             record(false);
             state.hub.disarm_pending_echo(session, &cmid);
             super::deliveries::finish(session, &delivery_id, State::Refused, Some(&reason));
+            capture_push("not_delivered", Some(&delivery_id));
             tracing::info!(
                 event_name = signal_codes::SignalCode::CowboyCodePostEditPush.as_str(),
                 session,

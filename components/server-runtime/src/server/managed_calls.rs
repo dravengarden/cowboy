@@ -23,6 +23,7 @@ pub use notice_delivery::{
     spawn_commit_windowed_result, wake_notices_for_machine,
 };
 pub(crate) use runner::outcome::provider_refusal;
+pub(super) use runner::outcome::record_executor;
 
 use super::{AppState, AuthenticatedProductRequest, session_is_visible};
 use axum::{

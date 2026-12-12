@@ -358,6 +358,9 @@ pub struct MachinePluginStore {
     lifecycle: std::sync::Arc<tokio::sync::Mutex<()>>,
     last_inventory: std::sync::Arc<parking_lot::Mutex<Option<Vec<PluginInventory>>>>,
     native_observations: std::sync::Arc<native_usage::Observations>,
+    /// One document translation per (account, this Machine): its slot, cancel
+    /// channel and running collector; a wipe, fence or removal drains it.
+    translation_slots: std::sync::Arc<native_usage::Observations>,
     auth_candidates: std::sync::Arc<parking_lot::Mutex<()>>,
     /// Exact refresh candidates whose native auth probe failed, with their
     /// retry deadline. A rejected projection stays on disk until replaced, so
@@ -402,6 +405,10 @@ pub struct MachinePluginStore {
     >,
     #[cfg(test)]
     runtime_verifications: std::sync::Arc<AtomicU64>,
+    /// The most recent document translation run, for tests.
+    #[cfg(test)]
+    last_translation:
+        std::sync::Arc<parking_lot::Mutex<Option<std::sync::Arc<native_usage::RunTracker>>>>,
     #[cfg(test)]
     runtime_full_comparisons: std::sync::Arc<AtomicU64>,
 }
@@ -468,6 +475,7 @@ impl MachinePluginStore {
             lifecycle: std::sync::Arc::new(tokio::sync::Mutex::new(())),
             last_inventory: std::sync::Arc::new(parking_lot::Mutex::new(None)),
             native_observations: std::sync::Arc::default(),
+            translation_slots: std::sync::Arc::default(),
             auth_candidates: std::sync::Arc::default(),
             refresh_probe_failures: std::sync::Arc::default(),
             antigravity_renewal_bypass: std::sync::Arc::default(),
@@ -489,6 +497,8 @@ impl MachinePluginStore {
             runtime_verifications: std::sync::Arc::new(AtomicU64::new(0)),
             #[cfg(test)]
             runtime_full_comparisons: std::sync::Arc::new(AtomicU64::new(0)),
+            #[cfg(test)]
+            last_translation: std::sync::Arc::default(),
         };
         // The journal owner is held and no login task has been admitted yet.
         store.recover_completed_auth_candidates()?;
@@ -1269,9 +1279,16 @@ impl MachinePluginStore {
         let admitted_at = Instant::now();
         let mut lifecycle = Some(match admission {
             Some(admission) => {
-                tokio::time::timeout(admission.remaining()?, self.lock_lifecycle_owned())
-                    .await
-                    .map_err(|_| anyhow::anyhow!("portable_usage_busy"))?
+                let wait =
+                    tokio::time::timeout(admission.remaining()?, self.lock_lifecycle_owned());
+                // A cancelled translation stops waiting at once (the wait
+                // holds nothing; no staging has started).
+                tokio::select! {
+                    locked = wait => locked.map_err(|_| anyhow::anyhow!("portable_usage_busy"))?,
+                    () = admission.cancelled() => {
+                        return Err(anyhow::anyhow!("portable_translation_cancelled").into());
+                    }
+                }
             }
             None => self.lock_lifecycle_owned().await,
         });
@@ -1292,6 +1309,13 @@ impl MachinePluginStore {
             operation,
             payload,
         } = request;
+        // A translation turn holds the account's credential guard only while
+        // its private copy is staged, never across the model turn: refresh
+        // deliveries and usage reads are not blocked. Its own translation
+        // slot keeps a wipe, fence or removal from overlapping it.
+        if operation == PluginHostOperation::TranslateBlocks {
+            drop(account_guard.take());
+        }
         let mut environment = resolved.environment;
         let mut prepared_sidecars = if operation == PluginHostOperation::CollectUsage {
             self.prepare_usage_sidecars(
@@ -1331,26 +1355,30 @@ impl MachinePluginStore {
         let preparation_ms = admitted_at.elapsed().as_millis();
         tracing::info!(%plugin_id, ?operation, queue_ms, preparation_ms, "Plugin host preparation completed");
         let command_started = Instant::now();
-        let output = crate::account_admission::run_plugin(
-            program,
-            command_args,
-            &input,
+        let timeout = admission
+            .and_then(native_usage::HostAdmission::command_timeout)
+            .unwrap_or(crate::plugin_process::PLUGIN_COMMAND_TIMEOUT);
+        let on_started = |_process: Option<u32>| {
+            // Read-only observations may finish after a lifecycle change,
+            // but their result must pass the fence below. Reset and
+            // renewal are mutations: retain their serialization until
+            // completion. Legacy slots have no incarnation fence, so they
+            // also retain serialization across same-bytes
+            // uninstall/reinstallation.
+            if !matches!(
+                operation,
+                PluginHostOperation::ResetUsage | PluginHostOperation::RenewCredential
+            ) && resolved.installation_revision.is_some()
+            {
+                drop(lifecycle.take());
+            }
+        };
+        let output = run_host_command(
+            (program, command_args, &input),
+            timeout,
             &environment,
-            || {
-                // Read-only observations may finish after a lifecycle change,
-                // but their result must pass the fence below. Reset and
-                // renewal are mutations: retain their serialization until
-                // completion. Legacy slots have no incarnation fence, so they
-                // also retain serialization across same-bytes
-                // uninstall/reinstallation.
-                if !matches!(
-                    operation,
-                    PluginHostOperation::ResetUsage | PluginHostOperation::RenewCredential
-                ) && resolved.installation_revision.is_some()
-                {
-                    drop(lifecycle.take());
-                }
-            },
+            admission,
+            on_started,
         )
         .await;
         tracing::info!(%plugin_id, ?operation, command_ms = command_started.elapsed().as_millis(), total_ms = admitted_at.elapsed().as_millis(), completed = output.is_ok(), "Plugin host command completed");
@@ -1367,6 +1395,7 @@ impl MachinePluginStore {
                 &generation_digest,
                 auth_generation,
                 resolved.installation_revision.clone(),
+                admission,
             )
             .await?;
             tracing::info!(%plugin_id, ?operation, fence_ms = fence_started.elapsed().as_millis(),
@@ -1468,6 +1497,7 @@ impl MachinePluginStore {
             PluginHostOperation::ResetUsage => (&usage.reset_argv, "consume_reset"),
             PluginHostOperation::DecorateActivity => (&usage.collector_argv, "decorate_activity"),
             PluginHostOperation::RenewCredential => (&usage.collector_argv, "renew"),
+            PluginHostOperation::TranslateBlocks => (&usage.collector_argv, "translate"),
             PluginHostOperation::ExportTelemetry | PluginHostOperation::ExportOtlp => {
                 bail!("telemetry cannot use executable Plugin hosts")
             }
@@ -1558,8 +1588,25 @@ impl MachinePluginStore {
         generation_digest: &str,
         auth_generation: Option<u64>,
         revision: Option<crate::machine_protocol::installation_revision::InstallationRevision>,
+        admission: Option<&native_usage::HostAdmission>,
     ) -> std::result::Result<(), PluginHostInvocationFailure> {
-        let owned_lifecycle = self.lock_lifecycle_owned().await;
+        // Only a translation's admission can be cancelled: its owner (a wipe,
+        // fence or removal) must not wait for an unrelated lifecycle holder.
+        // Every other caller waits exactly as before.
+        let cancelled = || PluginHostInvocationFailure {
+            started: true,
+            error: anyhow::anyhow!("portable_translation_cancelled"),
+        };
+        if admission.is_some_and(native_usage::HostAdmission::is_cancelled) {
+            return Err(cancelled());
+        }
+        let owned_lifecycle = match admission {
+            Some(admission) => tokio::select! {
+                locked = self.lock_lifecycle_owned() => locked,
+                () = admission.cancelled() => return Err(cancelled()),
+            },
+            None => self.lock_lifecycle_owned().await,
+        };
         let store = self.clone();
         let pid = plugin_id.to_owned();
         let digest = generation_digest.to_owned();
@@ -1962,6 +2009,16 @@ impl MachinePluginStore {
         // Native observations can release the installation fence after spawn,
         // but a wipe must wait until this account's process has stopped. Acquire
         // in the same account -> lifecycle order as the observation path.
+        // A wipe first stops and drains this account's document translation
+        // (its process group and private copy) and keeps the slot until the
+        // projections are gone; a translation that does not exit fails the
+        // wipe closed instead of reporting it applied.
+        let translation =
+            if !self.account_id.is_default() && envelope.action == ProviderAuthAction::Wipe {
+                Some(self.cancel_and_drain_translation(&self.account_id).await?)
+            } else {
+                None
+            };
         let native_observation = if self.account_id.is_default() {
             None
         } else {
@@ -1972,6 +2029,7 @@ impl MachinePluginStore {
         let envelope = envelope.clone();
         let admission = crate::account_admission::current();
         tokio::task::spawn_blocking(move || {
+            let _translation = translation;
             let _native_observation = native_observation;
             let _lifecycle = lifecycle;
             if let Some(lease) = &admission {
@@ -5168,6 +5226,58 @@ pub fn telemetry_release(
         publisher_public_key: publisher.public_key().to_owned(),
         host_bundle_base64: None,
     }
+}
+
+/// Run one resolved host command. A translation turn settles its whole
+/// process group before its leader is reaped
+/// ([`crate::plugin_process::run_plugin_command_settled`]) and hands a group
+/// it could not settle to its slot, still pinned; every other operation runs
+/// as before.
+async fn run_host_command(
+    (program, args, input): (&str, &[String], &[u8]),
+    timeout: Duration,
+    environment: &BTreeMap<String, String>,
+    admission: Option<&native_usage::HostAdmission>,
+    on_started: impl FnOnce(Option<u32>),
+) -> std::result::Result<
+    crate::plugin_process::PluginCommandOutput,
+    crate::plugin_process::PluginCommandFailure,
+> {
+    let Some(tracker) = admission.and_then(native_usage::HostAdmission::tracker) else {
+        return crate::account_admission::run_plugin_with_timeout(
+            program,
+            args,
+            input,
+            timeout,
+            environment,
+            on_started,
+        )
+        .await;
+    };
+    if crate::account_admission::current().is_some() {
+        // Never through a contained (serialized) account; refused before
+        // admission too.
+        return Err(crate::plugin_process::PluginCommandFailure {
+            started: false,
+            timed_out: false,
+            error: anyhow::anyhow!("portable_translation_unsupported"),
+        });
+    }
+    let (output, unsettled) = crate::plugin_process::run_plugin_command_settled(
+        program,
+        args,
+        input,
+        timeout,
+        environment,
+        Some(tracker.cancel_receiver()),
+        native_usage::RUN_SETTLE_TIMEOUT,
+        on_started,
+    )
+    .await;
+    if let Some(unsettled) = unsettled {
+        tracker.keep_unsettled(unsettled);
+    }
+    output
 }
 
 #[cfg(test)]

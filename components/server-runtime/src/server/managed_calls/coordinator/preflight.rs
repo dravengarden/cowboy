@@ -6,12 +6,17 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{AppState, error, readiness};
+use crate::core::SessionMeta;
 use crate::machine_control::MachineControl;
 use crate::machine_protocol::{MANAGED_PREFLIGHT_PROTOCOL_VERSION, execution};
 use crate::managed_calls::lifecycle::{Placement, Record};
 use crate::managed_calls::notice::input_hint;
 use crate::managed_calls::service::{Choice, Ledger};
 use crate::managed_calls::{Conversation, Request, review};
+use crate::store::eval_facts::capture::{
+    self,
+    observations::{Delegation, SessionContext},
+};
 
 const DEADLINE: Duration = Duration::from_secs(3);
 
@@ -23,13 +28,14 @@ enum Outcome {
 }
 
 impl Outcome {
-    fn report(self) -> Result<(), Value> {
+    fn report(self, context: PreflightContext<'_>) -> Result<(), Value> {
         let (outcome, detail) = match &self {
             Self::Passed => ("passed", ""),
             Self::Refused(detail) => ("refused", detail.as_str()),
             Self::Skipped(detail) => ("skipped", *detail),
             Self::Timeout => ("timeout", "deadline_exceeded"),
         };
+        context.emit(outcome);
         tracing::info!(
             event_name = signal_codes::SignalCode::CowboyCallPreflight.as_str(),
             outcome,
@@ -42,6 +48,51 @@ impl Outcome {
             return Err(refusal);
         }
         Ok(())
+    }
+}
+
+struct PreflightContext<'a> {
+    parent: &'a SessionMeta,
+    provider: &'a str,
+    request: &'a Request,
+    placement: &'a Placement,
+    call_id: &'a str,
+    preset: Option<&'a str>,
+}
+
+impl PreflightContext<'_> {
+    fn emit(self, outcome: &str) {
+        if !capture::enabled() {
+            return;
+        }
+        let mut context = SessionContext::from_meta(self.parent).target_provider(self.provider);
+        context.envelope.machine_id = Some(self.placement.machine_id.clone());
+        context.workspace_id = Some(self.placement.workspace_id.clone());
+        let observation = Delegation {
+            purpose: Some(self.request.purpose),
+            preset: self.preset,
+            risk: self.request.labels.get(review::RISK).map(String::as_str),
+            state: match outcome {
+                "passed" => Some("queued"),
+                "refused" => Some("refused"),
+                _ => None,
+            },
+            error_code: match outcome {
+                "refused" => Some("invalid_input"),
+                "timeout" => Some("deadline_exceeded"),
+                _ => None,
+            },
+            ..Delegation::default()
+        }
+        .observe(
+            "preflight",
+            Some(self.call_id),
+            chrono::Utc::now().timestamp_millis(),
+            context,
+        );
+        if let Some(observation) = observation {
+            observation.emit();
+        }
     }
 }
 
@@ -116,15 +167,24 @@ pub(super) async fn admission_fence<'a>(
 /// insert. Older, unavailable or slow Machines retain the original behavior.
 pub(super) async fn admit(
     control: &MachineControl,
+    parent: &SessionMeta,
     ledger: &Ledger,
     provider: &str,
     request: &Request,
     (call_id, child_id): (&str, &str),
     choice: &Choice,
 ) -> Result<Record, AdmitError> {
-    probe(control, ledger.placement(), request)
+    let placement = ledger.placement();
+    probe(control, placement, request)
         .await
-        .report()
+        .report(PreflightContext {
+            parent,
+            provider,
+            request,
+            placement,
+            call_id,
+            preset: choice.preset.as_deref(),
+        })
         .map_err(AdmitError::Preflight)?;
     ledger
         .admit(provider, request, call_id, child_id, choice)

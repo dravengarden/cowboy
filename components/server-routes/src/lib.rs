@@ -46,6 +46,7 @@ pub fn platform_routes(state: &AppState) -> Router<Arc<AppState>> {
             "/api/observability/overview",
             get(api_observability_overview),
         )
+        .route("/api/evals/health", get(evals::health::api_evals_health))
         .route("/api/upgrades/overview", get(api_upgrade_overview))
         .route("/api/observability/signal-digest", get(api_signal_digest))
         .route("/api/observability/signal-triage", post(api_signal_triage))

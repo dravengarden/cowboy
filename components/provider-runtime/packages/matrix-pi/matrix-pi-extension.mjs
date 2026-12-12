@@ -1,4 +1,4 @@
-// Vendored from dravengarden/matrix-pi@23abd14 (just bundle): packages/extension/src/index.ts.
+// Vendored from dravengarden/matrix-pi@8ed0d09 (just bundle): packages/extension/src/index.ts.
 // Do not edit here; change matrix-pi and re-vendor.
 // packages/extension/src/index.ts
 import {
@@ -804,7 +804,7 @@ function breakpointCount(value) {
 }
 
 // packages/extension/src/index.ts
-var EXTENSION_VERSION = "0.3.0";
+var EXTENSION_VERSION = "0.3.1";
 var ALLOWED_PROVIDERS = /* @__PURE__ */ new Set([
   "google-ai-ultra",
   "deepseek",
@@ -865,6 +865,7 @@ async function matrixPi(pi) {
   const ledger = new ContextLedger();
   let frozen;
   let request;
+  let requestsSeen = false;
   const resync = (ctx) => {
     tracker.reset();
     request = void 0;
@@ -876,6 +877,20 @@ async function matrixPi(pi) {
     const data = saved?.type === "custom" ? saved.data : void 0;
     frozen = typeof data?.stable === "string" && typeof data.session === "string" ? { stable: data.stable, session: data.session } : void 0;
     channel.hello(ctx.sessionManager.getSessionId(), EXTENSION_VERSION, PI_VERSION);
+  });
+  pi.on("model_select", (event, ctx) => {
+    if (!requestsSeen) return;
+    const previous = event.previousModel;
+    if (previous?.provider === event.model.provider && previous.id === event.model.id) return;
+    resync(ctx);
+    channel.invalidation("model_change");
+  });
+  pi.on("thinking_level_select", (event, ctx) => {
+    if (!requestsSeen || event.level === event.previousLevel) return;
+    const compat = ctx.model?.compat;
+    if (compat?.supportsMidConvoEffort === true) return;
+    resync(ctx);
+    channel.invalidation("effort_change");
   });
   pi.on("session_compact", (_event, ctx) => {
     resync(ctx);
@@ -924,6 +939,7 @@ async function matrixPi(pi) {
       return void 0;
     }
     const payload = ctx.model?.api === "openai-responses" && frozen !== void 0 ? explicitCache(event.payload, frozen, config.promptCacheKey) : event.payload;
+    requestsSeen = true;
     const observation = tracker.observe(payload, frozen?.stable);
     request = {
       staticFingerprint: observation.staticFingerprint,

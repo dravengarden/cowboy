@@ -6,6 +6,7 @@ use crate::provider_account::ProviderAccountId;
 use crate::store::provider_accounts::logins::NativeCompletion;
 use crate::usage::native::Scope;
 
+mod eval_snapshots;
 pub(crate) mod portable;
 pub use portable::renewal::launch_hold;
 
@@ -897,6 +898,7 @@ async fn refresh_owned(
             Err(_) => {}
         }
     }
+    eval_snapshots::spawn(state.store.as_ref(), id.as_str(), &result);
     cache.data.lock().finish(&scope, result);
     if succeeded {
         state.usage.native.persist();

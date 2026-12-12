@@ -189,6 +189,7 @@ pub async fn refresh(
             &owner,
             account,
             usage,
+            crate::store::provider_accounts::portable::PortableCall::Refresh,
             |current| {
                 current.provider_id == provider
                     || packages

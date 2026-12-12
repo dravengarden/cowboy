@@ -111,6 +111,11 @@ pub(super) fn observe(
     compute_time: Duration,
     delivered: bool,
 ) {
+    use crate::store::eval_facts::capture::{
+        self,
+        observations::{SessionContext, count, post_edit},
+    };
+    let capture_id = capture::enabled().then(uuid::Uuid::new_v4);
     let now = Instant::now();
     let provider = meta.provider.as_str();
     let run_mode = policy.run_mode.as_str();
@@ -120,7 +125,12 @@ pub(super) fn observe(
         PostEditMode::Inject => "inject",
     };
     let (mut files, mut introduced_errors, mut introduced_warnings, mut escalated) = (0, 0, 0, 0);
-    for file in observation["files"].as_array().into_iter().flatten() {
+    for (index, file) in observation["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
         files += 1;
         escalated += file["comparison"]["escalated"].as_u64().unwrap_or(0);
         let Some(path) = file["path"].as_str() else {
@@ -151,6 +161,20 @@ pub(super) fn observe(
             .try_lock()
             .and_then(|mut tracker| tracker.update(&meta.id, path, &current, introduced, now));
         if let Some((resolved, persisted, elapsed_ms)) = followup {
+            if let Some(id) = capture_id {
+                for (outcome, diagnostics) in [("resolved", resolved), ("persisted", persisted)] {
+                    if diagnostics > 0 {
+                        post_edit(
+                            SessionContext::from_meta(meta),
+                            "followup",
+                            Some(&(id, index, outcome)),
+                            outcome,
+                            Some(count(elapsed_ms)),
+                            Some(count(diagnostics as u64)),
+                        );
+                    }
+                }
+            }
             tracing::info!(
                 event_name = signal_codes::SignalCode::CowboyCodePostEditFollowup.as_str(),
                 provider,
@@ -162,6 +186,16 @@ pub(super) fn observe(
                 elapsed_ms
             );
         }
+    }
+    if let Some(id) = capture_id {
+        post_edit(
+            SessionContext::from_meta(meta),
+            "observation",
+            Some(&id),
+            if delivered { "delivered" } else { "observed" },
+            None,
+            Some(introduced_errors + introduced_warnings),
+        );
     }
     tracing::info!(
         event_name = signal_codes::SignalCode::CowboyCodePostEditObservation.as_str(),

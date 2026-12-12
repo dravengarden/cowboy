@@ -15,10 +15,15 @@
 //! starts.
 use super::*;
 mod antigravity;
+mod translation;
 use crate::machine_protocol::portable_usage::{
     PortableRenewalRequest, PortableResetRequest, PortableUsageRequest, REFRESH_FREE_DECLARATION,
     RefreshFree, portable_usage_error_code,
 };
+pub use translation::PortableTranslationInvocation;
+pub(in crate::machine_plugins) use translation::RUN_SETTLE_TIMEOUT;
+#[cfg(test)]
+pub(in crate::machine_plugins) use translation::RunTracker;
 
 /// Every portable invocation must start within this bound of its receipt: the
 /// Controller abandons its wait after 45 seconds.
@@ -39,6 +44,12 @@ pub struct HostAdmission {
     /// collector, under the lifecycle lock after the exact release resolved;
     /// `true` when the invocation cannot run without one (a reset).
     private_home: Option<(u64, bool)>,
+    /// The collector command's own bound, when the operation has one (a
+    /// translation turn's 90 s); otherwise the ordinary Plugin command bound.
+    command_timeout: Option<Duration>,
+    /// What this run left to confirm gone: its process group and private
+    /// copy (a translation slot releases only after both are).
+    tracker: Option<Arc<translation::RunTracker>>,
 }
 
 impl HostAdmission {
@@ -49,7 +60,35 @@ impl HostAdmission {
             sidecars: None,
             expires_at_unix_ms: None,
             private_home: None,
+            command_timeout: None,
+            tracker: None,
         }
+    }
+
+    /// The translation run this admission belongs to, if any: its command
+    /// runs settled ([`crate::plugin_process::run_plugin_command_settled`]).
+    pub(in crate::machine_plugins) fn tracker(&self) -> Option<&Arc<translation::RunTracker>> {
+        self.tracker.as_ref()
+    }
+
+    /// Whether the run's owner asked it to stop (never for other operations).
+    pub(in crate::machine_plugins) fn is_cancelled(&self) -> bool {
+        self.tracker
+            .as_ref()
+            .is_some_and(|tracker| tracker.is_cancelled())
+    }
+
+    /// Resolves once the run's owner asked it to stop (never otherwise).
+    pub(in crate::machine_plugins) async fn cancelled(&self) {
+        match &self.tracker {
+            Some(tracker) => tracker.cancelled().await,
+            None => std::future::pending().await,
+        }
+    }
+
+    /// The operation-scoped collector command timeout, if any.
+    pub(in crate::machine_plugins) fn command_timeout(&self) -> Option<Duration> {
+        self.command_timeout
     }
 
     /// An admission that stages a private home of `generation`.
@@ -64,6 +103,14 @@ impl HostAdmission {
         if let Some(lease) = crate::account_admission::current() {
             lease.check()?;
         }
+        // A cancelled translation never starts (or stages) anything more.
+        ensure!(
+            !self
+                .tracker
+                .as_ref()
+                .is_some_and(|tracker| tracker.is_cancelled()),
+            "portable_translation_cancelled"
+        );
         ensure!(
             self.connected.load(Ordering::Acquire),
             "machine_connection_changed"
@@ -323,6 +370,18 @@ impl MachinePluginStore {
         request: &PortableUsageRequest,
         admission: &HostAdmission,
     ) -> Result<(Self, tokio::sync::OwnedMutexGuard<()>, RefreshFree)> {
+        self.admit_portable_waiting(request, admission, None).await
+    }
+
+    /// As [`Self::admit_portable`]; with `guard_wait`, the account's
+    /// credential guard is awaited at most that long and a busy account is
+    /// refused `account_busy` (a translation never queues behind an apply).
+    async fn admit_portable_waiting(
+        &self,
+        request: &PortableUsageRequest,
+        admission: &HostAdmission,
+        guard_wait: Option<Duration>,
+    ) -> Result<(Self, tokio::sync::OwnedMutexGuard<()>, RefreshFree)> {
         portable_account(
             &request.account_id,
             &request.plugin_id,
@@ -331,12 +390,33 @@ impl MachinePluginStore {
         let scoped = self
             .for_account(&request.account_id)
             .context("portable_usage_account_required")?;
-        let guard = tokio::time::timeout(admission.remaining()?, scoped.native_observation_guard())
-            .await
-            .map_err(|_| anyhow::anyhow!("portable_usage_busy"))?;
-        let lifecycle = tokio::time::timeout(admission.remaining()?, self.lock_lifecycle_owned())
-            .await
-            .map_err(|_| anyhow::anyhow!("portable_usage_busy"))?;
+        let guard = match guard_wait {
+            Some(wait) => {
+                let wait = tokio::time::timeout(
+                    wait.min(admission.remaining()?),
+                    scoped.native_observation_guard(),
+                );
+                tokio::select! {
+                    waited = wait => {
+                        let Ok(guard) = waited else {
+                            // The wait elapsed: an apply, wipe or read holds it.
+                            anyhow::bail!("account_busy");
+                        };
+                        guard
+                    }
+                    () = admission.cancelled() => anyhow::bail!("portable_translation_cancelled"),
+                }
+            }
+            None => tokio::time::timeout(admission.remaining()?, scoped.native_observation_guard())
+                .await
+                .map_err(|_| anyhow::anyhow!("portable_usage_busy"))?,
+        };
+        let wait = tokio::time::timeout(admission.remaining()?, self.lock_lifecycle_owned());
+        // A cancelled translation stops waiting at once (nothing is held).
+        let lifecycle = tokio::select! {
+            locked = wait => locked.map_err(|_| anyhow::anyhow!("portable_usage_busy"))?,
+            () = admission.cancelled() => anyhow::bail!("portable_translation_cancelled"),
+        };
         admission.remaining()?;
         let participants: Vec<String> = std::iter::once(request.plugin_id.clone())
             .chain(
@@ -449,6 +529,11 @@ impl MachinePluginStore {
         let parent = self.prepare_provider_root(plugin_id)?.join(PRIVATE_HOMES);
         let root = parent.join(format!("{:032x}", rand::random::<u128>()));
         crate::provider_account::prepare_private_directory(&parent)?;
+        // Recorded before anything is written into it: an owner that must
+        // confirm the copy gone knows it even if this staging is abandoned.
+        if let Some(tracker) = admission.and_then(|admission| admission.tracker.as_ref()) {
+            tracker.record_private(&root);
+        }
         fs::DirBuilder::new().mode(0o700).create(&root)?;
         let private = PrivateHome(Some(root));
         restore_projected_bundle(auth, private.path(), &bundle)?;
@@ -933,6 +1018,8 @@ mod tests {
             sidecars: None,
             expires_at_unix_ms: None,
             private_home: None,
+            command_timeout: None,
+            tracker: None,
         };
         assert_eq!(
             expired.remaining().unwrap_err().to_string(),

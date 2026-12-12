@@ -55,6 +55,7 @@ part of the primary phone/desktop product path.
 - [`remote-session-disaster-recovery.md`](remote-session-disaster-recovery.md) — Proposed recovery contract, October 24 incident audit, durable ACK gaps, per-session reconciliation and fault acceptance matrix; not implemented or activated
 - [`session-start-latency-2026-10-09.md`](session-start-latency-2026-10-09.md) — Remote Claude start stalls: single-flow Machine transport saturated by bulk writes, credit pacing, one-command startup survey and measurements
 - [`agent-api.md`](agent-api.md) — Matrix MCP: dynamic product control catalog, session/history/usage reads, durable receipts, coverage ledger and protocol 30–32 compatibility
+- [`evals.md`](evals.md) — Matrix Evals ledger, capture, projector and retention health
 - [`durable-session-notices.md`](durable-session-notices.md) — Durable session notices design (Step B draft, not implemented; open prerequisites listed): restart-safe `queue.submit`/`sessions.create` `notify:true` watches settled from committed evidence, tracked `session-notice:` notice kind with recovery, bounded approval/question/no-progress reminders, planner/executor policy in skills
 - [`session-heartbeat.md`](session-heartbeat.md) — Planner prompt-cache keep-warm design (revision 3): phase A wait-on-spawn, attempt-level cache evidence, effective TTL, wake classification, shadow heartbeat accounting, recurring audit and Claude refresh feasibility spike; phase B heartbeat sending gated on proof
 - [`sessions-delegate.md`](sessions-delegate.md) — `sessions.delegate` design: validated thin wrapper over `sessions.create` (preset/workspace checks, base merge step, versioned executor contract, task metadata, read-only shared managed-call results for the executor)
@@ -466,6 +467,7 @@ part of the primary phone/desktop product path.
 - [`releases/cowboy-upgrades-2026-09-30.md`](releases/cowboy-upgrades-2026-09-30.md) — Matrix dependency upgrade — 2026-09-30
 - [`releases/curlseal-lilac-flow-2026-09-19.md`](releases/curlseal-lilac-flow-2026-09-19.md) — Curlseal / Lilac Flow branding release
 - [`releases/device-transport-security-2026-10-03.md`](releases/device-transport-security-2026-10-03.md) — Mandatory device authentication and HTTPS — 2026-10-03
+- [`releases/doc-translation-account-rollout-2026-12-11.md`](releases/doc-translation-account-rollout-2026-12-11.md) — Rollout of document translation on a named Codex account: pin, Codex 3.6.113, Controller, Web and Machine protocol 75 (Falcon workers refused) — 2026-12-11
 - [`releases/execution-binding-readers-2026-10-01.md`](releases/execution-binding-readers-2026-10-01.md) — Execution binding readers, 2026-10-01
 - [`releases/machine-buffer-sync-candidate-2026-09-17.md`](releases/machine-buffer-sync-candidate-2026-09-17.md) — Machine-owned synchronization candidate — 2026-09-17
 - [`releases/machine-installer-refresh-2026-10-03.md`](releases/machine-installer-refresh-2026-10-03.md) — Enrolled Machine installer refresh — 2026-10-03

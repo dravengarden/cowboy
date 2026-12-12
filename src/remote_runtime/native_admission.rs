@@ -4,6 +4,9 @@
 //! ever falls back to the default account.
 use super::*;
 
+mod portable;
+use portable::portable_vault;
+
 /// How a persisted named session is bound. Vault generations are issued
 /// above every native generation of the account, so a session names a
 /// native login only while it was registered (and not yet carried) on one.
@@ -24,50 +27,7 @@ pub(super) enum EventAdmission {
 }
 
 use crate::store::is_retryable_native_store_error;
-
-async fn binding(
-    store: &crate::store::Store,
-    owner: &str,
-    meta: &crate::model::SessionMeta,
-) -> Result<Binding> {
-    match store
-        .native_login_for_registered_session(owner, &meta.id)
-        .await
-    {
-        Ok(Some((operation, completion))) => Ok(Binding::Native(operation, Box::new(completion))),
-        Ok(None) => Ok(Binding::Vault),
-        Err(error) => Err(error),
-    }
-}
-
-/// A Service-held lineage advances on every key change and the Machine
-/// re-projects the newest key into older generation homes, so an older
-/// session generation stays admitted like the default account's.
-fn vault_admits(
-    status: &crate::provider_service::ProviderAuthenticationStatus,
-    generation: u64,
-) -> bool {
-    generation > 0
-        && status.recipient_key.is_none()
-        && status.authentication_state == crate::provider_service::ServiceAuthenticationState::Ready
-        && status.auth_generation >= generation
-}
-
-/// The account vault holds a Ready key for this session at its generation or
-/// newer; returns the vault and the key's credential scope.
-fn portable_vault(
-    shared: &Shared,
-    meta: &crate::model::SessionMeta,
-) -> Option<(Arc<crate::provider_service::ProviderAuthService>, String)> {
-    let scope = shared
-        .provider_auth
-        .as_ref()?
-        .existing_account(&meta.provider_account_id)?;
-    let status = scope.status(&meta.provider)?;
-    meta.provider_auth_generation
-        .is_some_and(|generation| vault_admits(&status, generation))
-        .then_some((scope, status.authentication_scope))
-}
+use crate::store::provider_accounts::portable::PortableCall;
 
 /// Run `action` under fresh portable admission: the owner's account lock
 /// holds the exact persisted session row, the account is available and
@@ -80,6 +40,7 @@ async fn with_portable<T: Send, F: std::future::Future<Output = Result<T>> + Sen
     store: &crate::store::Store,
     owner: &str,
     meta: &crate::model::SessionMeta,
+    call: PortableCall,
     action: impl FnOnce() -> F + Send,
 ) -> Result<T> {
     let (scope, credential) = portable_vault(shared, meta).context("portable_key_unavailable")?;
@@ -94,6 +55,7 @@ async fn with_portable<T: Send, F: std::future::Future<Output = Result<T>> + Sen
             owner,
             &meta.provider_account_id,
             crate::store::provider_accounts::portable::Use::Existing(meta),
+            call,
             serves,
             || async {
                 anyhow::ensure!(
@@ -104,6 +66,21 @@ async fn with_portable<T: Send, F: std::future::Future<Output = Result<T>> + Sen
             },
         )
         .await
+}
+
+async fn binding(
+    store: &crate::store::Store,
+    owner: &str,
+    meta: &crate::model::SessionMeta,
+) -> Result<Binding> {
+    match store
+        .native_login_for_registered_session(owner, &meta.id)
+        .await
+    {
+        Ok(Some((operation, completion))) => Ok(Binding::Native(operation, Box::new(completion))),
+        Ok(None) => Ok(Binding::Vault),
+        Err(error) => Err(error),
+    }
 }
 
 /// The Service scope that owns a session's projected credentials, for
@@ -136,6 +113,7 @@ pub(super) async fn event(
     shared: &Shared,
     session_id: &str,
     worker_epoch: &str,
+    call: PortableCall,
     project: impl FnOnce() + Send,
 ) -> EventAdmission {
     let worker = shared.workers.lock().get(session_id).cloned();
@@ -203,7 +181,7 @@ pub(super) async fn event(
     }
     let projected = AtomicBool::new(false);
     let missing_worker = AtomicBool::new(false);
-    let outcome = snapshot_admission(shared, &worker, || {
+    let outcome = snapshot_admission(shared, &worker, call, || {
         // Recheck after the asynchronous DB admission. Drop the cache mutex
         // before invoking `project()` because projection itself updates that
         // cache (`update_snapshot_from_event`).
@@ -301,7 +279,7 @@ pub(super) async fn snapshot(
     worker: &WorkerSnapshot,
     project: impl FnOnce() + Send,
 ) -> bool {
-    let outcome = snapshot_admission(shared, worker, project).await;
+    let outcome = snapshot_admission(shared, worker, PortableCall::WorkerSnapshot, project).await;
     match outcome {
         EventAdmission::Admitted => {
             clear_transient_snapshot_failure(shared, &worker.session_id, &worker.worker_epoch);
@@ -333,14 +311,14 @@ pub(super) async fn snapshot(
 async fn admit_portable_snapshot(
     shared: &Shared,
     store: &crate::store::Store,
-    owner: &str,
-    machine: &str,
+    (owner, machine): (&str, &str),
     meta: &crate::model::SessionMeta,
     launch: &StartSession,
+    call: PortableCall,
     project: impl FnOnce() + Send,
 ) -> EventAdmission {
     let disconnected = AtomicBool::new(false);
-    match with_portable(shared, store, owner, meta, || async {
+    match with_portable(shared, store, owner, meta, call, || async {
         let fenced = shared.projection_fence.lock();
         if *fenced || shared.shutdown.load(Ordering::Acquire) {
             disconnected.store(true, Ordering::Release);
@@ -517,6 +495,7 @@ async fn recover_restarted_reload_rollback(
 async fn snapshot_admission(
     shared: &Shared,
     worker: &WorkerSnapshot,
+    call: PortableCall,
     project: impl FnOnce() + Send,
 ) -> EventAdmission {
     let meta = shared
@@ -582,8 +561,16 @@ async fn snapshot_admission(
         }
     };
     let Binding::Native(operation, completion) = selection else {
-        return admit_portable_snapshot(shared, &store, owner, &machine, &meta, launch, project)
-            .await;
+        return admit_portable_snapshot(
+            shared,
+            &store,
+            (owner, &machine),
+            &meta,
+            launch,
+            call,
+            project,
+        )
+        .await;
     };
     admit_native_snapshot(
         shared,
@@ -1404,15 +1391,22 @@ async fn send_portable<W: tokio::io::AsyncWrite + Unpin + Send>(
         let started = AtomicBool::new(false);
         let skipped = AtomicBool::new(false);
         let command = command.clone();
-        let result = with_portable(shared, store, owner, meta, || async {
-            validate_delivery(shared, meta, &command)?;
-            if !reserve_for_write(shared, expected, &command) {
-                skipped.store(true, Ordering::Release);
-                anyhow::bail!("send_skipped");
-            }
-            started.store(true, Ordering::Release);
-            write_broker_frame(writer, &Frame::CoreCommand { command }).await
-        })
+        let result = with_portable(
+            shared,
+            store,
+            owner,
+            meta,
+            PortableCall::Command,
+            || async {
+                validate_delivery(shared, meta, &command)?;
+                if !reserve_for_write(shared, expected, &command) {
+                    skipped.store(true, Ordering::Release);
+                    anyhow::bail!("send_skipped");
+                }
+                started.store(true, Ordering::Release);
+                write_broker_frame(writer, &Frame::CoreCommand { command }).await
+            },
+        )
         .await;
         match result {
             Ok(()) => return Ok(SendOutcome::Sent),
@@ -1559,6 +1553,7 @@ mod tests {
                 OWNER,
                 &session.provider_account_id,
                 crate::store::provider_accounts::portable::Use::Insert(session),
+                PortableCall::Registration,
                 |_| true,
                 || async { Ok(()) },
             )
@@ -1571,9 +1566,11 @@ mod tests {
         owner: &str,
         meta: &crate::model::SessionMeta,
     ) -> bool {
-        with_portable(shared, store, owner, meta, || async { Ok(()) })
-            .await
-            .is_ok()
+        with_portable(shared, store, owner, meta, PortableCall::Other, || async {
+            Ok(())
+        })
+        .await
+        .is_ok()
     }
 
     #[tokio::test]
@@ -2550,7 +2547,7 @@ mod tests {
         }
         *rt1.shared.native_store.lock() = Some(("hawk".into(), store.clone()));
         assert_eq!(
-            snapshot_admission(&rt1.shared, &worker, || {}).await,
+            snapshot_admission(&rt1.shared, &worker, PortableCall::Other, || {}).await,
             EventAdmission::Retryable {
                 transient_store: true
             },
@@ -2859,7 +2856,7 @@ mod tests {
 
         // While SQL still holds 2.0.0, snapshot_admission stays Retryable!
         assert_eq!(
-            snapshot_admission(&rt1.shared, &worker, || {}).await,
+            snapshot_admission(&rt1.shared, &worker, PortableCall::Other, || {}).await,
             EventAdmission::Retryable {
                 transient_store: true
             }
@@ -2876,7 +2873,7 @@ mod tests {
         // Next snapshot_admission reconciles Hub directly from SQL and admits!
         let mut projected = false;
         assert_eq!(
-            snapshot_admission(&rt1.shared, &worker, || {
+            snapshot_admission(&rt1.shared, &worker, PortableCall::Other, || {
                 projected = true;
             })
             .await,
