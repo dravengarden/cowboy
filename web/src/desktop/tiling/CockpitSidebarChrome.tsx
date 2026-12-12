@@ -18,7 +18,7 @@ export function AppCockpitSidebarChrome({
   openSettings: AppSidebarHeaderProps["openSettings"];
 }): React.JSX.Element {
   const stage = useDesktopStage();
-  const { groups, create } = useCockpitNavigator(navigator.onNew);
+  const { groups } = useCockpitNavigator();
   const attention = useDesktopAttention();
   const pick = (id: string) => {
     attention?.cancelAutoReturn();
@@ -79,7 +79,7 @@ export function AppCockpitSidebarChrome({
           activeId={stage.focusedTab?.surface.sessionId && stage.parents.has(stage.focusedTab.surface.sessionId)
             ? stage.focusedTab.surface.sessionId : stage.rootKey}
           onPick={pick}
-          onCreate={create}
+          onCreate={navigator.onNew}
           hideTitle={false}
           desktopHeaderActions={null}
         />

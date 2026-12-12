@@ -245,13 +245,9 @@ function buildCockpitCommands(
   };
   return [
     ...tilingCommands(live),
-    leaderCommand("session.new", "Create", DESKTOP_WORKSPACE_KEYS.newSession, () => {
-      const button = document.querySelector<HTMLElement>(
-        '[data-cockpit-navigator] [data-ui-choice-menu="Create"]',
-      );
-      if (button && s().geometry.sidebarW > 0) button.click();
-      else host.current.onNewSession();
-    }),
+    leaderCommand("session.new", "New Session", DESKTOP_WORKSPACE_KEYS.newSession, () =>
+      host.current.onNewSession(),
+    ),
     ...navigatorViewCommands((view) => s().revealSidebar(view)),
     leaderCommand(
       "sessions.viewMenu",

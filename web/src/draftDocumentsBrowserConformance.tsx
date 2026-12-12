@@ -1137,7 +1137,7 @@ export async function runDraftDocumentsBrowserConformance(
       await tick();
       // V4's Navigator title ChoiceMenu is replaced by the compact rail
       // under L82 when there is not room for a full sidebar.
-      const create = container.querySelector<HTMLElement>('[data-ui-choice-menu="Create"]');
+      const create = container.querySelector<HTMLElement>("[data-desktop-create] button");
       const navigator = container.querySelector<HTMLElement>("[data-cockpit-navigator]");
       if (navigator?.hidden) {
         check(container.querySelector('button[aria-label^="Expand Sessions"]'), "Collapsed Navigator can reopen");
