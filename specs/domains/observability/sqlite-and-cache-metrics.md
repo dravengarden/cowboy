@@ -84,7 +84,9 @@ Source: `components/sqlite-observe/src/hooks.rs`, `components/sqlite-observe/src
 - Verified-by: `test:src/logs/sqlite_metrics.rs::sqlite_observe_daily_caps`
 - Verified-by: `test:components/store/src/store/read_reservations/tests.rs::sqlite_read_reservation_open_recycle_and_independent_admission`
 - Verified-by: `test:components/store/src/store/read_reservations/tests.rs::sqlite_read_reservation_freshness_and_failure_are_not_fallbacks`
-- Verified-by: manual:Planned bounded static origin classes, artifact/metrics and runtime interval timing/coverage, actual combined serialized-volume regression.
+- Verified-by: `test:components/store/src/store/provider_accounts/portable.rs::portable_observation_call_sites_have_distinct_bounded_origins`
+- Verified-by: `test:components/store/src/artifacts.rs::artifact_timing_counts_existing_locks_and_syncs_without_dynamic_labels`
+- Verified-by: `test:components/sqlite-observe/src/execution_timing.rs::sqlite_execution_timing_preserves_intervals_and_peak_caller`
 
 ### req-y10002: Busy handling and separate process counters
 
@@ -124,7 +126,7 @@ Source: `components/sqlite-observe/src/{hooks,timeout,origin}.rs`,
 - Verified-by: `test:components/store/src/store/observed_sql.rs::sqlite_observe_query_construction_retains_callsite_across_binds`
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_terminal_pool_timeouts_are_not_busy_and_keep_lane`
 - Verified-by: `test:src/logs/sqlite_metrics.rs::sqlite_observe_pool_timeouts_are_separate_and_lane_attributed`
-- Verified-by: manual:Planned isolated selected-path scoped lane/error/operation attribution and original timeout/busy classification fixture.
+- Verified-by: `test:components/server-runtime/src/server/persistence_lifetime/tests.rs::sqlite_persistence_claim_keeps_scoped_main_timeout_classification`
 
 ### req-y10003: Histogram aggregation without duplicate populations
 

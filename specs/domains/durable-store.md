@@ -253,4 +253,10 @@ decisions. Remaining reader/admission/liveness delay is evidence to
 investigate, not a claimed pass; no duplicate mutation authority or
 active transport cutover.
 
-- Verified-by: manual:Planned actual selected-path real WAL fail-before/pass-after and startup/teardown, claim-slot cancellation/reaping, writer-health/ACK, durable/reference/account contracts, bounded observations, complete gate and Controller receipt.
+- Verified-by: `test:components/server-runtime/src/server/persistence_lifetime/wal_tests.rs::sqlite_wal_event_writer_releases_lock_during_primary_stall`
+- Verified-by: `test:components/server-runtime/src/server/persistence_lifetime/wal_tests.rs::sqlite_wal_purge_claim_releases_lock_during_primary_stall`
+- Verified-by: `test:components/server/src/server/persistence_tests.rs::sqlite_persistence_post_open_startup_error_drains_before_unlock`
+- Verified-by: `test:components/server-runtime/src/server/persistence_lifetime/tests.rs::sqlite_persistence_writer_deadline_signals_watch_closes_queue_and_reaps`
+- Verified-by: `test:components/server-runtime/src/server/persistence_lifetime/tests.rs::sqlite_persistence_fatal_overrides_success_and_retains_lock_until_reap`
+- Verified-by: `test:components/server/src/main.rs::fatal_persistence_exit_does_not_wait_for_primary_runtime_drop`
+- Verified-by: `check:check-compact`

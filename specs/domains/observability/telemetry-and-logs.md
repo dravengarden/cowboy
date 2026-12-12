@@ -62,7 +62,8 @@ Source: `src/logs/capture.rs`, `src/logs/reason.rs`, `src/logs/storage.rs`,
 - Verified-by: `test:src/logs/tests.rs::incomplete_shutdown_flush_is_explicit_in_coverage`
 - Verified-by: `test:src/observability.rs::frontend_performance_write_failure_records_cause_and_last_error_code`
 - Verified-by: `test:src/remote_runtime/pump_observation.rs::runtime_pump_progress_attributes_pending_and_recent_ended_stall`
-- Verified-by: manual:Planned bounded nested worker-event stage timing and real pump timeout-report regression.
+- Verified-by: `test:src/remote_runtime/pump_observation.rs::runtime_worker_stage_keeps_independent_slow_history`
+- Verified-by: `test:src/remote_runtime/highwaters.rs::runtime_worker_stage_reports_actual_pending_advance_gate`
 
 ### req-v10004: Bounded query and aggregate semantics
 

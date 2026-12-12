@@ -259,4 +259,6 @@ current agent.
 - Verified-by: `test:components/store/src/store/native_conversation_purges/tests.rs::h4_transactional_purging_claim_blocks_reference_writers_until_reconciled`
 - Verified-by: `test:components/store/src/store/native_conversation_purges/tests.rs::sqlite_r4_f5_prune_retains_completed_row_while_source_session_survives`
 - Verified-by: `test:components/store/src/store/native_conversation_purges/tests.rs::purge_scope_uses_each_agents_provider_and_account`
-- Verified-by: manual:Planned domain claim-slot cancellation/reap, lost-commit lease recovery and native GC shutdown/stop-admission regressions.
+- Verified-by: `test:components/server-runtime/src/server/persistence_lifetime/claim.rs::sqlite_claim_slot_remains_busy_until_cancelled_task_is_reaped`
+- Verified-by: `test:components/server-runtime/src/server/persistence_lifetime/claim.rs::sqlite_claim_lost_commit_recovers_original_lease_and_attempt`
+- Verified-by: `test:components/server-runtime/src/server/persistence_lifetime/tests.rs::sqlite_persistence_stop_reaps_real_gc_and_claim_before_writer_drain`
