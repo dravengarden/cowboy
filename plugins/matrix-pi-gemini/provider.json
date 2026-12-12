@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "matrix-pi-gemini",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.9.0",
   "display": {
@@ -277,6 +277,10 @@
         "id": "google-ai-ultra",
         "label": "Google AI Ultra (Pi sign-in)",
         "flow": "browser_code",
+        "native_identity": {
+          "kind": "owner_declared_v1",
+          "authority": "google"
+        },
         "executor": {
           "kind": "command_v1",
           "component": {
