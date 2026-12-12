@@ -20,7 +20,9 @@ Source: `src/core/hub_provider_pins.rs`,
 
 Managed review selection enforces risk and effort tiers, not just requested
 preset names. Continued reviews remain within the declared tier; review
-policy and allowed call targets are separate from model evidence.
+policy and allowed call targets are separate from model evidence. A stored
+reviewer family the current generation no longer signs (Codex `sol`) is
+ignored rather than invalidating stored preferences.
 
 Source: `components/server-runtime/src/server/managed_calls/selection.rs`.
 
@@ -158,3 +160,41 @@ Source: `components/server-runtime/src/server/peer_notices.rs`,
 - Verified-by: `test:components/server-runtime/src/server/peer_notices/recovery.rs::peer_watch_recovery_refuses_a_recycled_session_id`
 - Verified-by: `test:components/server-runtime/src/server/peer_notices.rs::peer_notice_turn_facts_are_only_for_delegated_finished_turns`
 - Verified-by: `test:components/server-runtime/src/server/session_context/rollover.rs::rollover_hibernates_idle_delegates_at_thirty_minutes_only_without_a_watch`
+
+### req-cx63ra: Codex new work runs GPT-6.3-Astra only
+
+The Codex Plugin signs only `gpt-6.3-astra` presets (`astra-6-3-<effort>`),
+defaults to `medium`, and Codex routing rows name only `gpt-6.3-astra`:
+review routine `medium` (explicit `low`/`medium`), review high `high`,
+economy, analysis and context ask `low`, delegation routine/elevated
+`medium` and critical `high`. Fresh managed calls and agent-created sessions
+that name a `gpt-6.2-*` model or a retired Codex preset are refused with
+`model_retired`; continuations of existing children resolve their recorded
+preset on the child's pinned generation and are never refused or
+substituted for being on 6.2.
+
+- Verified-by: test:components/server-runtime/src/server/managed_calls/selection.rs::codex_routing_uses_only_astra_6_3_tiers
+- Verified-by: test:components/server-runtime/src/server/managed_calls/selection.rs::fresh_codex_calls_refuse_retired_6_2_models
+- Verified-by: test:components/server-runtime/src/server/managed_calls/selection.rs::a_6_2_review_child_continues_without_substitution
+
+### req-cx63rb: Astra efforts above high need explicit human approval
+
+Any Astra effort other than `low`, `medium`, `high` or unset is restricted:
+it is never chosen automatically, and a review, analysis or agent-created
+session naming it is admitted only on an explicit human request or approval
+(chat request or approval in the owner turn, or Matrix UI `Allow once`);
+otherwise it is refused with `astra_max_approval_required`. Owner reviewer
+preferences never bypass the gate.
+
+- Verified-by: test:components/server-runtime/src/server/managed_calls/coordinator/astra_gate.rs::restricted_efforts_cover_everything_above_high
+- Verified-by: test:components/server-runtime/src/server/managed_calls/coordinator/astra_gate.rs::classifies_positive_negated_conditional_and_non_max_astra_mentions
+
+### req-cx63rc: Path-derived risk never selects Codex's critical row
+
+In route resolution, Codex reaches its `critical` class row only from a
+declared `high`/`critical` risk with a category and a non-empty reason; a
+class raised only by repository risk-profile paths is capped at `elevated`
+for Codex and reported as a hint, while other Providers' classes are
+unchanged.
+
+- Verified-by: test:components/server-runtime/src/server/managed_calls/selection/resolve.rs::codex_caps_path_derived_critical_at_elevated
