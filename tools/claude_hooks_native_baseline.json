@@ -471,6 +471,10 @@
     "effort": {
      "level": "high"
     },
+    "model": "claude-sonnet-4-6",
+    "context_window": {
+     "context_window_size": 200000
+    },
     "hook_event_name": "PostToolUse",
     "tool_name": "Bash",
     "tool_input": {
@@ -597,6 +601,10 @@
     "permission_mode": "bypassPermissions",
     "effort": {
      "level": "high"
+    },
+    "model": "claude-sonnet-4-6",
+    "context_window": {
+     "context_window_size": 200000
     },
     "hook_event_name": "PostToolUseFailure",
     "tool_name": "Bash",
@@ -877,6 +885,10 @@
     "effort": {
      "level": "high"
     },
+    "model": "claude-sonnet-4-6",
+    "context_window": {
+     "context_window_size": 200000
+    },
     "hook_event_name": "PermissionRequest",
     "tool_name": "Bash",
     "tool_input": {
@@ -1047,10 +1059,12 @@
    "prefix_invocations": [],
    "stdin_keys": {
     "PostToolUse": [
+     "context_window",
      "cwd",
      "duration_ms",
      "effort",
      "hook_event_name",
+     "model",
      "permission_mode",
      "prompt_id",
      "session_id",
@@ -1061,9 +1075,11 @@
      "transcript_path"
     ],
     "PreToolUse": [
+     "context_window",
      "cwd",
      "effort",
      "hook_event_name",
+     "model",
      "permission_mode",
      "prompt_id",
      "session_id",
@@ -1081,10 +1097,12 @@
     ],
     "Stop": [
      "background_tasks",
+     "context_window",
      "cwd",
      "effort",
      "hook_event_name",
      "last_assistant_message",
+     "model",
      "permission_mode",
      "prompt_id",
      "session_crons",
@@ -1112,7 +1130,7 @@
     "argc=1\narg1=cat > <ROOT>/hooks.log.Stop.stdin; printf 'Stop\\n' >> <ROOT>/hooks.log\nproject_dir=<ROOT>/runtime\nstdin_is_tty=no\n",
     "argc=1\narg1=cat > <ROOT>/hooks.log.UserPromptSubmit.stdin; printf 'UserPromptSubmit\\n' >> <ROOT>/hooks.log\nproject_dir=<ROOT>/runtime\nstdin_is_tty=no\n",
     "argc=1\narg1=printf '%s' \"${CLAUDE_PROJECT_DIR}\" > /dev/null # BRACED\nproject_dir=<ROOT>/runtime\nstdin_is_tty=no\n",
-    "argc=1\narg1=source <ROOT>/home/claude/shell-snapshots/snapshot-bash-SNAPSHOT.sh 2>/dev/null || true && { \\builtin shopt -u extglob || \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_MAGIC_EQUAL_SUBST NO_RC_QUOTES NO_EQUALS; } >/dev/null 2>&1 || true && { \\builtin unalias -- 'which'; \\builtin unset -f -- 'which'; } >/dev/null 2>&1 || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && eval 'echo bash-ran' < /dev/null && pwd -P >| <ROOT>/home/claude-CWD-cwd\nproject_dir=\nstdin_is_tty=no\n"
+    "argc=1\narg1=source <ROOT>/home/claude/shell-snapshots/snapshot-bash-SNAPSHOT.sh 2>/dev/null || true && { \\builtin shopt -u extglob failglob || \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_MAGIC_EQUAL_SUBST NO_RC_QUOTES NO_EQUALS; } >/dev/null 2>&1 || true && { \\builtin unalias -- 'which'; \\builtin unset -f -- 'which'; } >/dev/null 2>&1 || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && { 'eval' 'case \":${LD_LIBRARY_PATH:-/}:\" in *[:\\;[:cntrl:]][!/]*) __cc_lib_rest=\"${LD_LIBRARY_PATH}:\"; __cc_lib_kept=; __cc_lib_drop=; while :; do case \"$__cc_lib_rest\" in '\"'\"''\"'\"') break;; esac; __cc_lib_size=${#__cc_lib_rest}; __cc_lib_entry=\"${__cc_lib_rest%%[:;[:cntrl:]]*}\"; __cc_lib_rest=\"${__cc_lib_rest#\"$__cc_lib_entry\"?}\"; case $((${#__cc_lib_rest} < __cc_lib_size)) in 0*) __cc_lib_drop=1; break;; esac; case \"$__cc_lib_entry\" in /*|'\"'\"'$ORIGIN'\"'\"'|'\"'\"'$ORIGIN/'\"'\"'*|'\"'\"'${ORIGIN}'\"'\"'|'\"'\"'${ORIGIN}/'\"'\"'*) __cc_lib_kept=\"${__cc_lib_kept:+${__cc_lib_kept}:}$__cc_lib_entry\";; *) __cc_lib_drop=1;; esac; done; case \"$__cc_lib_drop\" in '\"'\"''\"'\"') ;; *) ( LD_LIBRARY_PATH= ) 2>/dev/null && LD_LIBRARY_PATH=\"${__cc_lib_kept:-/dev/null/none}\";; esac; unset -v __cc_lib_rest __cc_lib_kept __cc_lib_entry __cc_lib_size __cc_lib_drop;; esac' 2>/dev/null || :; } && eval 'echo bash-ran' < /dev/null && pwd -P >| <ROOT>/home/claude-CWD-cwd\nproject_dir=\nstdin_is_tty=no\n"
    ],
    "stdin_keys": {},
    "api_requests": 3
@@ -1125,11 +1143,15 @@
     {
      "agent_id": "agent1",
      "agent_type": "general-purpose",
+     "context_window": {
+      "context_window_size": 200000
+     },
      "cwd": "<ROOT>/runtime",
      "effort": {
       "level": "high"
      },
      "hook_event_name": "PreToolUse",
+     "model": "claude-sonnet-4-6",
      "permission_mode": "bypassPermissions",
      "prompt_id": "SESSION",
      "session_id": "SESSION",
@@ -1145,12 +1167,16 @@
      "agent_transcript_path": "<ROOT>/home/claude/projects/-ROOT-runtime/SESSION/subagents/agent-agent1.jsonl",
      "agent_type": "general-purpose",
      "background_tasks": [],
+     "context_window": {
+      "context_window_size": 200000
+     },
      "cwd": "<ROOT>/runtime",
      "effort": {
       "level": "high"
      },
      "hook_event_name": "SubagentStop",
      "last_assistant_message": "CHILD_DONE",
+     "model": "claude-sonnet-4-6",
      "permission_mode": "bypassPermissions",
      "prompt_id": "SESSION",
      "session_crons": [],
@@ -1166,11 +1192,15 @@
     {
      "agent_id": "agent1",
      "agent_type": "general-purpose",
+     "context_window": {
+      "context_window_size": 200000
+     },
      "cwd": "<ROOT>/runtime",
      "effort": {
       "level": "high"
      },
      "hook_event_name": "PreToolUse",
+     "model": "claude-sonnet-4-6",
      "permission_mode": "bypassPermissions",
      "prompt_id": "SESSION",
      "session_id": "SESSION",
@@ -1194,12 +1224,16 @@
        "agent_type": "general-purpose"
       }
      ],
+     "context_window": {
+      "context_window_size": 200000
+     },
      "cwd": "<ROOT>/runtime",
      "effort": {
       "level": "high"
      },
      "hook_event_name": "SubagentStop",
      "last_assistant_message": "CHILD_DONE",
+     "model": "claude-sonnet-4-6",
      "permission_mode": "bypassPermissions",
      "prompt_id": "SESSION",
      "session_crons": [],

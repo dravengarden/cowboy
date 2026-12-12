@@ -83,6 +83,18 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Component release 3.234.0 records `cowboy.provider-runtime` 1.3.98: native
+Claude Code 2.1.346 and Claude Agent ACP 0.117.1 (Agent SDK 0.3.341, ACP SDK
+2.14.0) for Claude Code 3.20.153 and Claude DeepSeek 3.1.166. The
+`cowboy-v2-hooks` delta is rebased onto upstream's `next` steering default; a
+Cowboy steer that asks for `now` still interrupts. The other three deltas are
+unchanged. The remote Claude facade follows the re-measured native wording of
+the NUL-byte and moved-command texts, turns `failglob` off with `extglob`, and
+carries the hook input's new `model` and `context_window`. Every other Plugin
+that pins the component advances one patch version without behavior changes:
+antigravity 0.2.108, codex 3.6.115, codex-deepseek 3.1.165, deepseek-harness
+1.0.122, grok 3.2.107, matrix-pi-deepseek 0.1.12 and matrix-pi-openai 0.1.8.
+
 Component release 3.218.0 retires the first-party `matrix` memory-backend
 Plugin with an explicit `plugin_removals` entry. The registry and worker
 projection advertise only `zion` 1.0.3 for new memory enrollment. Immutable

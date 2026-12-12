@@ -86,10 +86,10 @@ index 043a6ed9cd5682db683472945da44ede041ad9c0..b943076719deeca73939481a7517101e
 +  );
 +});
 diff --git a/src/tests/v1/acp-agent.test.ts b/src/tests/v1/acp-agent.test.ts
-index ce67e082841839989527a6b4a7988acb853e28ce..f2943dffc10a614c5528b2036e3132bda526cdd1 100644
+index 486c536f8e9d6098c6b86e5776dd4f21cb742893..4bb43c0a72c4a1ca34933317c2582a03939951e8 100644
 --- a/src/tests/v1/acp-agent.test.ts
 +++ b/src/tests/v1/acp-agent.test.ts
-@@ -6272,7 +6272,7 @@ describe("permission request cancellation", () => {
+@@ -6390,7 +6390,7 @@ describe("permission request cancellation", () => {
        title: "Claude wants to read /outside/a.ts",
        displayName: "Read file",
        description: "Read a.ts",
@@ -98,7 +98,7 @@ index ce67e082841839989527a6b4a7988acb853e28ce..f2943dffc10a614c5528b2036e3132bd
        blockedPath: "/outside/a.ts",
      });
  
-@@ -6283,7 +6283,7 @@ describe("permission request cancellation", () => {
+@@ -6401,7 +6401,7 @@ describe("permission request cancellation", () => {
            permission: {
              version: 1,
              title: "Read /outside/a.ts",
@@ -107,7 +107,7 @@ index ce67e082841839989527a6b4a7988acb853e28ce..f2943dffc10a614c5528b2036e3132bd
            },
          },
        },
-@@ -6293,6 +6293,14 @@ describe("permission request cancellation", () => {
+@@ -6411,6 +6411,14 @@ describe("permission request cancellation", () => {
        toolCallId: "tool-1",
        title: "Read /outside/a.ts",
        rawInput: input,
@@ -123,10 +123,10 @@ index ce67e082841839989527a6b4a7988acb853e28ce..f2943dffc10a614c5528b2036e3132bd
      expect(request?.toolCall.rawInput).toBe(input);
      expect(result?.behavior === "allow" && result.updatedInput).toBe(input);
 diff --git a/src/tests/v2/v2.test.ts b/src/tests/v2/v2.test.ts
-index d0eb7ff5fa5dc7492dc2d1dd0723101160e1d75e..488be79335cd702c9687b0cbfb2cd706ff3dcac6 100644
+index 9bd7e8fc670c715f5a3fac90d438943a2a6c50bb..7af05bcc2eee69fccdaf934227286f03398f92dd 100644
 --- a/src/tests/v2/v2.test.ts
 +++ b/src/tests/v2/v2.test.ts
-@@ -6267,7 +6267,7 @@ describe("ACP v2 core", () => {
+@@ -6468,7 +6468,7 @@ describe("ACP v2 core", () => {
            {
              agentID: "child",
              mcpServer: { name: "docs", source: "sdk" },
@@ -135,7 +135,7 @@ index d0eb7ff5fa5dc7492dc2d1dd0723101160e1d75e..488be79335cd702c9687b0cbfb2cd706
            },
          );
        });
-@@ -6276,22 +6276,23 @@ describe("ACP v2 core", () => {
+@@ -6477,22 +6477,23 @@ describe("ACP v2 core", () => {
        expect(request.sessionId).toBe("child");
        const subject = request.subject as { toolCall: { _meta?: unknown } };
        const mcpServer = { name: "docs", source: "sdk" };
@@ -163,10 +163,10 @@ index d0eb7ff5fa5dc7492dc2d1dd0723101160e1d75e..488be79335cd702c9687b0cbfb2cd706
        }
      });
 diff --git a/src/v1/acp-agent.ts b/src/v1/acp-agent.ts
-index 3286aefe3c0feeb29b7287f564a471685c9fe688..d3e94d0fee38eefbc61eadd23648788566855913 100644
+index 7fcc6456ffb6b30af11bc83d94c38d71815aab06..301660dd214b5f80c754872e4d0020ca3489b3c3 100644
 --- a/src/v1/acp-agent.ts
 +++ b/src/v1/acp-agent.ts
-@@ -9735,6 +9735,7 @@ export class ClaudeAcpAgent {
+@@ -9919,6 +9919,7 @@ export class ClaudeAcpAgent {
          parentToolUseId,
          mcpServer,
          airClient: capabilities.air.client,
@@ -175,14 +175,14 @@ index 3286aefe3c0feeb29b7287f564a471685c9fe688..d3e94d0fee38eefbc61eadd236487885
        if (toolCallMeta) presentation.toolCall._meta = toolCallMeta;
  
 diff --git a/src/v2/permissions.ts b/src/v2/permissions.ts
-index 36fe2b05906d8b7e0bec48291b33f3a40336cb83..024a93d87fe4a50ff015e25e8d6628dd057d613e 100644
+index 8090fc33f43b95e4e31c8f92ada1c59f54a7c63c..ca8f3f5d16fe59625283e9cd3bd3ea480969699b 100644
 --- a/src/v2/permissions.ts
 +++ b/src/v2/permissions.ts
-@@ -158,6 +158,7 @@ export function canUseTool(host: PermissionHost): CanUseTool {
+@@ -145,6 +145,7 @@ export function canUseTool(host: PermissionHost): CanUseTool {
        parentToolUseId: target.parentToolUseId,
        mcpServer,
        airClient: host.airClient,
 +      decisionReason,
      });
      if (toolCallMeta) presentation.toolCall._meta = toolCallMeta;
-     const contextReset = host.contextReset(agentID);
+     const options = buildClaudePermissionOptions({
