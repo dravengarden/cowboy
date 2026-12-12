@@ -49,13 +49,106 @@ function Facts({ items }: { items: readonly [string, string][] }) {
   );
 }
 
+interface FrameProps {
+  health: EvalsHealth;
+  frame: FrameActions;
+  compact: boolean;
+}
+
+function RollupsFrame({ health, frame, compact }: FrameProps) {
+  const source = { read: "health" as const, query: {}, resolved: health.resolved_query };
+  const tables = healthTables(health);
+  const rollups = health.rollups;
+  const sessionTier = rollups?.session_daily;
+  return (
+    <ChartFrame
+      id="health-rollups"
+      title="Rollups and session-tier coverage"
+      source={source}
+      actions={frame}
+      csv={tables.coverage}
+      compact={compact}
+    >
+      {rollups ? (
+        <Stack gap="sm">
+          <Facts
+            items={[
+              ["Complete through", formatTimestamp(rollups.complete_through_ms)],
+              ["Dirty hours", formatCount(rollups.dirty_hours)],
+              ["Backfill pending days", formatCount(sessionTier?.pending_days)],
+              ["Late facts", formatCount(sessionTier?.late_facts)],
+              ["Excluded facts (no session identity)", formatCount(sessionTier?.excluded_facts)],
+            ]}
+          />
+          <DataTable
+            caption="Session-tier coverage"
+            header={["Family", "From", "To"]}
+            rows={(sessionTier?.covered ?? []).map((c) => [
+              c.family,
+              formatDay(c.from_day_ms),
+              formatDay(c.to_day_ms),
+            ])}
+          />
+        </Stack>
+      ) : (
+        <Text role="caption" tone="secondary">
+          This Controller does not report rollup completeness yet.
+        </Text>
+      )}
+    </ChartFrame>
+  );
+}
+
+function RegistryFrame({ health, frame, compact }: FrameProps) {
+  const source = { read: "health" as const, query: {}, resolved: health.resolved_query };
+  return (
+    <ChartFrame
+      id="health-registry"
+      title="Registry"
+      source={source}
+      actions={frame}
+      compact={compact}
+    >
+      {health.registry ? (
+        <Stack gap="sm">
+          <Text role="micro" tone="secondary" tabular>
+            Digest {health.registry.digest}
+          </Text>
+          <DataTable
+            caption="Active packs"
+            header={["Pack", "Version", "Generation"]}
+            rows={health.registry.packs.map((pack) => [
+              pack.id,
+              String(pack.version),
+              pack.generation_digest.slice(0, 19),
+            ])}
+          />
+          {health.registry.rejected.length > 0 && (
+            <DataTable
+              caption="Rejected packs"
+              header={["Pack", "Version", "Reason"]}
+              rows={health.registry.rejected.map((pack) => [
+                pack.id,
+                String(pack.version),
+                pack.error,
+              ])}
+            />
+          )}
+        </Stack>
+      ) : (
+        <Text role="caption" tone="secondary">
+          This Controller does not report a metric registry yet.
+        </Text>
+      )}
+    </ChartFrame>
+  );
+}
+
 function HealthBody({ health, props }: { health: EvalsHealth; props: DataHealthSectionProps }) {
   const tables = healthTables(health);
   const source = { read: "health" as const, query: {}, resolved: health.resolved_query };
   const frame = props.frame;
   const compact = props.compact;
-  const rollups = health.rollups;
-  const sessionTier = rollups?.session_daily;
   return (
     <Stack gap="md">
       {health.mode === "off" && (
@@ -137,80 +230,8 @@ function HealthBody({ health, props }: { health: EvalsHealth; props: DataHealthS
           ])}
         />
       </ChartFrame>
-      <ChartFrame
-        id="health-rollups"
-        title="Rollups and session-tier coverage"
-        source={source}
-        actions={frame}
-        csv={tables.coverage}
-        compact={compact}
-      >
-        {rollups ? (
-          <Stack gap="sm">
-            <Facts
-              items={[
-                ["Complete through", formatTimestamp(rollups.complete_through_ms)],
-                ["Dirty hours", formatCount(rollups.dirty_hours)],
-                ["Backfill pending days", formatCount(sessionTier?.pending_days)],
-                ["Late facts", formatCount(sessionTier?.late_facts)],
-                ["Excluded facts (no session identity)", formatCount(sessionTier?.excluded_facts)],
-              ]}
-            />
-            <DataTable
-              caption="Session-tier coverage"
-              header={["Family", "From", "To"]}
-              rows={(sessionTier?.covered ?? []).map((c) => [
-                c.family,
-                formatDay(c.from_day_ms),
-                formatDay(c.to_day_ms),
-              ])}
-            />
-          </Stack>
-        ) : (
-          <Text role="caption" tone="secondary">
-            This Controller does not report rollup completeness yet.
-          </Text>
-        )}
-      </ChartFrame>
-      <ChartFrame
-        id="health-registry"
-        title="Registry"
-        source={source}
-        actions={frame}
-        compact={compact}
-      >
-        {health.registry ? (
-          <Stack gap="sm">
-            <Text role="micro" tone="secondary" tabular>
-              Digest {health.registry.digest}
-            </Text>
-            <DataTable
-              caption="Active packs"
-              header={["Pack", "Version", "Generation"]}
-              rows={health.registry.packs.map((pack) => [
-                pack.id,
-                String(pack.version),
-                pack.generation_digest.slice(0, 19),
-              ])}
-            />
-            {health.registry.rejected.length > 0 && (
-              <DataTable
-                caption="Rejected packs"
-                header={["Pack", "Version", "Reason"]}
-                rows={health.registry.rejected.map((pack) => [
-                  pack.id,
-                  String(pack.version),
-                  pack.error,
-                ])}
-              />
-            )}
-          </Stack>
-        ) : (
-          <Text role="caption" tone="secondary">
-            This Controller does not report a metric registry yet.
-          </Text>
-        )}
-      </ChartFrame>
+      <RollupsFrame health={health} frame={frame} compact={compact} />
+      <RegistryFrame health={health} frame={frame} compact={compact} />
       <ChartFrame
         id="health-facts"
         title="Facts per family, last 24 h"
