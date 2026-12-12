@@ -9,4 +9,10 @@ export default defineSpecChange({
   targets: ["specs/architecture/evals.md"],
   refs: ["chg-1sq9ck", "chg-r170fm"],
   created: "2026-12-12T02:41:29.034Z",
+  approved: {
+    digest: "sha256:b0c48290a72476fb1bdc14735bb18825c986bce95d5b5c45f7d0cfd59f206dab",
+    blob: "83f9ac69183e2880afde020316505cfd5b4e9545",
+    at: "2026-12-12T03:30:46.765Z",
+    by: "draven <dravengarden@gmail.com>",
+  },
 });
