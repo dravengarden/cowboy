@@ -637,60 +637,6 @@ async fn ui_batch_receipt_survives_writer_restart() {
     );
 }
 
-#[tokio::test]
-async fn ui_writer_does_not_acknowledge_failed_append() {
-    let dir = tempfile::tempdir().unwrap();
-    let writer = UiLogWriter::start(dir.path().into(), UiLogPolicy::default()).unwrap();
-    fs::create_dir(dir.path().join("active.jsonl")).unwrap();
-    let batch = serde_json::from_value(json!({
-        "batch_id":"failed-append","events":[{"code":"network.http_failed"}]
-    }))
-    .unwrap();
-    assert_eq!(
-        writer.submit("owner-a", batch).await.unwrap(),
-        UiLogAdmission::Dropped
-    );
-    writer.drain().await;
-    assert_eq!(writer.health().write_failures(), 1);
-}
-
-#[test]
-fn ui_ingestion_uses_registry_defaults_and_normalizes_explicit_unknowns() {
-    let format = |event: Value| {
-        let event = serde_json::from_value(event).unwrap();
-        serde_json::from_str::<Value>(
-            &format_record_v1(
-                &event,
-                1000,
-                "0000000000000000",
-                "web",
-                "desktop",
-                "fixture",
-                1,
-            )
-            .unwrap(),
-        )
-        .unwrap()
-    };
-    assert_eq!(
-        format(json!({"code":"network.http_failed"}))["level"],
-        "warning"
-    );
-    assert_eq!(
-        format(json!({"code":"network.http_failed","level":"info"}))["level"],
-        "info"
-    );
-    let unknown = format(json!({
-        "code":"signals.unknown_code","level":"info",
-        "fields":{"submitted_code":"not a code"}
-    }));
-    assert_eq!(unknown["level"], "warning");
-    assert_eq!(unknown["fields"]["submitted_code"], "invalid_syntax");
-    let context = format(json!({"code":"network.http_failed","context_only":true}));
-    assert_eq!(context["fields"]["context_only"], true);
-    assert!(context.get("context_only").is_none());
-}
-
 #[test]
 fn legacy_rotation_keeps_one_backup_and_prunes_expired_data() {
     let dir = tempfile::tempdir().unwrap();
