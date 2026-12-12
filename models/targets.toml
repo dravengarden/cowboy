@@ -417,3 +417,39 @@ id = "gpt-6-astra:max"
 vendor = "openai"
 model = "gpt-6-astra"
 effort = "max"
+
+[[targets]]
+id = "gemini-4-neon:high@matrix-pi-gemini"
+vendor = "google"
+model = "gemini-4-neon"
+effort = "high"
+provider = "matrix-pi-gemini"
+preset = "gemini-neon-high"
+values = { model = "google-ai-ultra/gemini-4-neon", reasoning_effort = "high" }
+
+[[targets]]
+id = "gemini-4-neon:xhigh@matrix-pi-gemini"
+vendor = "google"
+model = "gemini-4-neon"
+effort = "xhigh"
+provider = "matrix-pi-gemini"
+preset = "gemini-neon-xhigh"
+values = { model = "google-ai-ultra/gemini-4-neon", reasoning_effort = "xhigh" }
+
+[[targets]]
+id = "gemini-4-hydrogen:high@matrix-pi-gemini"
+vendor = "google"
+model = "gemini-4-hydrogen"
+effort = "high"
+provider = "matrix-pi-gemini"
+preset = "gemini-hydrogen-high"
+values = { model = "google-ai-ultra/gemini-4-hydrogen", reasoning_effort = "high" }
+
+[[targets]]
+id = "gemini-4-carbon:high@matrix-pi-gemini"
+vendor = "google"
+model = "gemini-4-carbon"
+effort = "high"
+provider = "matrix-pi-gemini"
+preset = "gemini-carbon-high"
+values = { model = "google-ai-ultra/gemini-4-carbon", reasoning_effort = "high" }

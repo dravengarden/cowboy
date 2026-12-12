@@ -80,6 +80,7 @@ const PLUGIN_ORDER = [
   "deepseek-harness",
   "matrix-pi-deepseek",
   "matrix-pi-openai",
+  "matrix-pi-gemini",
   "zed",
   "review",
   "zion",

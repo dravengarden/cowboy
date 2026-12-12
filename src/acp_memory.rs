@@ -49,6 +49,7 @@ fn bridged(provider_id: &str) -> bool {
             | "codex-deepseek"
             | "matrix-pi-deepseek"
             | "matrix-pi-openai"
+            | "matrix-pi-gemini"
     )
 }
 
@@ -715,6 +716,7 @@ mod tests {
             "codex-deepseek",
             "matrix-pi-deepseek",
             "matrix-pi-openai",
+            "matrix-pi-gemini",
         ] {
             assert!(bridged(provider));
         }

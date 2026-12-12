@@ -1,4 +1,4 @@
-// Vendored from dravengarden/matrix-pi@282ddc0 (just bundle): packages/acp-adapter/src/main.ts.
+// Vendored from dravengarden/matrix-pi@41d811b (just bundle): packages/acp-adapter/src/main.ts.
 // Do not edit here; change matrix-pi and re-vendor.
 import { createRequire } from "node:module"; const require = createRequire(import.meta.url);
 var __create = Object.create;
@@ -7793,7 +7793,7 @@ var require_cross_spawn = __commonJS({
     var cp = __require("child_process");
     var parse3 = require_parse();
     var enoent = require_enoent();
-    function spawn2(command, args, options) {
+    function spawn3(command, args, options) {
       const parsed = parse3(command, args, options);
       const spawned = cp.spawn(parsed.command, parsed.args, parsed.options);
       enoent.hookChildProcess(spawned, parsed);
@@ -7805,8 +7805,8 @@ var require_cross_spawn = __commonJS({
       result.error = result.error || enoent.verifyENOENTSync(result.status, parsed);
       return result;
     }
-    module.exports = spawn2;
-    module.exports.spawn = spawn2;
+    module.exports = spawn3;
+    module.exports.spawn = spawn3;
     module.exports.sync = spawnSync;
     module.exports._parse = parse3;
     module.exports._enoent = enoent;
@@ -25089,7 +25089,11 @@ function settingsFromEnv(env = process.env, args = []) {
   return {
     piCli: join5(dirname2(piPackage), "bundle", "cli.js"),
     extension: extension2,
-    agentDir: env.MATRIX_PI_AGENT_DIR ?? (needsPrivateDir ? join5(stateDir, "agent") : void 0),
+    agentDir: env.MATRIX_PI_AGENT_DIR ?? (needsPrivateDir ? join5(stateDir, "agent") : (
+      // Pi's own sign-in (Google AI Ultra) lives in Pi's default agent dir under the account
+      // HOME that Matrix projects; name it so it becomes a protected root.
+      (providers.length === 0 ? ["google-ai-ultra"] : providers).includes("google-ai-ultra") ? join5(env.HOME ?? homedir(), ".pi", "agent") : void 0
+    )),
     stateDir,
     deepseekBaseUrl,
     openai,
@@ -26334,7 +26338,7 @@ function stopReason(aborted2, last) {
 
 // packages/acp-adapter/src/agent.ts
 var ADAPTER_NAME = "matrix-pi-acp";
-var ADAPTER_VERSION = "0.4.1";
+var ADAPTER_VERSION = "0.5.0";
 function parseSteering(raw) {
   const params = raw ?? {};
   if (typeof params.sessionId !== "string" || !Array.isArray(params.prompt)) {
@@ -26483,11 +26487,47 @@ function createAgent(settings2, start = PiSession.start) {
   return { app: app2, sessions, shutdown: shutdown2 };
 }
 
+// packages/acp-adapter/src/login.ts
+import { spawn as spawn2 } from "node:child_process";
+import { delimiter as delimiter2, dirname as dirname6 } from "node:path";
+var LOGIN_PROVIDERS = /* @__PURE__ */ new Set(["google-ai-ultra"]);
+var LOGIN_FLAG = "--matrix-pi-login";
+function loginArguments(piCli, provider) {
+  if (!LOGIN_PROVIDERS.has(provider)) {
+    throw new Error(`matrix-pi: sign-in is not supported for provider ${provider}`);
+  }
+  return [piCli, "auth", "login", provider, "--no-browser"];
+}
+function runLogin(piCli, provider) {
+  const args = loginArguments(piCli, provider);
+  return new Promise((resolve5) => {
+    const child = spawn2(process.execPath, args, {
+      stdio: "inherit",
+      env: {
+        ...process.env,
+        PATH: [dirname6(process.execPath), process.env.PATH ?? ""].filter(Boolean).join(delimiter2)
+      }
+    });
+    child.once("error", (error2) => {
+      process.stderr.write(`matrix-pi: could not start Pi sign-in: ${error2.message}
+`);
+      resolve5(1);
+    });
+    child.once("exit", (code, signal) => resolve5(code ?? (signal === null ? 1 : 128)));
+  });
+}
+
 // packages/acp-adapter/src/main.ts
 if (process.argv.includes("--version")) {
   process.stdout.write(`${ADAPTER_NAME} ${ADAPTER_VERSION}
 `);
   process.exit(0);
+}
+var loginIndex = process.argv.indexOf(LOGIN_FLAG);
+if (loginIndex >= 0) {
+  const provider = process.argv[loginIndex + 1] ?? "";
+  const { piCli } = settingsFromEnv(process.env, []);
+  process.exit(await runLogin(piCli, provider));
 }
 var settings = settingsFromEnv(process.env, process.argv.slice(2));
 scrubSecrets();

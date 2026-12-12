@@ -21,3 +21,5 @@ Bindings in routine/elevated/critical order; unset = no binding.
   reviewer,design-reviewer,analyst,context-asker,implementer,explorer,ui-designer: unset/unset/unset
 - grok:
   reviewer,design-reviewer,analyst,context-asker,implementer,explorer,ui-designer: unset/unset/unset
+- matrix-pi-gemini:
+  reviewer,design-reviewer,analyst,context-asker,implementer,explorer,ui-designer: unset/unset/unset

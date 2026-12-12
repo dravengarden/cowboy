@@ -159,8 +159,8 @@ Running sessions keep their recorded Plugin generation.
 
 The worker bridges memory only for Providers without a signed adapter:
 `grok`, `deepseek-harness`, `claude-deepseek`, `codex-deepseek`,
-`matrix-pi-deepseek` and `matrix-pi-openai`. Their native memory is left as
-it is.
+`matrix-pi-deepseek`, `matrix-pi-openai` and `matrix-pi-gemini`. Their native
+memory is left as it is.
 
 - The standard adapter enrollment never overrides disabled extensions or
   enrolls an isolated variant in its own credential/binding scope; the

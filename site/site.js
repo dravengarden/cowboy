@@ -207,6 +207,8 @@ const zhMessages = {
     "基于官方 Pi 并为 Matrix 定制的 DeepSeek 编码 Agent，提示词前缀保持字节稳定",
   "plugins.summary.matrix-pi-openai":
     "基于官方 Pi 并为 Matrix 定制、使用 OpenAI API 额度的编码 Agent，提示词前缀保持字节稳定",
+  "plugins.summary.matrix-pi-gemini":
+    "基于官方 Pi 并为 Matrix 定制、使用 Google AI Ultra 计划的编码 Agent，一次登录各机器通用，提示词前缀保持字节稳定",
   "plugins.summary.zed": "为每个已连接 worktree 提供进程隔离的符号、悬停、定义与引用。",
   "plugins.summary.machine-browser":
     "运行在 Machine 上、由所有者操作的 Chromium，用于账户登录，每个账户相互隔离。",

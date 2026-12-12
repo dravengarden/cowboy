@@ -1,4 +1,4 @@
-// Vendored from dravengarden/matrix-pi@282ddc0 (just bundle): packages/extension/src/index.ts.
+// Vendored from dravengarden/matrix-pi@41d811b (just bundle): packages/extension/src/index.ts.
 // Do not edit here; change matrix-pi and re-vendor.
 // packages/extension/src/index.ts
 import {
@@ -1371,7 +1371,7 @@ function breakpointCount(value) {
 }
 
 // packages/extension/src/index.ts
-var EXTENSION_VERSION = "0.4.0";
+var EXTENSION_VERSION = "0.5.0";
 var ALLOWED_PROVIDERS = /* @__PURE__ */ new Set([
   "google-ai-ultra",
   "deepseek",

@@ -243,6 +243,10 @@
         "antigravity": {
           "billing": "subscription_quota",
           "relative_quota": null
+        },
+        "matrix-pi-gemini": {
+          "billing": "subscription_quota",
+          "relative_quota": null
         }
       },
       "verified_at": "2026-12-10",
@@ -268,6 +272,10 @@
       "behaviours": [],
       "offered_by": {
         "antigravity": {
+          "billing": "subscription_quota",
+          "relative_quota": null
+        },
+        "matrix-pi-gemini": {
           "billing": "subscription_quota",
           "relative_quota": null
         }
@@ -352,7 +360,12 @@
         "evidence": []
       },
       "behaviours": [],
-      "offered_by": {},
+      "offered_by": {
+        "matrix-pi-gemini": {
+          "billing": "subscription_quota",
+          "relative_quota": null
+        }
+      },
       "verified_at": "2026-12-10",
       "source": "models/targets.toml; unverified numeric facts"
     },
@@ -543,6 +556,10 @@
     "deepseek-harness/deepseek-flash-max": "deepseek-v4.1-flash",
     "matrix-pi-deepseek/deepseek-flash-high": "deepseek-v4.1-flash",
     "matrix-pi-deepseek/deepseek-flash-max": "deepseek-v4.1-flash",
+    "matrix-pi-gemini/gemini-carbon-high": "gemini-4-carbon",
+    "matrix-pi-gemini/gemini-hydrogen-high": "gemini-4-hydrogen",
+    "matrix-pi-gemini/gemini-neon-high": "gemini-4-neon",
+    "matrix-pi-gemini/gemini-neon-xhigh": "gemini-4-neon",
     "matrix-pi-openai/gpt-6-2-sol-high": "gpt-6.2-sol",
     "matrix-pi-openai/gpt-6-2-sol-max": "gpt-6.2-sol",
     "matrix-pi-openai/gpt-6-2-sol-medium": "gpt-6.2-sol",

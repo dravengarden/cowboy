@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "adapter_slot": "matrix-pi",
+  "visual": {
+    "light": {
+      "primary": "#1D4ED8",
+      "secondary": "#7C3AED"
+    },
+    "dark": {
+      "primary": "#93C5FD",
+      "secondary": "#C4B5FD"
+    }
+  },
+  "slots": [
+    "provider.setup",
+    "provider.empty",
+    "provider.settings"
+  ],
+  "ui": {
+    "schema_version": 1,
+    "renderers": {
+      "provider.setup": "provider-surface-v1",
+      "provider.empty": "provider-surface-v1",
+      "provider.settings": "provider-surface-v1"
+    }
+  }
+}
