@@ -83,6 +83,20 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Component release 3.238.0 records provider-runtime 1.3.102: `google-antigravity-cli`
+1.5.29 (GitHub release archives for linux-x86_64, linux-aarch64 and
+macos-aarch64, SHA-256 matching the published asset digests) and
+`cowboy-antigravity-acp` 1.0.77. agy 1.5.26 loads client MCP tools lazily
+through `call_mcp_tool`; the proxy now requests
+`_meta.antigravity.forceAllToolsEager` on every session it creates so the
+facade, Matrix MCP and user MCP tools keep their exact `mcp_<server>_<tool>`
+names for the `PreToolUse` gate. agy 1.5.25 makes hook execution errors fail
+open; see the owner decision in
+[the real-accounts design](antigravity-real-accounts-design.md#hook-execution-errors-fail-open-owner-decision-2026-12-12).
+Antigravity 0.2.112 pins it (0.2.111 was recorded in 3.237.0 but never
+published); the other Plugins pinning provider-runtime advance one patch
+version with unchanged runtime bytes (claude-code 3.20.157, claude-deepseek 3.1.170, codex 3.6.119, codex-deepseek 3.1.169, deepseek-harness 1.0.126, grok 3.2.111, matrix-pi-deepseek 0.1.16, matrix-pi-openai 0.1.12).
+
 Component release 3.237.0 records `cowboy.provider-runtime` 1.3.101, whose
 only change is the private Grok CLI pin: 1.0.100 → 1.0.106, the upstream npm
 `latest` (stable) channel. The offline billing capture reproduces every

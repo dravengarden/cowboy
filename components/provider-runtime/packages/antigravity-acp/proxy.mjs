@@ -2994,7 +2994,11 @@ export class AcpProxy {
           record.channel = runtime.newChannel();
           delete params.additionalDirectories;
           params.mcpServers = [runtime.mcpServer(record.channel)];
-          params._meta = { antigravity: { systemPrompt: { append: projection } } };
+          // agy 1.5.26+ loads client MCP tools lazily through `call_mcp_tool`,
+          // which the PreToolUse gate refuses; keep the facade's exact names.
+          params._meta = {
+            antigravity: { systemPrompt: { append: projection }, forceAllToolsEager: true },
+          };
         }
         forwarded.params = params;
       } catch (error) {

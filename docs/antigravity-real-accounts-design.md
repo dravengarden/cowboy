@@ -297,6 +297,31 @@ timed-out, malformed, crashing and killed hook each still leaves the tool
 denied (or ends the session); if any case fails open on either layer, split
 execution stays unavailable. Even then, both layers failing would expose only
 the account's own home: the unit has no other account's or Provider's data.
+The hook-failure part of this requirement held through agy 1.5.24 and is
+superseded from agy 1.5.25 by the owner decision below.
+
+#### Hook execution errors fail open (owner decision, 2026-12-12)
+
+agy 1.5.25 changed user and workspace `PreToolUse` hooks to fail open on
+execution errors (missing binary, timeout, invalid JSON or an unrecognized
+decision); only an explicit `{"decision": "deny"}` on exit 0, and
+organization-required hooks, still block
+([1.5.25 release notes](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.25)).
+On 2026-12-12 the owner explicitly accepted this for Antigravity 0.2.107
+(agy 1.5.29): a missing, timed-out, malformed, crashing or killed hook no
+longer has to deny the tool, and split execution stays available. What
+remains required:
+
+- `hook.mjs` answers every decision, including every denial and every input
+  it cannot parse, as explicit JSON on exit 0, so ordinary denials do not
+  depend on failure handling. A real authenticated turn on the pinned `agy`
+  must show an ordinary built-in (`read_file`) still denied.
+- The proxy keeps refusing `initialize` unless `hooks.json` has Cowboy's gate
+  shape, and every `session/request_permission` for a non-facade tool.
+- The residual risk is a read-only built-in running inside the account's
+  own credential boundary when the hook process itself fails; Goal 3 no
+  longer holds in that case. Cross-account and cross-Provider isolation are
+  unchanged.
 
 **One connection owner [R1-14].** The proxy owns the single
 `execution-connection.mjs` `Connection` (the endpoint admits one connection).

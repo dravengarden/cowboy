@@ -556,21 +556,20 @@ export function nativeSessionParams(params, servers, projection, controlPlane) {
         .map((server) => [server.name, server]),
     ).values(),
   ];
+  const meta = params._meta ?? {};
+  const antigravity = meta.antigravity ?? {};
+  // agy 1.5.26+ otherwise loads client MCP tools lazily through
+  // `call_mcp_tool`, hiding `mcp_<server>_<tool>` names from the hook's MCP
+  // admission and plan-mode read-only rules.
+  const eager = { ...antigravity, forceAllToolsEager: true };
   if (projection) {
-    const meta = params._meta ?? {};
-    const antigravity = meta.antigravity ?? {};
     const systemPrompt = antigravity.systemPrompt ?? {};
-    params._meta = {
-      ...meta,
-      antigravity: {
-        ...antigravity,
-        systemPrompt: {
-          ...systemPrompt,
-          append: [systemPrompt.append, projection]
-            .filter((value) => typeof value === "string" && value)
-            .join("\n\n"),
-        },
-      },
+    eager.systemPrompt = {
+      ...systemPrompt,
+      append: [systemPrompt.append, projection]
+        .filter((value) => typeof value === "string" && value)
+        .join("\n\n"),
     };
   }
+  params._meta = { ...meta, antigravity: eager };
 }

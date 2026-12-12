@@ -738,7 +738,9 @@ test("sessions get exactly the facade server and the projection", async () => {
     mcpServers: [
       { name: "cowboy", command: "/node", args: ["/relay", "/sock", "channel-0"], env: [] },
     ],
-    _meta: { antigravity: { systemPrompt: { append: "PROJECTION /work/repo" } } },
+    _meta: {
+      antigravity: { systemPrompt: { append: "PROJECTION /work/repo" }, forceAllToolsEager: true },
+    },
   });
   await proxy.fromAgent({ jsonrpc: "2.0", id: 2, result: { sessionId: "s-new" } });
   assert.equal(channels.get("channel-0"), "s-new");

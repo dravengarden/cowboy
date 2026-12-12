@@ -862,6 +862,8 @@ export class Subagents {
                 .filter(Boolean)
                 .join("\n\n"),
             },
+            // Facade tools keep their exact names under agy 1.5.26+ (see proxy.mjs).
+            forceAllToolsEager: true,
           },
         },
       });
