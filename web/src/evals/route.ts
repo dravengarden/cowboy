@@ -42,6 +42,7 @@ function consumeBootLink(): void {
     pendingOpen = true;
   } catch {
     // An unreadable URL is not a reason to fail boot.
+    return;
   }
 }
 consumeBootLink();

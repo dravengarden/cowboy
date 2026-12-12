@@ -151,13 +151,11 @@ function useFrameActions(state: EvalsViewState): FrameActions {
   const copy = useCallback(
     (chart: string, text: string, done: string) => {
       const generation = ++latest.current;
-      void clipboard
-        .copyText(text)
-        .catch(() => false)
-        .then((copied) => {
-          if (generation === latest.current)
-            setFeedback({ chart, text: copied ? done : "Copy failed · try again" });
-        });
+      const report = (copied: boolean) => {
+        if (generation === latest.current)
+          setFeedback({ chart, text: copied ? done : "Copy failed · try again" });
+      };
+      clipboard.copyText(text).then(report, () => report(false));
     },
     [clipboard],
   );

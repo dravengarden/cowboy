@@ -349,7 +349,7 @@ function retryAfter(header: string | null): number | null {
 
 async function errorCode(response: Response): Promise<string | null> {
   try {
-    const body = (await response.json()) as unknown;
+    const body = await apiFetchJson<unknown>(response);
     return record(body) && typeof body.error === "string" ? body.error : null;
   } catch {
     return null;
