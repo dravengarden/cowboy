@@ -314,7 +314,183 @@ pub struct Observability {
     log_directory: Option<std::path::PathBuf>,
 }
 
-mod otlp_intake;
+mod runtime_traces;
+
+enum OtlpProjection<'a> {
+    Browser(&'a str),
+    Runtime {
+        scope: Option<crate::trace_evidence::LocalTraceScope>,
+        legacy_export: bool,
+    },
+}
+
+impl Observability {
+    /// Authentication is supplied by the route, never by an OTLP resource.
+    /// Reserve before aggregation: a rejected/retried request cannot increment
+    /// a counter until its complete sanitized batch has entered the writer.
+    pub fn submit_otlp(
+        &self,
+        principal: &str,
+        signal: crate::otlp::Signal,
+        batch_id: &str,
+        body: &[u8],
+    ) -> Result<(), &'static str> {
+        self.submit_browser_otlp(principal, signal, batch_id, body, "off")
+    }
+
+    pub fn submit_browser_otlp(
+        &self,
+        principal: &str,
+        signal: crate::otlp::Signal,
+        batch_id: &str,
+        body: &[u8],
+        performance_scope: &str,
+    ) -> Result<(), &'static str> {
+        if !valid_token(batch_id, 128) {
+            return Err("invalid OTLP batch identity");
+        }
+        let mut request =
+            crate::otlp::Request::decode(signal, body).map_err(|_| "invalid OTLP request")?;
+        let local_performance = request.local_only().unwrap_or(false);
+        let result = request
+            .sanitize(principal)
+            .map_err(|_| "invalid OTLP data")
+            .and_then(|()| {
+                self.admit_otlp(
+                    principal,
+                    signal,
+                    batch_id,
+                    body,
+                    request,
+                    OtlpProjection::Browser(performance_scope),
+                )
+            });
+        if local_performance {
+            let counter = match result {
+                Ok(()) => &self.health.frontend_performance_accepted,
+                Err("frontend performance pilot disabled") => {
+                    &self.health.frontend_performance_refused
+                }
+                Err("observability queue full") => {
+                    self.health
+                        .frontend_performance_dropped
+                        .fetch_add(1, Ordering::Relaxed);
+                    &self.health.frontend_performance_errors
+                }
+                Err(_) => &self.health.frontend_performance_errors,
+            };
+            counter.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.health.controller_admission(&result);
+        }
+        result
+    }
+
+    fn admit_otlp(
+        &self,
+        principal: &str,
+        signal: crate::otlp::Signal,
+        batch_id: &str,
+        body: &[u8],
+        mut request: crate::otlp::Request,
+        projection: OtlpProjection<'_>,
+    ) -> Result<(), &'static str> {
+        let local_only = request
+            .local_only()
+            .map_err(|_| "mixed OTLP destinations")?;
+        if local_only
+            && !matches!(&projection, OtlpProjection::Browser(scope) if request.allows_frontend_performance(scope))
+        {
+            return Err("frontend performance pilot disabled");
+        }
+        if local_only && self.frontend_performance_store.is_none() {
+            return Err("observability unavailable");
+        }
+        let key = scoped_identity(principal, &format!("otlp:{signal:?}"), batch_id);
+        let digest = format!("{:x}", Sha256::digest(body));
+        let mut admission = self.admission.lock();
+        if let Some(previous) = admission.seen.get(&key) {
+            if previous != &digest {
+                return Err("batch identity reused with different content");
+            }
+            self.health
+                .duplicate_batches
+                .fetch_add(1, Ordering::Relaxed);
+            return Ok(());
+        }
+        if *self.shutdown.borrow() {
+            return Err("observability unavailable");
+        }
+        let permit = self.tx.try_reserve().map_err(|_| {
+            self.health.dropped_batches.fetch_add(1, Ordering::Relaxed);
+            "observability queue full"
+        })?;
+        // Local analysis sums delta buckets by window. It does not consume
+        // the exporter’s process-lifetime cumulative series.
+        let candidate = if signal == crate::otlp::Signal::Metrics && !local_only {
+            let mut candidate = admission.metrics.clone();
+            candidate
+                .aggregate(&mut request)
+                .map_err(|_| "invalid OTLP metric streams")?;
+            Some(candidate)
+        } else {
+            None
+        };
+        let export = match &projection {
+            OtlpProjection::Browser(_) if !local_only => request.legacy_browser_export(),
+            OtlpProjection::Runtime {
+                legacy_export: true,
+                ..
+            } => Some(request.export()),
+            _ => None,
+        };
+        if let OtlpProjection::Runtime {
+            scope: Some(scope), ..
+        } = projection
+        {
+            // Private correlation is attached after preparing the independent
+            // legacy export. The shared admission still accounts for both.
+            crate::otlp::stamp_local_runtime_trace(&mut request, &scope);
+        }
+        let records = request.records();
+        // Protobuf -> JSON can expand; account for actual retained bytes and
+        // enforce an individual-record ceiling below the smallest file segment.
+        let bytes = records
+            .len()
+            .saturating_add(export.as_ref().map_or(0, |export| export.protobuf.len()));
+        if bytes > 1024 * 1024 || records.lines().any(|line| line.len() > 32 * 1024) {
+            return Err("OTLP records too large");
+        }
+        if self.health.pending_bytes().saturating_add(bytes) > MAX_PENDING_BYTES {
+            self.health.dropped_batches.fetch_add(1, Ordering::Relaxed);
+            return Err("observability queue full");
+        }
+        if let Some(candidate) = candidate {
+            admission.metrics = candidate;
+        }
+        if admission.order.len() == DEDUP_CAPACITY
+            && let Some(oldest) = admission.order.pop_front()
+        {
+            admission.seen.remove(&oldest);
+        }
+        admission.order.push_back(key.clone());
+        admission.seen.insert(key, digest);
+        self.health.pending.fetch_add(1, Ordering::Relaxed);
+        self.health
+            .pending_bytes
+            .fetch_add(bytes, Ordering::Relaxed);
+        self.health.accepted_batches.fetch_add(1, Ordering::Relaxed);
+        permit.send(PendingBatch {
+            batch: PendingData::Otlp {
+                records,
+                export,
+                frontend_performance: local_only,
+            },
+            bytes,
+        });
+        Ok(())
+    }
+}
 
 impl Observability {
     pub fn start(

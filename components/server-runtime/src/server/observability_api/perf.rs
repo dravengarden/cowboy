@@ -78,7 +78,8 @@ fn response_error(error: Error) -> Response {
         Error::Busy => (StatusCode::TOO_MANY_REQUESTS, "busy"),
         Error::NotFound => (StatusCode::NOT_FOUND, "scope_unavailable"),
         Error::CursorExpired => (StatusCode::GONE, "cursor_expired"),
-        Error::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+        Error::Unavailable | Error::ReadFailed => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+        Error::Deadline => (StatusCode::SERVICE_UNAVAILABLE, "deadline_exceeded"),
         Error::ResponseBudget => (StatusCode::PAYLOAD_TOO_LARGE, "response_budget_exhausted"),
     };
     let mut response = (

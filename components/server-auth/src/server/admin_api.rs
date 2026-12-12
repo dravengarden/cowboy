@@ -191,10 +191,10 @@ pub async fn api_admin_overview(
         return status.into_response();
     }
     use cowboy::memory_observability::{MEMORY_SCHEMA_ERROR, MemorySchema, ProviderMemoryState};
-    let schema = query
-        .map_err(|_| MEMORY_SCHEMA_ERROR)
-        .and_then(|Query(query)| MemorySchema::resolve(query.memory_schema));
-    let (daemon_rss_bytes, memory) = match schema {
+    let Ok(Query(query)) = query else {
+        return (StatusCode::BAD_REQUEST, MEMORY_SCHEMA_ERROR).into_response();
+    };
+    let (daemon_rss_bytes, memory) = match MemorySchema::resolve(query.memory_schema) {
         Ok(MemorySchema::Legacy) => (Some(daemon_memory().rss_bytes), None),
         Ok(MemorySchema::Provider) => (None, Some(ProviderMemoryState::NOT_INSTALLED)),
         Err(error) => return (StatusCode::BAD_REQUEST, error).into_response(),

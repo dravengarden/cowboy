@@ -52,6 +52,8 @@ pub enum Error {
     NotFound,
     CursorExpired,
     Unavailable,
+    Deadline,
+    ReadFailed,
     ResponseBudget,
 }
 
@@ -63,6 +65,8 @@ impl Error {
             Self::NotFound => "scope unavailable",
             Self::CursorExpired => "cursor expired or unavailable; restart the query",
             Self::Unavailable => "retained evidence unavailable",
+            Self::Deadline => "Trace/Perf query deadline exceeded; narrow the query",
+            Self::ReadFailed => "retained evidence reader failed",
             Self::ResponseBudget => "response budget exhausted; narrow the query",
         }
     }
@@ -146,10 +150,12 @@ impl Reader {
             };
             reader.collect(state, cancelled).await
         });
-        tokio::time::timeout(PAGE_DEADLINE.saturating_sub(started.elapsed()), job)
-            .await
-            .map_err(|_| Error::Unavailable)?
-            .map_err(|_| Error::Unavailable)?
+        let Ok(completed) =
+            tokio::time::timeout(PAGE_DEADLINE.saturating_sub(started.elapsed()), job).await
+        else {
+            return Err(Error::Deadline);
+        };
+        completed.map_err(read_task_error)?
     }
 
     fn local_permit(&self, query: &ResolvedQuery) -> Result<Option<OwnedSemaphorePermit>, Error> {
@@ -162,7 +168,10 @@ impl Reader {
             Ok(Some(
                 Arc::clone(&self.inner.local)
                     .try_acquire_owned()
-                    .map_err(|_| Error::Busy)?,
+                    .map_err(|error| match error {
+                        tokio::sync::TryAcquireError::NoPermits => Error::Busy,
+                        tokio::sync::TryAcquireError::Closed => Error::Unavailable,
+                    })?,
             ))
         } else {
             Ok(None)
@@ -255,7 +264,15 @@ async fn read_evidence(
         evidence::local(&query, &sources, &scope, deadline, cancelled)
     })
     .await
-    .map_err(|_| Error::Unavailable)
+    .map_err(read_task_error)
+}
+
+fn read_task_error(error: tokio::task::JoinError) -> Error {
+    if error.is_cancelled() {
+        Error::Unavailable
+    } else {
+        Error::ReadFailed
+    }
 }
 
 struct Work {
