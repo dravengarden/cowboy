@@ -1,10 +1,49 @@
-// Vendored from dravengarden/matrix-pi@8ed0d09 (just bundle): packages/extension/src/index.ts.
+// Vendored from dravengarden/matrix-pi@06020b6 (just bundle): packages/extension/src/index.ts.
 // Do not edit here; change matrix-pi and re-vendor.
 // packages/extension/src/index.ts
 import {
   isToolCallEventType,
   VERSION as PI_VERSION
 } from "@earendil-works/pi-coding-agent";
+
+// packages/protocol/src/execution.ts
+import { posix } from "node:path";
+import { fileURLToPath } from "node:url";
+var REMOTE_BUILTINS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
+var EXECUTION_REQUEST_MS = 185e3;
+var EXECUTION_FRAME_BYTES = 14 * 1024 * 1024;
+var MAX_EXECUTION_BYTES = 8 * 1024 * 1024;
+var UNKNOWN_EFFECT = "matrix-pi: target operation outcome is unknown and was not retried";
+function isExecutionOperation(value) {
+  const { method, path, command, timeout, argv, content } = value;
+  if (method === "process/bash") {
+    return typeof command === "string" && (timeout === void 0 || typeof timeout === "number" && Number.isFinite(timeout));
+  }
+  if (typeof path !== "string" || !path.startsWith("/") || path.includes("\0")) return false;
+  switch (method) {
+    case "fs/readFile":
+    case "fs/getMetadata":
+    case "fs/readDirectory":
+      return true;
+    case "fs/writeFile":
+      return typeof content === "string";
+    case "process/search":
+      return Array.isArray(argv) && argv.length <= 40 && (argv[0] === "rg" || argv[0] === "fd") && argv.every((arg) => typeof arg === "string" && !arg.includes("\0"));
+    default:
+      return false;
+  }
+}
+function targetPath(raw, cwd, home) {
+  let path = raw.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
+  if (path.startsWith("file://")) path = fileURLToPath(path);
+  else if (path === "~" || path.startsWith("~/")) {
+    if (home === void 0) throw new Error("matrix-pi: target home is unavailable");
+    path = join(home, path.slice(1));
+  }
+  if (path.includes("\0")) throw new Error("matrix-pi: invalid target path");
+  return resolve(cwd, path);
+}
+var { join, resolve } = posix;
 
 // packages/protocol/src/config.ts
 var CONFIG_ENV = "MATRIX_PI_CONFIG";
@@ -50,12 +89,20 @@ function parseConfig(raw) {
   if (value.readOnly !== void 0 && typeof value.readOnly !== "boolean") {
     throw new ConfigError("readOnly must be boolean");
   }
-  const writeRoots = absoluteList(value.writeRoots, "writeRoots", value.readOnly === true);
+  if (value.split !== void 0 && typeof value.split !== "boolean") {
+    throw new ConfigError("split must be boolean");
+  }
+  const writeRoots = absoluteList(
+    value.writeRoots,
+    "writeRoots",
+    value.readOnly === true || value.split === true
+  );
   if (value.readOnly === true && writeRoots.length !== 0) {
     throw new ConfigError("read-only profile must have empty writeRoots");
   }
   return {
     v: 1,
+    ...value.split === void 0 ? {} : { split: value.split },
     ...value.readOnly === void 0 ? {} : { readOnly: value.readOnly },
     ...value.promptCacheKey === void 0 ? {} : { promptCacheKey: value.promptCacheKey },
     session: value.session,
@@ -112,6 +159,9 @@ var FRAME_KINDS = /* @__PURE__ */ new Set([
   "tool_manifest",
   "tool_invoke",
   "tool_result",
+  "exec_request",
+  "exec_cancel",
+  "exec_response",
   "context_items",
   "delivery_state",
   "prefix_fingerprint",
@@ -152,10 +202,23 @@ function isToolContent(value) {
   }
   return value.type === "image" && onlyKeys(value, ["type", "data", "mimeType"]) && typeof value.data === "string" && nonemptyString(value.mimeType);
 }
+function isTargetContext(value) {
+  if (!isRecord2(value)) return false;
+  const files = (entries) => Array.isArray(entries) && entries.every(
+    (file) => isRecord2(file) && nonemptyString(file.path) && typeof file.content === "string"
+  );
+  return typeof value.cwd === "string" && value.cwd.startsWith("/") && typeof value.workspace === "string" && value.workspace.startsWith("/") && nonemptyString(value.platform) && nonemptyString(value.shell) && typeof value.gitStatus === "string" && files(value.contextFiles) && files(value.skillFiles) && [
+    value.home,
+    value.osVersion,
+    value.hostname,
+    value.customPrompt,
+    value.appendSystemPrompt
+  ].every((field) => field === void 0 || typeof field === "string");
+}
 function validateToolBody(body) {
   switch (body.kind) {
     case "tool_manifest":
-      if (!onlyKeys(body, ["kind", "tools"]) || !isToolManifest(body.tools)) {
+      if (!onlyKeys(body, ["kind", "tools", "target"]) || !isToolManifest(body.tools) || body.target !== void 0 && !isTargetContext(body.target)) {
         throw new ProtocolError("invalid tool manifest");
       }
       break;
@@ -163,6 +226,19 @@ function validateToolBody(body) {
       if (!onlyKeys(body, ["kind", "callId", "name", "arguments"]) || !nonemptyString(body.callId) || !nonemptyString(body.name) || !isRecord2(body.arguments)) {
         throw new ProtocolError("invalid tool invocation");
       }
+      break;
+    case "exec_request":
+      if (!onlyKeys(body, ["kind", "id", "operation"]) || !nonemptyString(body.id) || !isRecord2(body.operation) || !isExecutionOperation(body.operation))
+        throw new ProtocolError("invalid execution request");
+      break;
+    case "exec_cancel":
+      if (!onlyKeys(body, ["kind", "id"]) || !nonemptyString(body.id)) {
+        throw new ProtocolError("invalid execution cancellation");
+      }
+      break;
+    case "exec_response":
+      if (!onlyKeys(body, ["kind", "id", "result", "error"]) || !nonemptyString(body.id) || !("result" in body ? !("error" in body) : nonemptyString(body.error)))
+        throw new ProtocolError("invalid execution response");
       break;
     case "tool_result":
       if (!onlyKeys(body, ["kind", "callId", "isError", "content"]) || !nonemptyString(body.callId) || typeof body.isError !== "boolean" || !Array.isArray(body.content) || !body.content.every(isToolContent)) {
@@ -172,6 +248,8 @@ function validateToolBody(body) {
   }
 }
 function parseFrame(line) {
+  if (Buffer.byteLength(line) > EXECUTION_FRAME_BYTES)
+    throw new ProtocolError("frame exceeds size limit");
   let value;
   try {
     value = JSON.parse(line);
@@ -219,6 +297,9 @@ var FrameDecoder = class {
       if (line.endsWith("\r")) line = line.slice(0, -1);
       frames.push(this.#accept(parseFrame(line)));
       newline = this.#buffer.indexOf("\n");
+    }
+    if (Buffer.byteLength(this.#buffer) > EXECUTION_FRAME_BYTES) {
+      throw new ProtocolError("frame exceeds size limit");
     }
     return frames;
   }
@@ -278,6 +359,7 @@ var ExtensionChannel = class _ExtensionChannel {
   #decoder;
   #pending = [];
   #toolCalls = /* @__PURE__ */ new Map();
+  #execCalls = /* @__PURE__ */ new Map();
   #manifest;
   #acceptManifest;
   #rejectManifest;
@@ -288,8 +370,8 @@ var ExtensionChannel = class _ExtensionChannel {
     this.#socket = socket;
     this.#encoder = new FrameEncoder(session);
     this.#decoder = new FrameDecoder(session, session);
-    this.#manifest = new Promise((resolve2, reject) => {
-      this.#acceptManifest = resolve2;
+    this.#manifest = new Promise((resolve3, reject) => {
+      this.#acceptManifest = resolve3;
       this.#rejectManifest = reject;
     });
     void this.#manifest.catch(() => void 0);
@@ -301,15 +383,15 @@ var ExtensionChannel = class _ExtensionChannel {
     });
   }
   static connect(path, session, timeoutMs = 5e3) {
-    return new Promise((resolve2, reject) => {
+    return new Promise((resolve3, reject) => {
       const socket = createConnection(path);
       const timer = setTimeout(() => {
         socket.destroy();
-        reject(new Error(`matrix-pi side channel ${path} did not connect`));
+        reject(new Error("matrix-pi side channel did not connect"));
       }, timeoutMs);
       socket.once("connect", () => {
         clearTimeout(timer);
-        resolve2(new _ExtensionChannel(socket, session));
+        resolve3(new _ExtensionChannel(socket, session));
       });
       socket.once("error", (error) => {
         clearTimeout(timer);
@@ -359,7 +441,7 @@ var ExtensionChannel = class _ExtensionChannel {
       return Promise.resolve(error("matrix-pi: side channel unavailable"));
     }
     if (signal?.aborted) return Promise.resolve(error("matrix-pi: MCP call cancelled"));
-    return new Promise((resolve2) => {
+    return new Promise((resolve3) => {
       const cancel = () => finish(error("matrix-pi: MCP call cancelled"));
       const timer = setTimeout(
         () => finish(error("matrix-pi: MCP relay timed out; its effects may be uncertain")),
@@ -369,7 +451,7 @@ var ExtensionChannel = class _ExtensionChannel {
         if (!this.#toolCalls.delete(callId)) return;
         clearTimeout(timer);
         signal?.removeEventListener("abort", cancel);
-        resolve2(result);
+        resolve3(result);
       };
       this.#toolCalls.set(callId, finish);
       signal?.addEventListener("abort", cancel, { once: true });
@@ -377,6 +459,43 @@ var ExtensionChannel = class _ExtensionChannel {
         this.#send({ kind: "tool_invoke", callId, name, arguments: args });
       } catch {
         finish(error("matrix-pi: side channel unavailable"));
+      }
+    });
+  }
+  execute(operation, signal) {
+    if (this.#failure !== void 0 || this.#nativeSession === "") {
+      return Promise.reject(new Error("matrix-pi: execution channel unavailable"));
+    }
+    signal?.throwIfAborted();
+    const id = randomUUID();
+    return new Promise((resolve3, reject) => {
+      const cancel = () => {
+        try {
+          this.#send({ kind: "exec_cancel", id });
+        } catch {
+          finish({ kind: "exec_response", id, error: UNKNOWN_EFFECT });
+        }
+      };
+      const timer = setTimeout(
+        () => {
+          cancel();
+          finish({ kind: "exec_response", id, error: UNKNOWN_EFFECT });
+        },
+        2 * EXECUTION_REQUEST_MS + 15e3
+      );
+      const finish = (response) => {
+        if (!this.#execCalls.delete(id)) return;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", cancel);
+        if ("error" in response) reject(new Error(response.error));
+        else resolve3(response.result);
+      };
+      this.#execCalls.set(id, finish);
+      signal?.addEventListener("abort", cancel, { once: true });
+      try {
+        this.#send({ kind: "exec_request", id, operation });
+      } catch {
+        finish({ kind: "exec_response", id, error: "matrix-pi: execution channel unavailable" });
       }
     });
   }
@@ -428,9 +547,11 @@ var ExtensionChannel = class _ExtensionChannel {
             throw new Error("matrix-pi: duplicate tool manifest");
           }
           this.#manifestReceived = true;
-          this.#acceptManifest(body.tools);
+          this.#acceptManifest(body);
         } else if (body.kind === "tool_result" && this.#nativeSession !== "") {
           this.#toolCalls.get(body.callId)?.(body);
+        } else if (body.kind === "exec_response" && this.#nativeSession !== "") {
+          this.#execCalls.get(body.id)?.(body);
         } else if (body.kind === "context_items" && this.#nativeSession !== "") {
           this.#pending.push({ deliveryId: body.deliveryId, items: body.items });
           this.#send({ kind: "delivery_state", deliveryId: body.deliveryId, state: "accepted" });
@@ -443,6 +564,9 @@ var ExtensionChannel = class _ExtensionChannel {
     }
   }
   #failCalls(text) {
+    for (const [id, finish] of this.#execCalls) {
+      finish({ kind: "exec_response", id, error: UNKNOWN_EFFECT });
+    }
     for (const [callId, finish] of this.#toolCalls) {
       finish({ kind: "tool_result", callId, isError: true, content: [{ type: "text", text }] });
     }
@@ -533,8 +657,8 @@ ${text}`;
 // packages/extension/src/gates.ts
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename, dirname, isAbsolute, join as join2, relative, resolve as resolve2, sep } from "node:path";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
 function canonicalPath(target) {
   let existing = target;
   const missing = [];
@@ -545,7 +669,7 @@ function canonicalPath(target) {
     existing = parent;
   }
   const base = existsSync(existing) ? realpathSync(existing) : existing;
-  return missing.length === 0 ? base : resolve(base, ...missing);
+  return missing.length === 0 ? base : resolve2(base, ...missing);
 }
 function isInside(child, root) {
   const rel = relative(root, child);
@@ -555,9 +679,9 @@ function toolPath(rawPath, cwd) {
   let path = rawPath.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ");
   if (path.startsWith("@")) path = path.slice(1);
   if (path === "~") path = homedir();
-  else if (path.startsWith("~/")) path = join(homedir(), path.slice(2));
-  if (path.startsWith("file://")) path = fileURLToPath(path);
-  return canonicalPath(resolve(cwd, path));
+  else if (path.startsWith("~/")) path = join2(homedir(), path.slice(2));
+  if (path.startsWith("file://")) path = fileURLToPath2(path);
+  return canonicalPath(resolve2(cwd, path));
 }
 function decideRead(rawPath, cwd, privateRoots, recursive) {
   try {
@@ -595,24 +719,61 @@ function decideWrite(rawPath, cwd, writeRoots, protectedRoots) {
 
 // packages/extension/src/prompt.ts
 import { execFileSync } from "node:child_process";
-import { basename as basename2, isAbsolute as isAbsolute2, relative as relative2 } from "node:path";
+import { basename as basename2, dirname as dirname2, isAbsolute as isAbsolute2, relative as relative2 } from "node:path";
 import {
   getDocsPath,
   getExamplesPath,
-  getReadmePath
+  getReadmePath,
+  parseFrontmatter
 } from "@earendil-works/pi-coding-agent";
-function freezePrompt(event) {
+function targetSkills(files) {
+  const skills = /* @__PURE__ */ new Map();
+  for (const { path, content } of files) {
+    let frontmatter;
+    try {
+      ({ frontmatter } = parseFrontmatter(content));
+    } catch {
+      continue;
+    }
+    const baseDir = dirname2(path);
+    const name = typeof frontmatter.name === "string" && frontmatter.name ? frontmatter.name : basename2(baseDir);
+    const description = frontmatter.description;
+    if (skills.has(name) || typeof description !== "string" || description.trim() === "") continue;
+    skills.set(name, {
+      name,
+      description,
+      filePath: path,
+      baseDir,
+      disableModelInvocation: frontmatter["disable-model-invocation"] === true,
+      sourceInfo: { path, baseDir, source: "local", scope: "project", origin: "top-level" }
+    });
+  }
+  return [...skills.values()];
+}
+function applyTargetContext(event, target) {
   const options = event.systemPromptOptions;
-  const cwd = options.cwd;
-  let workspace = cwd;
+  options.cwd = target.cwd;
+  options.contextFiles = target.contextFiles.map((file) => ({ ...file }));
+  options.skills = targetSkills(target.skillFiles);
+  if (target.customPrompt === void 0) delete options.customPrompt;
+  else options.customPrompt = target.customPrompt;
+  options.appendSystemPrompt = target.appendSystemPrompt ?? "";
+}
+function projectRoot(cwd) {
   try {
-    workspace = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+    return execFileSync("git", ["rev-parse", "--show-toplevel"], {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"]
-    }).trim();
+    }).trim() || cwd;
   } catch {
+    return cwd;
   }
+}
+function freezePrompt(event, target) {
+  const options = event.systemPromptOptions;
+  const cwd = options.cwd;
+  const workspace = target?.workspace ?? projectRoot(cwd);
   const externalPaths = [];
   const resourcePath = (path, kind, index2) => {
     const rel = relative2(workspace, path);
@@ -629,24 +790,21 @@ function freezePrompt(event) {
     ...skill,
     filePath: resourcePath(skill.filePath, "skill", index2)
   })) ?? [];
+  const docs = [];
+  if (!options.customPrompt) {
+    options.sections.docs = "Pi documentation locations are listed in the session section when available.";
+    if (target === void 0) {
+      docs.push(
+        `Main documentation: ${getReadmePath()}`,
+        `Additional docs: ${getDocsPath()}`,
+        `Examples: ${getExamplesPath()}`
+      );
+    }
+  }
   const marker = "<cwd>\n" + cwd.replace(/\\/g, "/") + "\n</cwd>";
   const rendered = event.systemPrompt;
   const index = rendered.lastIndexOf(marker);
-  let stable = index < 0 ? rendered : (rendered.slice(0, index) + rendered.slice(index + marker.length)).trimEnd();
-  const docs = [];
-  if (!options.customPrompt) {
-    for (const [label, path] of [
-      ["Main documentation", getReadmePath()],
-      ["Additional docs", getDocsPath()],
-      ["Examples", getExamplesPath()]
-    ]) {
-      const line = `- ${label}: ${path}`;
-      if (stable.includes(line)) {
-        stable = stable.replace(line, `- ${label}: see session section`);
-        docs.push(line);
-      }
-    }
-  }
+  const stable = index < 0 ? rendered : (rendered.slice(0, index) + rendered.slice(index + marker.length)).trimEnd();
   return {
     stable,
     session: "<session>\n" + marker + `
@@ -654,7 +812,18 @@ function freezePrompt(event) {
 ${workspace}
 </workspace>
 Project-relative resource paths resolve against the workspace root.
-` + (externalPaths.length > 0 ? "Resolve these external resource labels to their actual paths before using tools:\n" + externalPaths.join("\n") + "\n" : "") + (docs.length > 0 ? docs.join("\n") + "\n" : "") + "</session>"
+` + (externalPaths.length > 0 ? "Resolve these external resource labels to their actual paths before using tools:\n" + externalPaths.join("\n") + "\n" : "") + (docs.length > 0 ? docs.join("\n") + "\n" : "") + (target === void 0 ? "" : [
+      "<environment>",
+      `Working directory: ${target.cwd}`,
+      `Platform: ${target.platform}`,
+      `Shell: ${target.shell}`,
+      ...target.osVersion === void 0 ? [] : [`OS version: ${target.osVersion}`],
+      ...target.hostname === void 0 ? [] : [`Hostname: ${target.hostname}`],
+      "Git status at session start:",
+      target.gitStatus,
+      "</environment>",
+      ""
+    ].join("\n")) + "</session>"
   };
 }
 function fullPrompt(prompt) {
@@ -705,6 +874,404 @@ function explicitCache(payload, prompt, key) {
       ...conversation
     ]
   };
+}
+
+// packages/extension/src/remote-tools.ts
+import { posix as posix2 } from "node:path";
+import {
+  createBashToolDefinition,
+  createEditToolDefinition,
+  createFindToolDefinition,
+  createGrepToolDefinition,
+  createLsToolDefinition,
+  createReadToolDefinition,
+  createWriteToolDefinition,
+  DEFAULT_MAX_BYTES,
+  formatDimensionNote,
+  formatSize,
+  resizeImage,
+  truncateHead,
+  truncateLine,
+  truncateTail
+} from "@earendil-works/pi-coding-agent";
+function textResult(text, details) {
+  return { content: [{ type: "text", text }], details };
+}
+function rangeText(bytes, { path, offset, limit }) {
+  const lines = bytes.toString("utf8").split("\n");
+  const start = offset ? Math.max(0, offset - 1) : 0;
+  if (start >= lines.length) {
+    throw new Error(`Offset ${offset} is beyond end of file (${lines.length} lines total)`);
+  }
+  const end = limit === void 0 ? lines.length : Math.min(start + limit, lines.length);
+  const truncation = truncateHead(lines.slice(start, end).join("\n"));
+  let text = truncation.content;
+  if (truncation.firstLineExceedsLimit) {
+    const size = formatSize(Buffer.byteLength(lines[Math.floor(start)] ?? ""));
+    text = `[Line ${start + 1} is ${size}, exceeds ${formatSize(DEFAULT_MAX_BYTES)} limit. Use bash: sed -n '${start + 1}p' ${path} | head -c ${DEFAULT_MAX_BYTES}]`;
+  } else if (truncation.truncated) {
+    const last = start + truncation.outputLines;
+    const limitText = truncation.truncatedBy === "bytes" ? ` (${formatSize(DEFAULT_MAX_BYTES)} limit)` : "";
+    text += `
+
+[Showing lines ${start + 1}-${last} of ${lines.length}${limitText}. Use offset=${last + 1} to continue.]`;
+  } else if (end < lines.length) {
+    text += `
+
+[${lines.length - end} more lines in file. Use offset=${end + 1} to continue.]`;
+  }
+  return {
+    ...textResult(text, truncation.truncated ? { truncation } : void 0),
+    structuredContent: text
+  };
+}
+function imageMime(bytes) {
+  if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255 && bytes[3] !== 247)
+    return "image/jpeg";
+  if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) && bytes.toString("ascii", 12, 16) === "IHDR")
+    return "image/png";
+  if (/^GIF8[79]a/.test(bytes.toString("ascii", 0, 6))) return "image/gif";
+  if (bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP")
+    return "image/webp";
+  if (bytes.length >= 26 && bytes.toString("ascii", 0, 2) === "BM" && bytes.readUInt32LE(10) >= 26 && bytes.readUInt32LE(10) < bytes.length)
+    return "image/bmp";
+  return void 0;
+}
+function editContent(path, original, edits) {
+  if (edits.length === 0)
+    throw new Error("Edit tool input is invalid. edits must contain at least one replacement.");
+  const bom = original.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const source = original.slice(bom.length);
+  const offsets = [0];
+  const normalized = source.replace(/\r\n?/g, (eol, index) => {
+    if (eol.length === 2) offsets.push(index + 1);
+    return "\n";
+  });
+  const sourceIndex = (index) => {
+    let left = 1;
+    let right = offsets.length;
+    while (left < right) {
+      const middle = Math.floor((left + right) / 2);
+      if (offsets[middle] - middle < index) left = middle + 1;
+      else right = middle;
+    }
+    return index + left - 1;
+  };
+  const editsByPosition = edits.map(({ oldText, newText }) => {
+    const match = oldText.replace(/\r\n?/g, "\n");
+    const start = normalized.indexOf(match);
+    if (!match || start < 0) {
+      throw new Error(
+        `Could not find the exact text in ${path}. The old text must match exactly.`
+      );
+    }
+    if (normalized.indexOf(match, start + 1) !== -1) {
+      throw new Error(`Found multiple occurrences in ${path}. The old text must be unique.`);
+    }
+    const from = sourceIndex(start);
+    const to = sourceIndex(start + match.length);
+    const eol = /\r\n|\r|\n/.exec(source.slice(from, to))?.[0] ?? /\r\n|\r|\n/.exec(source)?.[0] ?? "\n";
+    return { from, to, text: newText.replace(/\r\n?|\n/g, eol) };
+  }).toSorted((a, b) => a.from - b.from);
+  let at = 0;
+  const output = [bom];
+  for (const { from, to, text } of editsByPosition) {
+    if (from < at) throw new Error(`Edits in ${path} overlap. Use disjoint exact replacements.`);
+    output.push(source.slice(at, from), text);
+    at = to;
+  }
+  output.push(source.slice(at));
+  const content = output.join("");
+  if (content === original) throw new Error(`No changes made to ${path}.`);
+  return content;
+}
+function listed(lines, limit, limited, label, empty) {
+  if (lines.length === 0 && !limited) return textResult(empty, void 0);
+  const truncation = truncateHead(lines.slice(0, limit).join("\n"), {
+    maxLines: Number.MAX_SAFE_INTEGER
+  });
+  const notices = [];
+  if (lines.length > limit) {
+    notices.push(
+      `${limit} ${label} limit reached${label === "entries" ? `. Use limit=${limit * 2} for more` : ""}`
+    );
+  }
+  if (truncation.truncated || limited)
+    notices.push(`${formatSize(DEFAULT_MAX_BYTES)} limit reached`);
+  return textResult(
+    truncation.content + (notices.length > 0 ? `
+
+[${notices.join(". ")}]` : ""),
+    notices.length === 0 ? void 0 : {
+      ...lines.length > limit ? label === "entries" ? { entryLimitReached: limit } : { resultLimitReached: limit } : {},
+      ...truncation.truncated ? { truncation } : {}
+    }
+  );
+}
+function decodeRg(data) {
+  if (data?.text !== void 0) return data.text;
+  return data?.bytes === void 0 ? "" : Buffer.from(data.bytes, "base64").toString("utf8");
+}
+function grepResult(result, limit, context) {
+  if (result.exitCode !== 0 && result.exitCode !== 1) {
+    throw new Error(result.stderr.trim() || `ripgrep exited with code ${result.exitCode}`);
+  }
+  const rows = [];
+  let matches = 0;
+  let reached = false;
+  let linesTruncated = false;
+  let lastPath = "";
+  let trailingEnd = 0;
+  for (const line of result.stdout.split("\n")) {
+    if (!line) continue;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      if (result.outputLimited) break;
+      throw new Error("matrix-pi: invalid target ripgrep output");
+    }
+    if (event.type !== "match" && event.type !== "context") continue;
+    const name = decodeRg(event.data?.path);
+    const path = posix2.isAbsolute(name) ? posix2.basename(name) : name.replace(/^\.\//, "");
+    const number = event.data?.line_number;
+    if (!path || number === void 0) continue;
+    if (matches >= limit) {
+      if (event.type === "match") reached = true;
+      if (path !== lastPath || number > trailingEnd) {
+        if (reached) break;
+        continue;
+      }
+    }
+    const isMatch = event.type === "match" && matches < limit;
+    const { text, wasTruncated } = truncateLine(decodeRg(event.data?.lines).replace(/\r?\n?$/, ""));
+    rows.push(isMatch ? `${path}:${number}: ${text}` : `${path}-${number}- ${text}`);
+    linesTruncated ||= wasTruncated;
+    if (isMatch && ++matches === limit) {
+      lastPath = path;
+      trailingEnd = number + context;
+    }
+  }
+  if (matches === 0 && !result.outputLimited) return textResult("No matches found", void 0);
+  const truncation = truncateHead(rows.join("\n"), { maxLines: Number.MAX_SAFE_INTEGER });
+  const notices = [];
+  if (reached)
+    notices.push(
+      `${limit} matches limit reached. Use limit=${limit * 2} for more, or refine pattern`
+    );
+  if (truncation.truncated || result.outputLimited)
+    notices.push(`${formatSize(DEFAULT_MAX_BYTES)} limit reached`);
+  if (linesTruncated)
+    notices.push("Some lines truncated to 500 chars. Use read tool to see full lines");
+  return textResult(
+    truncation.content + (notices.length > 0 ? `
+
+[${notices.join(". ")}]` : ""),
+    notices.length === 0 ? void 0 : {
+      ...reached ? { matchLimitReached: limit } : {},
+      ...truncation.truncated ? { truncation } : {},
+      ...linesTruncated ? { linesTruncated } : {}
+    }
+  );
+}
+function grepArgs(args, context) {
+  return [
+    "rg",
+    "--no-config",
+    "--json",
+    "--line-number",
+    "--color=never",
+    "--hidden",
+    ...args.ignoreCase ? ["--ignore-case"] : [],
+    ...args.literal ? ["--fixed-strings"] : [],
+    ...args.glob ? ["--glob", args.glob.replace(/^(!?)(?:\.\/)+/, "$1")] : [],
+    ...context > 0 ? ["--context", String(context)] : [],
+    "--",
+    args.pattern
+  ];
+}
+function registerRemoteTools(pi, channel, target) {
+  const cwd = target.cwd;
+  const pathFor = (path = ".") => targetPath(path || ".", cwd, target.home);
+  const read = async (path, signal) => Buffer.from(
+    await channel.execute({ method: "fs/readFile", path: pathFor(path) }, signal),
+    "base64"
+  );
+  const write = (path, content, signal) => channel.execute(
+    { method: "fs/writeFile", path: pathFor(path), content },
+    signal
+  );
+  const search = (path, argv, signal) => channel.execute({ method: "process/search", path, argv }, signal);
+  pi.registerTool({
+    ...createReadToolDefinition(cwd),
+    async execute(_id, args, signal, _update, ctx) {
+      const bytes = await read(args.path, signal);
+      const mime = imageMime(bytes);
+      if (mime === void 0) return rangeText(bytes, args);
+      const profile = ctx?.model?.inputLimits?.images?.resize;
+      const options = profile;
+      const image = await resizeImage(
+        bytes,
+        mime,
+        mime === "image/bmp" ? {
+          ...options,
+          maxBytes: Math.min(
+            options?.maxBytes ?? 4.5 * 1024 * 1024,
+            Math.ceil(bytes.length / 3) * 4
+          )
+        } : options
+      );
+      if (image === null) {
+        const text = `Read image file [${mime}]
+[Image omitted: could not be resized below the inline image size limit.]`;
+        return { ...textResult(text, void 0), structuredContent: text };
+      }
+      const dimension = formatDimensionNote(image);
+      const note = `Read image file [${image.mimeType}]` + (mime === "image/bmp" && image.mimeType !== mime ? `
+[Image converted from ${mime} to ${image.mimeType}.]` : "") + (dimension === void 0 ? "" : `
+${dimension}`);
+      const block = { type: "image", data: image.data, mimeType: image.mimeType };
+      return {
+        content: [{ type: "text", text: note }, block],
+        details: ctx?.model && !ctx.model.input.includes("image") ? { imageUnsupportedByModel: ctx.model.id } : void 0,
+        structuredContent: { ...block, note }
+      };
+    }
+  });
+  pi.registerTool({
+    ...createWriteToolDefinition(cwd),
+    executionMode: "sequential",
+    async execute(_id, args, signal) {
+      await write(args.path, args.content, signal);
+      return textResult(`Successfully wrote to ${args.path}`, void 0);
+    }
+  });
+  pi.registerTool({
+    ...createEditToolDefinition(cwd),
+    executionMode: "sequential",
+    async execute(_id, args, signal) {
+      const bytes = await read(args.path, signal);
+      await write(args.path, editContent(args.path, bytes.toString("utf8"), args.edits), signal);
+      return textResult(
+        `Successfully replaced ${args.edits.length} block(s) in ${args.path}.`,
+        void 0
+      );
+    }
+  });
+  pi.registerTool({
+    ...createBashToolDefinition(cwd),
+    async execute(_id, args, signal) {
+      const started = performance.now();
+      const result = await channel.execute(
+        { method: "process/bash", ...args },
+        signal
+      );
+      const truncation = truncateTail(result.output);
+      let text = truncation.content || "(no output)";
+      const { fullOutputPath, fullOutputError } = result;
+      if (truncation.truncated || result.outputLimited) {
+        const fullOutput = fullOutputPath ? `Full output: ${fullOutputPath}` : `Could not save the full output: ${fullOutputError ?? "target capture limit reached"}`;
+        const start = truncation.totalLines - truncation.outputLines + 1;
+        const range = truncation.lastLinePartial ? `Showing last ${formatSize(truncation.outputBytes)} of line ${start} (line is ${formatSize(Buffer.byteLength(result.output.trimEnd().split("\n").at(-1) ?? ""))})` : `Showing lines ${start}-${truncation.totalLines} of ${truncation.totalLines}` + (truncation.truncatedBy === "bytes" ? ` (${formatSize(DEFAULT_MAX_BYTES)} limit)` : "");
+        text += `
+
+[${range}. ${fullOutput}]`;
+      }
+      if (result.exitCode === null)
+        throw new Error(`${text}
+
+Command terminated without an exit code`);
+      if (result.exitCode !== 0) text += `
+
+Command exited with code ${result.exitCode}`;
+      return {
+        ...textResult(
+          text,
+          truncation.truncated || result.outputLimited ? {
+            truncation,
+            ...fullOutputPath === void 0 ? {} : { fullOutputPath },
+            ...fullOutputError === void 0 ? {} : { fullOutputError }
+          } : void 0
+        ),
+        isError: result.exitCode !== 0,
+        structuredContent: {
+          output: result.output,
+          truncated: result.outputLimited,
+          exit_code: result.exitCode,
+          wall_time_seconds: Math.round((performance.now() - started) / 100) / 10
+        }
+      };
+    }
+  });
+  pi.registerTool({
+    ...createLsToolDefinition(cwd),
+    async execute(_id, { path, limit }, signal) {
+      const entries = await channel.execute(
+        {
+          method: "fs/readDirectory",
+          path: pathFor(path)
+        },
+        signal
+      );
+      return listed(
+        entries.toSorted((a, b) => a.fileName.toLowerCase().localeCompare(b.fileName.toLowerCase())).map((entry) => entry.fileName + (entry.isDirectory ? "/" : "")),
+        Math.max(1, Math.floor(limit ?? 500)),
+        false,
+        "entries",
+        "(empty directory)"
+      );
+    }
+  });
+  pi.registerTool({
+    ...createFindToolDefinition(cwd),
+    async execute(_id, { path, pattern, limit }, signal) {
+      const root = pathFor(path);
+      const count = Math.min(5e4, Math.max(1, Math.floor(limit ?? 1e3)));
+      const glob = pattern.replace(/^(?:\.\/)+/, "");
+      const wholePath = glob.includes("/");
+      const anchored = wholePath && !posix2.isAbsolute(glob);
+      const escaped = root.replace(/\/+$/, "").replace(/[\\*?[\]{}]/g, "\\$&");
+      const result = await search(
+        root,
+        [
+          "fd",
+          "--color=never",
+          "--hidden",
+          "--glob",
+          "--max-results",
+          String(count + 1),
+          ...target.gitStatus === "Not a git repository" ? ["--no-require-git"] : [],
+          ...wholePath ? ["--full-path"] : [],
+          ...anchored && glob.toLowerCase() === glob ? ["--ignore-case"] : [],
+          "--",
+          anchored ? `${escaped}/${glob}` : glob
+        ],
+        signal
+      );
+      if (result.exitCode !== 0)
+        throw new Error(result.stderr.trim() || `fd exited with code ${result.exitCode}`);
+      const entries = result.stdout.split("\n").map((line) => line.trim().replace(/^\.\//, "")).filter(Boolean);
+      return listed(
+        entries,
+        count,
+        result.outputLimited,
+        "results",
+        "No files found matching pattern"
+      );
+    }
+  });
+  pi.registerTool({
+    ...createGrepToolDefinition(cwd),
+    async execute(_id, args, signal) {
+      const context = Math.min(1e3, Math.max(0, Math.floor(args.context ?? 0)));
+      const limit = Math.max(1, Math.floor(args.limit ?? 100));
+      return grepResult(
+        await search(pathFor(args.path), grepArgs(args, context), signal),
+        limit,
+        context
+      );
+    }
+  });
 }
 
 // packages/extension/src/prefix.ts
@@ -804,7 +1371,7 @@ function breakpointCount(value) {
 }
 
 // packages/extension/src/index.ts
-var EXTENSION_VERSION = "0.3.1";
+var EXTENSION_VERSION = "0.4.0";
 var ALLOWED_PROVIDERS = /* @__PURE__ */ new Set([
   "google-ai-ultra",
   "deepseek",
@@ -833,13 +1400,24 @@ async function matrixPi(pi) {
   const allowed = new Set(config.allowedProviders.filter(isAllowedProvider));
   if (allowed.size === 0) throw new Error("matrix-pi: no permitted provider in allowedProviders");
   const channel = await ExtensionChannel.connect(config.socket, config.session);
+  let target;
+  const remoteTools = /* @__PURE__ */ new Set();
   try {
-    const tools = await channel.manifest();
+    const { tools, target: boundTarget } = await channel.manifest();
+    target = boundTarget;
+    if (Boolean(config.split) !== (target !== void 0)) {
+      throw new Error("matrix-pi: target context is missing or unexpected");
+    }
+    if (target !== void 0) {
+      registerRemoteTools(pi, channel, target);
+      for (const name of REMOTE_BUILTINS) remoteTools.add(name);
+    }
     if (tools.some((tool) => PI_BUILTIN_TOOL_NAMES.has(tool.name))) {
       throw new Error("matrix-pi: MCP tool name collides with a Pi built-in");
     }
     for (const tool of tools) {
       if (config.readOnly && !READ_ONLY_TOOLS.has(tool.name)) continue;
+      remoteTools.add(tool.name);
       pi.registerTool({
         name: tool.name,
         label: tool.name,
@@ -865,6 +1443,8 @@ async function matrixPi(pi) {
   const ledger = new ContextLedger();
   let frozen;
   let request;
+  let runPrompt;
+  const promptEntry = target === void 0 ? "matrix-pi:frozen-prompt" : "matrix-pi:target-prompt";
   let requestsSeen = false;
   const resync = (ctx) => {
     tracker.reset();
@@ -873,9 +1453,9 @@ async function matrixPi(pi) {
   };
   pi.on("session_start", (_event, ctx) => {
     resync(ctx);
-    const saved = ctx.sessionManager.getEntries().find((entry) => entry.type === "custom" && entry.customType === "matrix-pi:frozen-prompt");
+    const saved = ctx.sessionManager.getEntries().find((entry) => entry.type === "custom" && entry.customType === promptEntry);
     const data = saved?.type === "custom" ? saved.data : void 0;
-    frozen = typeof data?.stable === "string" && typeof data.session === "string" ? { stable: data.stable, session: data.session } : void 0;
+    frozen = typeof data?.stable === "string" && typeof data.session === "string" && (target === void 0 || data.cwd === target.cwd) ? { stable: data.stable, session: data.session } : void 0;
     channel.hello(ctx.sessionManager.getSessionId(), EXTENSION_VERSION, PI_VERSION);
   });
   pi.on("model_select", (event, ctx) => {
@@ -914,6 +1494,12 @@ async function matrixPi(pi) {
     return void 0;
   };
   pi.on("input", (event, ctx) => {
+    if (target !== void 0 && /^\s*\/skill:/i.test(event.text)) {
+      channel.refusal(
+        "matrix-pi: local skill expansion is unavailable in split placement; use read on the target skill file"
+      );
+      return { action: "handled" };
+    }
     if (event.source !== "rpc") return { action: "continue" };
     const reason = refusal(ctx);
     if (reason !== void 0) {
@@ -926,11 +1512,28 @@ async function matrixPi(pi) {
     return { action: "transform", text: withContext(ledger.render(pending.items), event.text) };
   });
   pi.on("before_agent_start", (event) => {
-    if (frozen === void 0) {
-      frozen = freezePrompt(event);
-      pi.appendEntry("matrix-pi:frozen-prompt", frozen);
+    if (target !== void 0) {
+      applyTargetContext(event, target);
+      if (!event.systemPromptOptions.customPrompt) {
+        event.systemPromptOptions.sections.docs = "Pi documentation locations are listed in the session section when available.";
+      }
     }
-    return { systemPrompt: fullPrompt(frozen) };
+    if (frozen === void 0) {
+      frozen = freezePrompt(event, target);
+      pi.appendEntry(promptEntry, {
+        ...frozen,
+        ...target === void 0 ? {} : { cwd: target.cwd }
+      });
+    }
+    runPrompt = target === void 0 ? frozen : {
+      stable: frozen.stable,
+      session: frozen.session.replace(
+        /<\/session>$/,
+        `Current date (UTC): ${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}
+</session>`
+      )
+    };
+    return { systemPrompt: fullPrompt(runPrompt) };
   });
   pi.on("before_provider_request", (event, ctx) => {
     const reason = refusal(ctx);
@@ -938,7 +1541,7 @@ async function matrixPi(pi) {
       channel.refusal(reason);
       return void 0;
     }
-    const payload = ctx.model?.api === "openai-responses" && frozen !== void 0 ? explicitCache(event.payload, frozen, config.promptCacheKey) : event.payload;
+    const payload = ctx.model?.api === "openai-responses" && runPrompt !== void 0 ? explicitCache(event.payload, runPrompt, config.promptCacheKey) : event.payload;
     requestsSeen = true;
     const observation = tracker.observe(payload, frozen?.stable);
     request = {
@@ -984,10 +1587,10 @@ async function matrixPi(pi) {
   pi.on("cache_warming_decision", () => {
     return { action: "stop" };
   });
-  if (config.readOnly) {
+  if (config.readOnly || target !== void 0) {
     pi.on("user_bash", () => ({
       result: {
-        output: "matrix-pi: shell forbidden in read-only profile",
+        output: config.readOnly ? "matrix-pi: shell forbidden in read-only profile" : "matrix-pi: RPC user_bash is unavailable in split placement",
         exitCode: 1,
         cancelled: false,
         truncated: false
@@ -1000,6 +1603,12 @@ async function matrixPi(pi) {
     }
     if (config.readOnly && !READ_ONLY_TOOLS.has(event.toolName)) {
       return { block: true, reason: "matrix-pi: tool forbidden in read-only profile" };
+    }
+    if (target !== void 0) {
+      return remoteTools.has(event.toolName) ? void 0 : {
+        block: true,
+        reason: "matrix-pi: tool has no target implementation"
+      };
     }
     if (isToolCallEventType("write", event) || isToolCallEventType("edit", event)) {
       const decision = decideWrite(event.input.path, ctx.cwd, config.writeRoots, [

@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "matrix-pi-deepseek",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.9.0",
   "display": {
@@ -103,6 +103,12 @@
       "session": "portable_v1",
       "turn_end": "portable_v1",
       "configuration": "anthropic_gateway_v1",
+      "execution": {
+        "interface": "jsonrpc_v1",
+        "executor_digests": [
+          "sha256:8bf204b36a2f6dd0dab73aa2f639892e67ef9ac8befccb4a05b1496ebf25c479"
+        ]
+      },
       "default_preferences": {
         "reasoning_effort": "max"
       },
@@ -199,9 +205,9 @@
     "dependencies": [
       {
         "id": "matrix-pi",
-        "version": "0.3.1",
+        "version": "0.4.0",
         "source": "cowboy:components/provider-runtime/packages/matrix-pi",
-        "integrity": "sha256:5eb6555dbe1ce2deaff8ae90846a1d2da73657fe1843739ab6845872a7afb3d4",
+        "integrity": "sha256:fd7a62b0867e10b8d0af33d283f518edaf9b2053f342d4712c6aa5f1628752d6",
         "private": true
       },
       {
@@ -275,7 +281,8 @@
     ],
     "required_capabilities": [
       "provider.runtime.v1",
-      "provider.gateway.v1"
+      "provider.gateway.v1",
+      "provider.execution-jsonrpc.v1"
     ]
   },
   "authentication": {
