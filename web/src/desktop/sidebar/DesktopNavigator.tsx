@@ -1,6 +1,6 @@
 import { useRevealRenameRow } from "../../rename/useRevealRenameRow";
 import { MovePickRootRow, movePickRowStyles } from "../../sessions/SessionMovePickRows";
-import { DesktopCreateMenu, type NavigatorCreateKind } from "./DesktopCreateMenu";
+import { DesktopCreateAction } from "./DesktopCreateAction";
 import { DesktopNavigatorTitle } from "./DesktopNavigatorTitle";
 import { useNavigatorState } from "./useNavigatorState";
 import type { SidebarView } from "./sidebarViews";
@@ -96,8 +96,7 @@ export interface DesktopNavigatorProps {
   onViewChange?: (view: SidebarView) => void;
   /** Set when the App header mounts DesktopNavigatorTitle itself. */
   hideTitle?: boolean;
-  onCreate?: (kind: NavigatorCreateKind) => void;
-  browserAvailable?: boolean;
+  onCreate?: () => void;
   sessions: SessionMeta[];
   drafts: readonly DraftMetadata[];
   onDraftAction: (action: WorkspaceDraftAction) => void;
@@ -242,12 +241,7 @@ function NavigatorHeader({
           )}
           <NavigatorSearchAction disabled={movePicking || pinned} />
           {props.onCreate && props.allowNewSession !== false && !movePicking && (
-            <Box sx={{ flexShrink: 0 }}>
-              <DesktopCreateMenu
-                onCreate={props.onCreate}
-                browserAvailable={props.browserAvailable ?? false}
-              />
-            </Box>
+            <DesktopCreateAction onCreate={props.onCreate} />
           )}
         </>
       )}
@@ -278,10 +272,7 @@ function LegacyNavigatorHeader({
     >
       <DesktopNavigatorTitle view={view} onViewChange={onViewChange} />
       {props.onCreate && props.allowNewSession !== false && !movePicking && (
-        <DesktopCreateMenu
-          onCreate={props.onCreate}
-          browserAvailable={props.browserAvailable ?? false}
-        />
+        <DesktopCreateAction onCreate={props.onCreate} />
       )}
     </Box>
   );
