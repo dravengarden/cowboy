@@ -384,7 +384,7 @@ try {
     await waitFor(`${palette} && document.activeElement === ${palette}`, "the palette opens for Toggle Following");
     await page.send("Input.insertText", { text: "Toggle Following" });
     await waitFor(
-      "document.querySelector('[role=\"dialog\"] .MuiListItemButton-root.Mui-selected')?.textContent.includes('Toggle Following')",
+      `document.querySelector('[data-desktop-palette] [role="option"][aria-selected="true"][data-ui-fuzzy-row="command:conversation.toggleFollow"]')`,
       "the palette selects Toggle Following",
     );
     await press("Enter", "Enter", 13);
