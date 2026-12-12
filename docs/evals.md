@@ -26,3 +26,26 @@ rollups are kept. Account windows without a numeric `usedPercent` are skipped.
 If hourly retention removes an hour from a day that still accepts raw facts,
 its contribution stays available to that day's totals until the day closes
 to late facts.
+
+## Metric registry
+
+`evals.registry` (`GET /api/evals/registry`) lists the metric declarations
+from active Controller packs in `monitor` and `full` mode. Both reads
+require an Operator or Owner. Registry pages default to 20 declarations
+and accept `limit` up to 50 and `detail=compact|full`. Repeat the same
+parameters with `next_cursor` to continue. A change to the active pack
+digest invalidates the cursor. Retired declarations remain visible in
+the registry.
+
+An admin Operator selects a signed pack by exact version and artifact
+digest in the Controller's Plugin host activation policy. Removing its
+pin and restarting the Controller removes its metrics. Recorded facts
+remain in the ledger. Publishing additional versions leaves the active
+generation unchanged. Registry diagnostics list selected packs that
+failed validation.
+
+The first-party `evals-cache`, `evals-tools`, and `evals-mcp` packs include
+interactive sessions and managed children. Their p95 estimates use log2
+histograms, so they have bucket resolution. The MCP pagination metric uses
+the captured `calls.result` operation, and both p95 guardrails are
+descriptive in v1.

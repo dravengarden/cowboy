@@ -11,8 +11,21 @@ use super::{
 use crate::store::{Store, observed_sql as sql, strip_nul_str};
 
 pub const EVAL_HOUR_MS: i64 = 3_600_000;
-const EVAL_DAY_MS: i64 = 24 * EVAL_HOUR_MS;
+pub const EVAL_DAY_MS: i64 = 24 * EVAL_HOUR_MS;
 const PRUNE_BATCH: i64 = 5_000;
+
+#[must_use]
+pub const fn eval_day_start(at_ms: i64) -> i64 {
+    at_ms.saturating_sub(at_ms.rem_euclid(EVAL_DAY_MS))
+}
+
+pub(super) const SELECT_SESSION_SEAL: &str = "SELECT COALESCE(
+    (SELECT CAST(value AS BIGINT) FROM eval_meta WHERE key = 'session_daily_sealed_before_ms'),
+    CAST('-9223372036854775808' AS BIGINT)
+)";
+pub(super) const SELECT_SESSION_LATE_FACTS: &str = "SELECT COALESCE(
+    (SELECT CAST(value AS BIGINT) FROM eval_meta WHERE key = 'session_daily_late_facts'), 0
+)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvalRollupGrain {
@@ -56,8 +69,44 @@ pub struct EvalHealthCounts {
     pub bytes: Option<i64>,
     pub emitted: i64,
     pub dropped: i64,
+    pub session_daily_late_facts: i64,
     pub projectors: BTreeMap<String, EvalProjectorState>,
     pub facts: BTreeMap<Family, i64>,
+}
+
+macro_rules! seal_session_days {
+    ($tx:ident, $requested:expr) => {{
+        let previous: i64 = sql::query_scalar(SELECT_SESSION_SEAL)
+            .fetch_one(&mut *$tx)
+            .await?;
+        let pending: Option<i64> = sql::query_scalar(
+            "SELECT MIN(day_start_ms) FROM eval_session_rollup_dirty
+             WHERE day_start_ms >= $1 AND day_start_ms < $2",
+        )
+        .bind(previous)
+        .bind($requested)
+        .fetch_one(&mut *$tx)
+        .await?;
+        let cutoff = pending.unwrap_or($requested).max(previous);
+        if cutoff > previous {
+            sql::query(
+                "UPDATE eval_session_rollup_days SET state = 'sealed'
+                 WHERE day_start_ms >= $1 AND day_start_ms < $2 AND state = 'materialized'",
+            )
+            .bind(previous)
+            .bind(cutoff)
+            .execute(&mut *$tx)
+            .await?;
+            sql::query(
+                "INSERT INTO eval_meta (key, value) VALUES ('session_daily_sealed_before_ms', $1)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            )
+            .bind(cutoff.to_string())
+            .execute(&mut *$tx)
+            .await?;
+        }
+        cutoff
+    }};
 }
 
 impl Store {
@@ -146,6 +195,67 @@ impl Store {
             .execute(&mut *tx)
             .await?
             .rows_affected()
+        }))
+    }
+
+    /// Fence raw pruning at a UTC day boundary. Pending days keep their raw
+    /// input until maintenance has published their latest fold. The persisted
+    /// boundary also protects days whose rows have since expired.
+    pub async fn seal_eval_session_rollup_days_before(&self, cutoff_ms: i64) -> Result<i64> {
+        let requested = eval_day_start(cutoff_ms);
+        if !self.evals_mode().enabled() {
+            return Ok(requested);
+        }
+        let cutoff = match self.eval_ledger()? {
+            EvalLedger::Postgres(pool) => {
+                let mut tx = sql::begin(pool).await?;
+                // A raw insert and its dirty mark commit together. Take
+                // this lock before looking at the marks so a racing insert
+                // either delays sealing or sees the new late-fact boundary.
+                sql::query("LOCK TABLE eval_facts IN SHARE ROW EXCLUSIVE MODE")
+                    .execute(&mut *tx)
+                    .await?;
+                let cutoff = seal_session_days!(tx, requested);
+                sql::commit(tx).await?;
+                cutoff
+            }
+            EvalLedger::Sqlite(ledger) => {
+                let mut tx = sql::immediate(ledger.writer(), "eval_ledger").await?;
+                let cutoff = seal_session_days!(tx, requested);
+                sql::commit(tx).await?;
+                cutoff
+            }
+        };
+        Ok(cutoff.min(requested))
+    }
+
+    pub async fn prune_eval_session_rollups_before(&self, cutoff_ms: i64) -> Result<u64> {
+        if !self.evals_mode().enabled() {
+            return Ok(0);
+        }
+        let cutoff = eval_day_start(cutoff_ms);
+        Ok(write_ledger!(self, |tx| {
+            let days = sql::query(
+                "DELETE FROM eval_session_rollup_days WHERE (family, day_start_ms) IN (
+                    SELECT family, day_start_ms FROM eval_session_rollup_days WHERE day_start_ms < $1
+                    ORDER BY day_start_ms, family LIMIT $2
+                )",
+            )
+            .bind(cutoff).bind(PRUNE_BATCH).execute(&mut *tx).await?.rows_affected();
+            let rows = sql::query(
+                "DELETE FROM eval_rollups_session_daily
+                 WHERE (family, bucket_start_ms, session_id, session_created_at_ms, dims_key) IN (
+                    SELECT family, bucket_start_ms, session_id, session_created_at_ms, dims_key
+                    FROM eval_rollups_session_daily r WHERE bucket_start_ms < $1
+                    AND NOT EXISTS (
+                        SELECT 1 FROM eval_session_rollup_days d
+                        WHERE d.family = r.family AND d.day_start_ms = r.bucket_start_ms
+                    )
+                    ORDER BY bucket_start_ms, family, session_id, session_created_at_ms, dims_key LIMIT $2
+                )",
+            )
+            .bind(cutoff).bind(PRUNE_BATCH).execute(&mut *tx).await?.rows_affected();
+            days.max(rows)
         }))
     }
 
@@ -260,6 +370,11 @@ impl Store {
             )
             .fetch_one(pool)
             .await)?,
+            session_daily_late_facts: read_ledger!(self.eval_ledger()?, |pool| {
+                sql::query_scalar(SELECT_SESSION_LATE_FACTS)
+                    .fetch_one(pool)
+                    .await
+            })?,
             ..EvalHealthCounts::default()
         };
 

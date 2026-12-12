@@ -22,6 +22,11 @@ pub(super) fn diagnostics_route(
             "/api/evals/health",
             get(web::evals::health::api_evals_health),
         ),
+        "evals.registry" => (
+            "GET",
+            "/api/evals/registry",
+            get(web::evals::registry_read::api_evals_registry),
+        ),
         "diagnostics.perf" => (
             "GET",
             "/api/observability/perf",

@@ -11,6 +11,10 @@ use sha2::Digest as _;
 
 const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     (
+        "0128_eval_session_rollups.sql",
+        "905c1a11f1541dc95c7f6b38e9c47efff5ef322c6b12ca6a2245441a77ea9e75",
+    ),
+    (
         "0127_eval_ledger.sql",
         "c15b5cda402ce6f5f10102bf25efad852fabad7d553f2e51e51c63691022f511",
     ),
@@ -1192,10 +1196,16 @@ fn sqlite_session_agents_preserves_predecessor_rows_and_conflict_targets() {
        SELECT seq FROM events INDEXED BY events_session_context_marker_idx WHERE session_id='legacy' AND json_extract(payload,'$.kind')='update' AND json_extract(payload,'$.update.sessionUpdate') IN ('user_message_chunk','cowboy_fork_origin','context_cleared','context_rolled_over');").unwrap();
 }
 
-const PUBLISHED_EVALS_SQLITE_MIGRATIONS: &[(&str, &str)] = &[(
-    "0001_eval_ledger.sql",
-    "bbd712aca3755549283c44076fcf1ff44aea3975994bb1ad2e3b0ef75231be9a",
-)];
+const PUBLISHED_EVALS_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0001_eval_ledger.sql",
+        "bbd712aca3755549283c44076fcf1ff44aea3975994bb1ad2e3b0ef75231be9a",
+    ),
+    (
+        "0002_eval_session_rollups.sql",
+        "fa6b901d1612d9a88bcf925b779d3182e3e79b2b9e51ccb7c9fda69bcb3ffb63",
+    ),
+];
 
 #[test]
 fn published_evals_sqlite_migrations_are_immutable() {
@@ -1209,5 +1219,20 @@ fn eval_ledger_migrations_have_backend_parity() {
     assert_eq!(
         include_str!("../migrations/0127_eval_ledger.sql").replace("BIGINT", "INTEGER"),
         include_str!("../migrations/evals_sqlite/0001_eval_ledger.sql"),
+    );
+    // The schema is portable. The capture hooks use each backend's trigger
+    // syntax and are exercised by the corresponding store tests.
+    let schema = |migration: &'static str| {
+        migration
+            .split_once("-- Backend-specific capture hooks.")
+            .unwrap()
+            .0
+    };
+    assert_eq!(
+        schema(include_str!("../migrations/0128_eval_session_rollups.sql"))
+            .replace("BIGINT", "INTEGER"),
+        schema(include_str!(
+            "../migrations/evals_sqlite/0002_eval_session_rollups.sql"
+        )),
     );
 }

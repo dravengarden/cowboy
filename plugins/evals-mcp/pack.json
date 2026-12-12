@@ -1,0 +1,220 @@
+{
+  "schema": "matrix.eval_metric_pack/v1",
+  "registry_api": 1,
+  "metrics": [
+    {
+      "version": 1,
+      "domain": "mcp",
+      "denominator": {
+        "family": "mcp_call",
+        "count": "$facts",
+        "where": {}
+      },
+      "quantile": null,
+      "direction": "lower_is_better",
+      "population": {
+        "session_origin": [
+          "interactive",
+          "managed_child"
+        ]
+      },
+      "strata": [
+        "provider",
+        "model",
+        "execution_mode"
+      ],
+      "min_units": 30,
+      "guardrail": null,
+      "lifecycle": "active",
+      "owner": "matrix",
+      "id": "mcp_error_rate",
+      "title": "MCP error rate",
+      "description": "Fraction of MCP calls that returned an error or timed out.",
+      "role": "driver",
+      "statistic": "proportion",
+      "numerator": {
+        "family": "mcp_call",
+        "count": "$facts",
+        "where": {
+          "status": [
+            "error",
+            "timeout"
+          ]
+        }
+      },
+      "unit": "ratio"
+    },
+    {
+      "version": 1,
+      "domain": "mcp",
+      "denominator": {
+        "family": "mcp_call",
+        "count": "$facts",
+        "where": {
+          "mode": [
+            "help"
+          ]
+        }
+      },
+      "quantile": null,
+      "direction": "lower_is_better",
+      "population": {
+        "session_origin": [
+          "interactive",
+          "managed_child"
+        ]
+      },
+      "strata": [
+        "provider",
+        "model",
+        "execution_mode"
+      ],
+      "min_units": 30,
+      "guardrail": null,
+      "lifecycle": "active",
+      "owner": "matrix",
+      "id": "repeat_help_rate",
+      "title": "Repeat help rate",
+      "description": "Fraction of MCP help calls marked as repeat help.",
+      "role": "driver",
+      "statistic": "proportion",
+      "numerator": {
+        "family": "mcp_call",
+        "count": "$facts",
+        "where": {
+          "mode": [
+            "help"
+          ],
+          "repeat_help": [
+            true
+          ]
+        }
+      },
+      "unit": "ratio"
+    },
+    {
+      "version": 1,
+      "domain": "mcp",
+      "denominator": {
+        "family": "mcp_call",
+        "count": "$facts",
+        "where": {
+          "inner_op": [
+            "calls.result"
+          ]
+        }
+      },
+      "quantile": null,
+      "direction": "lower_is_better",
+      "population": {
+        "session_origin": [
+          "interactive",
+          "managed_child"
+        ]
+      },
+      "strata": [
+        "provider",
+        "model",
+        "execution_mode"
+      ],
+      "min_units": 30,
+      "guardrail": null,
+      "lifecycle": "active",
+      "owner": "matrix",
+      "id": "pagination_rate",
+      "title": "MCP result pagination rate",
+      "description": "Fraction of calls.result operations marked as paginated.",
+      "role": "diagnostic",
+      "statistic": "proportion",
+      "numerator": {
+        "family": "mcp_call",
+        "count": "$facts",
+        "where": {
+          "inner_op": [
+            "calls.result"
+          ],
+          "paginated": [
+            true
+          ]
+        }
+      },
+      "unit": "ratio"
+    },
+    {
+      "version": 1,
+      "domain": "mcp",
+      "denominator": {
+        "family": "mcp_call",
+        "count": "$facts",
+        "where": {}
+      },
+      "quantile": null,
+      "direction": "lower_is_better",
+      "population": {
+        "session_origin": [
+          "interactive",
+          "managed_child"
+        ]
+      },
+      "strata": [
+        "provider",
+        "model",
+        "execution_mode"
+      ],
+      "min_units": 30,
+      "guardrail": null,
+      "lifecycle": "active",
+      "owner": "matrix",
+      "id": "result_too_large_rate",
+      "title": "MCP result too large rate",
+      "description": "Fraction of MCP calls reporting that the result was too large.",
+      "role": "driver",
+      "statistic": "proportion",
+      "numerator": {
+        "family": "mcp_call",
+        "count": "$facts",
+        "where": {
+          "error_code": [
+            "result_too_large"
+          ]
+        }
+      },
+      "unit": "ratio"
+    },
+    {
+      "version": 1,
+      "domain": "mcp",
+      "denominator": null,
+      "quantile": 0.95,
+      "direction": "lower_is_better",
+      "population": {
+        "session_origin": [
+          "interactive",
+          "managed_child"
+        ]
+      },
+      "strata": [
+        "provider",
+        "model",
+        "execution_mode"
+      ],
+      "min_units": 30,
+      "guardrail": null,
+      "lifecycle": "active",
+      "owner": "matrix",
+      "id": "mcp_latency_p95",
+      "title": "MCP latency p95",
+      "description": "95th percentile of reported MCP call duration.",
+      "role": "guardrail",
+      "statistic": "quantile",
+      "numerator": {
+        "family": "mcp_call",
+        "sum": [
+          "duration_ms"
+        ],
+        "where": {}
+      },
+      "unit": "ms"
+    }
+  ]
+}

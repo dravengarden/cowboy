@@ -4,9 +4,12 @@ pub mod capture;
 pub mod events_map;
 pub mod families;
 mod ledger;
+pub mod metric_registry;
 mod retention;
 mod rollups;
+mod session_rollups;
 mod sqlite;
+mod tier_reads;
 mod vocabulary;
 
 #[cfg(test)]
@@ -28,7 +31,14 @@ pub use families::{DimSpec, Family, FamilySpec};
 use families::{is_lower_hex, is_token48};
 pub use ledger::{EvalDigestKind, EvalProjectorError, EvalProjectorState};
 pub use retention::{
-    EVAL_HOUR_MS, EvalAccountWindow, EvalHealthCounts, EvalRollup, EvalRollupGrain,
+    EVAL_DAY_MS, EVAL_HOUR_MS, EvalAccountWindow, EvalHealthCounts, EvalRollup, EvalRollupGrain,
+    eval_day_start,
+};
+pub use rollups::EvalRollupMeasure;
+pub use session_rollups::{EvalSessionRollupBudget, EvalSessionRollupMaintenance};
+pub use tier_reads::{
+    EVAL_ROLLUP_PAGE_SIZE, EvalReadSnapshot, EvalRollupRow, EvalSessionRollupCoverage,
+    EvalSessionRollupDay, EvalSessionRollupRow,
 };
 
 pub(super) use sqlite::{durable_sqlite_path, evals_path, migrate_evals_sqlite};

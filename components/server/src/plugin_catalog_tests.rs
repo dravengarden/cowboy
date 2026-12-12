@@ -307,8 +307,17 @@ fn reader_ignores_uncommitted_and_future_packages_without_decoding_them() {
     .unwrap();
     let catalog = PluginCatalog::open(&fixture.0, Some(catalog_root.clone())).unwrap();
     assert!(catalog.load_external().unwrap().is_empty());
-    fs::write(catalog_root.join("future.release.json"),
-        br#"{"release_schema":9,"plugin_id":"codex","plugin_version":"999.0.0","future_field":{"opaque":true}}"#).unwrap();
+    fs::write(
+        catalog_root.join("future.release.json"),
+        serde_json::json!({
+            "release_schema": cowboy_plugin_sdk::RELEASE_SCHEMA_VERSION + 1,
+            "plugin_id": "codex",
+            "plugin_version": "999.0.0",
+            "future_field": {"opaque": true},
+        })
+        .to_string(),
+    )
+    .unwrap();
     assert!(catalog.load_external().unwrap().is_empty());
     assert!(catalog.resolve("codex", Some("999.0.0"), None).is_err());
     assert!(
@@ -653,7 +662,12 @@ async fn assert_signed_authentication_reader(release_schema: u16) {
     assert_eq!(catalog.refresh_with_runtime(&storage).await.unwrap(), 1);
     fs::write(
         future.with_extension("release.json"),
-        br#"{"release_schema":9,"plugin_id":"google","plugin_version":"1.0.0"}"#,
+        serde_json::json!({
+            "release_schema": cowboy_plugin_sdk::RELEASE_SCHEMA_VERSION + 1,
+            "plugin_id": "google",
+            "plugin_version": "1.0.0",
+        })
+        .to_string(),
     )
     .unwrap();
     assert_eq!(catalog.refresh_with_runtime(&storage).await.unwrap(), 1);

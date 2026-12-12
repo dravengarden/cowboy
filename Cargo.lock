@@ -1037,6 +1037,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cowboy-evals-stats"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "cowboy-integration-tests"
 version = "0.1.0"
 dependencies = [
@@ -1119,7 +1128,7 @@ dependencies = [
 
 [[package]]
 name = "cowboy-plugin-sdk"
-version = "1.26.0"
+version = "1.27.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1428,6 +1437,7 @@ dependencies = [
  "chacha20poly1305",
  "chrono",
  "clap",
+ "cowboy-evals-stats",
  "cowboy-plugin-sdk",
  "cowboy-provider-sdk",
  "cowboy-wire",

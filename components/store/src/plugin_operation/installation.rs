@@ -74,7 +74,7 @@ impl InstallIntent {
             "invalid install target"
         );
         ensure!(
-            self.plugin_kind != cowboy_plugin_sdk::PluginKind::AuthenticationProvider
+            self.plugin_kind.machine_installable()
                 && self.plugin_version.len() <= 128
                 && semver::Version::parse(&self.plugin_version).is_ok()
                 && digest(&self.generation_digest)

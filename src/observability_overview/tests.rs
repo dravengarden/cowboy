@@ -9,7 +9,7 @@ fn range(from: i64, to: i64) -> ResolvedTimeRange {
         to_ms: Some(&to.to_string()),
         window: None,
     }
-    .resolve(to)
+    .resolve(to, query::DIAGNOSTICS_TIME_RANGE_LIMITS)
     .unwrap()
 }
 
