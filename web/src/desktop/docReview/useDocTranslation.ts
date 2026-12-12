@@ -10,7 +10,12 @@ import {
   type TranslationView,
 } from "./translationModel";
 
-const EMPTY: TranslationView = { results: new Map(), degradedReason: null, providerModel: null };
+const EMPTY: TranslationView = {
+  results: new Map(),
+  degradedReason: null,
+  degradedMessage: null,
+  providerModel: null,
+};
 
 export function useDocTranslation(
   blocks: readonly DocumentBlock[],

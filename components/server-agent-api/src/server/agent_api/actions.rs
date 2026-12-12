@@ -711,9 +711,8 @@ pub(in crate::server) async fn invoke(
         })
         .flatten();
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let session_created_at_ms = active_assignment
-        .as_ref()
-        .map_or(0, |a| a.session_created_at_ms);
+    let session_created_at_ms =
+        super::experiments_runtime::session_creation(meta, active_assignment.as_ref());
     let event_id = crate::store::experiments::sha256_hex(&format!(
         "agent-invoke:{}:{}:{}:{}",
         meta.id,
@@ -762,25 +761,8 @@ pub(in crate::server) async fn invoke(
         duration_ms: i64::try_from(started.elapsed().as_millis()).unwrap_or(0),
         safety_flag: None,
     };
-    crate::logs::wait_cache::record_mcp_call(&fact);
-    if let Some(store) = state.store.as_ref()
-        && let Some(assign) = active_assignment.as_ref()
-    {
-        if is_ok
-            && assign.exposure_state == crate::store::experiments::ExposureState::AssignedPending
-        {
-            let _ = store
-                .mark_session_assignment_exposed(
-                    &assign.session_id,
-                    assign.session_created_at_ms,
-                    &assign.experiment_id,
-                )
-                .await;
-        }
-        let _ = store
-            .insert_experiment_mcp_call_facts_batch(std::slice::from_ref(&fact))
-            .await;
-    }
+    super::experiments_runtime::capture_mcp(state, meta, &fact);
+    super::experiments_runtime::submit(state, fact, active_assignment.as_ref(), is_ok).await;
     out
 }
 

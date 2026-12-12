@@ -38,3 +38,13 @@ test("static Go gateways map typed Provider targets to Go targets", () => {
     true,
   );
 });
+
+test("registry Claude executor profile is packaged with a native question restriction", async () => {
+  const lock = JSON.parse(await readFile(new URL("../components/provider-runtime/lock.json", import.meta.url), "utf8"));
+  const manifest = JSON.parse(await readFile(new URL("../plugins/claude-deepseek/provider.json", import.meta.url), "utf8"));
+  assertEquals(lock.components["claude-agent-acp"].launcher, "packages/claude-agent-acp/launch.mjs");
+  assertEquals(manifest.runtime.delegation_profiles.executor_v1.arguments, ["--cowboy-delegation-profile=executor-v1"]);
+  const launcher = await import("../components/provider-runtime/packages/claude-agent-acp/launch.mjs");
+  assertEquals(launcher.executorProfile([]).executor, false);
+  assertEquals(launcher.executorNativeArguments(["--print", "--disallowedTools", "Write"]), ["--print", "--disallowedTools", "AskUserQuestion,Write"]);
+});

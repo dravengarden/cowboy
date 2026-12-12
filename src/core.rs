@@ -112,7 +112,7 @@ mod product_permissions;
 pub use product_permissions::ProductPermissionObservation;
 mod persistence_queue;
 pub use persistence_queue::NORMAL_BYTES as STORE_BATCH_MAX_BYTES;
-pub use persistence_queue::{PersistenceHealth, StoreReceiver, StoreSink};
+pub use persistence_queue::{PersistenceHealth, StoreAdmission, StoreReceiver, StoreSink};
 
 /// How many recent events a fresh client gets over WS (the live tail). Older
 /// history is paged in over HTTP. Sized to comfortably fill a few phone screens.

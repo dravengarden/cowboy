@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   MANAGED_PROFILE_FLAG,
+  EXECUTOR_PROFILE_FLAG,
+  executorArguments,
+  executorNativeArguments,
   managedArguments,
   managedCommandRefused,
   managedConstraint,
@@ -155,4 +159,28 @@ test("managed configuration and native commands are refused", () => {
   assert.ok(!managedControlRefused({ subtype: "set_model" }));
   assert.ok(managedCommandRefused("  /compact"));
   assert.ok(!managedCommandRefused("Review src/ for /tmp writes"));
+});
+
+test("executor profile disallows only questions and preserves the normal disallowed list", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../provider.json", import.meta.url), "utf8"));
+  assert.deepEqual(manifest.runtime.delegation_profiles.executor_v1.arguments, [
+    EXECUTOR_PROFILE_FLAG,
+  ]);
+  assert.ok(!manifest.runtime.arguments.includes(EXECUTOR_PROFILE_FLAG));
+  assert.ok(
+    !manifest.runtime.managed_profiles.read_only_v1.arguments.includes(EXECUTOR_PROFILE_FLAG),
+  );
+  assert.deepEqual(executorArguments(["--x"]), { executor: false, args: ["--x"] });
+  assert.deepEqual(executorArguments([EXECUTOR_PROFILE_FLAG, "--x"]), {
+    executor: true,
+    args: ["--x"],
+  });
+  assert.throws(() => executorArguments([EXECUTOR_PROFILE_FLAG, EXECUTOR_PROFILE_FLAG]));
+  assert.throws(() => executorArguments(["--cowboy-delegation-profile=unknown"]));
+  assert.deepEqual(executorNativeArguments(["--model", "x", "--disallowedTools=Write"]), [
+    "--model",
+    "x",
+    "--disallowedTools",
+    "AskUserQuestion,Write",
+  ]);
 });

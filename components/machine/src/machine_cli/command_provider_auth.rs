@@ -621,6 +621,81 @@ pub(super) fn portable_renewal(
     });
 }
 
+/// Document translation on a named portable account (protocol 75). Only the
+/// bounded translation reply or a closed code leaves the Machine.
+pub(super) fn portable_translation(
+    command: MachineCommand,
+    context: MachineCommandContext,
+    execution: &PluginExecutionScope,
+) {
+    let MachineCommand::TranslatePortableBlocks {
+        request_id,
+        request,
+    } = command
+    else {
+        return;
+    };
+    let MachineCommandContext {
+        protocol,
+        events,
+        providers,
+        ..
+    } = context;
+    let account = request.account_id.clone();
+    let provider = request.plugin_id.clone();
+    let Some(lease) = reserve_usage(
+        &providers,
+        protocol,
+        &provider,
+        &account,
+        &request_id,
+        &events,
+    ) else {
+        return;
+    };
+    let invocation = execution
+        .portable_translation(*request)
+        .with_protocol(protocol);
+    tokio::spawn(async move {
+        let result = crate::account_admission::finite(lease, &providers, async {
+            if protocol
+                >= crate::machine_protocol::portable_usage::PORTABLE_TRANSLATION_PROTOCOL_VERSION
+            {
+                providers.translate_portable_blocks(invocation).await
+            } else {
+                Err(anyhow::anyhow!("machine_usage_update_required").into())
+            }
+        })
+        .await;
+        let event = match result {
+            Ok(payload) => MachineEvent::PluginHostResponse {
+                busy: None,
+                request_id,
+                accepted: true,
+                started: true,
+                payload: Some(payload),
+                detail: None,
+            },
+            Err(failure) => {
+                let code = crate::machine_protocol::portable_usage::portable_usage_error_code(
+                    &failure.error.to_string(),
+                );
+                tracing::warn!(account = account.as_str(), %provider, started = failure.started,
+                    reason = code, "Portable account translation failed");
+                MachineEvent::PluginHostResponse {
+                    busy: None,
+                    request_id,
+                    accepted: false,
+                    started: failure.started,
+                    payload: None,
+                    detail: Some(code.to_owned()),
+                }
+            }
+        };
+        let _ = events.send(event);
+    });
+}
+
 /// A named envelope carries an account vault's Service-held credential (an
 /// entered key or a subscription sign-in), applied into that account's own
 /// scope. Named credentials of a native-only Provider (Claude) live solely in

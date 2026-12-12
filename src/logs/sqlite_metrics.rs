@@ -13,7 +13,9 @@ use opentelemetry_proto::tonic::{
 use sqlite_observe::{BUCKETS, Distribution, Row, Snapshot};
 use std::collections::HashMap;
 use std::time::Duration;
+mod execution;
 mod pool_windows;
+use execution::ExecutionMarker;
 use pool_windows::PoolWindows;
 
 fn attrs(namespace: &str) -> Vec<KeyValue> {
@@ -207,6 +209,7 @@ struct Interval {
     drains: u64,
     unobserved: u64,
     sample: sqlite_observe::PoolSample,
+    artifact_timing: Option<sqlite_observe::ArtifactTiming>,
 }
 impl Interval {
     fn add(&mut self, mut snap: Snapshot, caps: &mut Caps) {
@@ -267,7 +270,21 @@ impl Interval {
             .sample
             .max_reader_return_ns
             .max(snap.sample.max_reader_return_ns);
+        let runtime_timing = if self.drains == 1 {
+            snap.sample.runtime_timing
+        } else {
+            self.sample
+                .runtime_timing
+                .zip(snap.sample.runtime_timing)
+                .and_then(|(before, after)| before.spanning(after))
+        };
+        if let Some(timing) = snap.artifact_timing {
+            self.artifact_timing
+                .get_or_insert_with(Default::default)
+                .merge(timing);
+        }
         self.sample = snap.sample;
+        self.sample.runtime_timing = runtime_timing;
         self.sample.sampled_seconds = sampled_seconds;
         self.sample.observed_seconds = observed_seconds;
         self.sample.saturated = saturated;
@@ -297,7 +314,7 @@ impl Interval {
             );
         }
     }
-    fn export(mut self, namespace: &str, caps: &mut Caps, start: u64, end: u64) {
+    fn export_distributions(&mut self, namespace: &str, caps: &mut Caps, start: u64, end: u64) {
         let mut wait = Distribution::default();
         let mut hold = Distribution::default();
         let mut exec = Distribution::default();
@@ -326,8 +343,7 @@ impl Interval {
             end,
             true,
         );
-        let mut rows: Vec<_> = self
-            .rows
+        let mut rows: Vec<_> = std::mem::take(&mut self.rows)
             .into_values()
             .filter(|r| r.timed_out > 0 || r.interesting)
             .collect();
@@ -376,6 +392,30 @@ impl Interval {
             end,
             true,
         );
+    }
+
+    fn execution_marker(&self, drains: [u64; 2], span_ns: u64) -> Option<ExecutionMarker> {
+        self.read_reservations.then(|| {
+            let runtime = if marker_is_complete(self.drains, self.unobserved, &self.sample, span_ns)
+            {
+                self.sample
+                    .runtime_timing
+                    .and_then(sqlite_observe::RuntimeTiming::delta)
+                    .filter(|delta| delta.3 <= span_ns)
+            } else {
+                None
+            };
+            ExecutionMarker(self.artifact_timing, drains, runtime)
+        })
+    }
+
+    fn export_pool(
+        &self,
+        namespace: &str,
+        start: u64,
+        end: u64,
+        execution: Option<ExecutionMarker>,
+    ) {
         for (state, value) in [("used", self.sample.used), ("idle", self.sample.idle)] {
             let mut a = attrs(namespace);
             a.extend([
@@ -393,6 +433,11 @@ impl Interval {
                     end.saturating_sub(start),
                     self.peak_hold.as_ref(),
                 ));
+                if let Some(execution) = execution
+                    && let Ok(encoded) = serde_json::to_string(&execution)
+                {
+                    a.push(text(execution::ATTRIBUTE, &encoded));
+                }
             }
             number(
                 "db.client.connection.count",
@@ -434,6 +479,32 @@ impl Interval {
     }
 }
 
+#[cfg(test)]
+impl Interval {
+    fn export(mut self, namespace: &str, caps: &mut Caps, start: u64, end: u64) {
+        self.export_distributions(namespace, caps, start, end);
+        self.export_pool(
+            namespace,
+            start,
+            end,
+            self.execution_marker([0, 0], end.saturating_sub(start)),
+        );
+    }
+}
+
+fn marker_is_complete(
+    drains: u64,
+    unobserved: u64,
+    sample: &sqlite_observe::PoolSample,
+    span_ns: u64,
+) -> bool {
+    drains == 5
+        && unobserved == 0
+        && (295..=305).contains(&sample.sampled_seconds)
+        && sample.observed_seconds == sample.sampled_seconds
+        && (295_000_000_000..=305_000_000_000).contains(&span_ns)
+}
+
 /// The used gauge doubles as a periodic observation marker. Do not claim
 /// a complete interval when a pool started mid-window or missed samples.
 fn observation_attributes(
@@ -443,11 +514,7 @@ fn observation_attributes(
     span_ns: u64,
     peak: Option<&sqlite_observe::Outlier>,
 ) -> Vec<KeyValue> {
-    let observed = drains == 5
-        && unobserved == 0
-        && (295..=305).contains(&sample.sampled_seconds)
-        && sample.observed_seconds == sample.sampled_seconds
-        && (295_000_000_000..=305_000_000_000).contains(&span_ns);
+    let observed = marker_is_complete(drains, unobserved, sample, span_ns);
     let mut attributes = vec![text(
         "sqlite.observation.complete",
         if observed { "true" } else { "false" },
@@ -637,8 +704,10 @@ pub(super) async fn run(directory: std::path::PathBuf) {
     let mut start = now_ms() as u64 * 1_000_000;
     let mut minutes = 0u8;
     let mut errors = sqlite_observe::ProcessErrors::default();
+    let mut drain_timing = [0_u64; 2];
     loop {
         tick.tick().await;
+        let started = std::time::Instant::now();
         let at = now_ms();
         caps.advance(at);
         let delta = sqlite_observe::drain_process_errors();
@@ -654,13 +723,28 @@ pub(super) async fn run(directory: std::path::PathBuf) {
                 .add(snap, &mut caps);
         }
         minutes += 1;
+        let end = at as u64 * 1_000_000;
         if minutes == 5 {
-            minutes = 0;
-            let end = at as u64 * 1_000_000;
-            for (name, interval) in intervals.drain() {
-                interval.export(&name, &mut caps, start, end);
+            for (name, interval) in &mut intervals {
+                interval.export_distributions(name, &mut caps, start, end);
             }
             export_process_errors(std::mem::take(&mut errors), start, end);
+        }
+        // Include caps reservation/fsync, observer drains and distribution
+        // export. The marker carrying this measurement is emitted afterwards.
+        drain_timing[0] += 1;
+        drain_timing[1] = drain_timing[1].max(sqlite_observe::duration_ns(started.elapsed()));
+        if minutes == 5 {
+            for (name, interval) in intervals.drain() {
+                interval.export_pool(
+                    &name,
+                    start,
+                    end,
+                    interval.execution_marker(drain_timing, end.saturating_sub(start)),
+                );
+            }
+            drain_timing = [0; 2];
+            minutes = 0;
             start = end;
         }
     }
@@ -1562,6 +1646,7 @@ mod tests {
                                     max_sampler_lag_ns: primary.then_some(400_000_000),
                                     max_runtime_queue_depth: primary.then_some(23),
                                     max_reader_return_ns: (!primary).then_some(2_000_000_000),
+                                    runtime_timing: None,
                                 },
                                 ..Default::default()
                             },
@@ -1578,13 +1663,26 @@ mod tests {
                             minute.saturating_sub(4) * 60_000_000_000,
                             (minute + 1) * 60_000_000_000,
                         );
-                        for (namespace, interval) in namespaces.iter().zip(&mut intervals) {
-                            std::mem::take(interval).export(
-                                namespace,
-                                &mut caps,
-                                minute.saturating_sub(4) * 60_000_000_000,
-                                (minute + 1) * 60_000_000_000,
-                            );
+                        for (index, (namespace, interval)) in
+                            namespaces.iter().zip(&mut intervals).enumerate()
+                        {
+                            let mut interval = std::mem::take(interval);
+                            let start = minute.saturating_sub(4) * 60_000_000_000;
+                            let end = (minute + 1) * 60_000_000_000;
+                            interval.export_distributions(namespace, &mut caps, start, end);
+                            let execution = (index == 0).then_some(ExecutionMarker(
+                                Some(sqlite_observe::ArtifactTiming(
+                                    [sqlite_observe::ArtifactPhaseTiming(u64::MAX, u64::MAX, 7); 5],
+                                )),
+                                [5, u64::MAX],
+                                Some(sqlite_observe::RuntimeDelta(
+                                    16,
+                                    u64::MAX,
+                                    u64::MAX,
+                                    299_000_000_000,
+                                )),
+                            ));
+                            interval.export_pool(namespace, start, end, execution);
                         }
                     }
                 }

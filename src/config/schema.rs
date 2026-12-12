@@ -64,6 +64,8 @@ pub const DOC_TRANSLATION_MAX_CONCURRENCY: Key<i64> =
     Key::new(Scope::Service, "doc_translation.max_concurrency");
 pub const DOC_TRANSLATION_DAILY_TOKEN_BUDGET: Key<i64> =
     Key::new(Scope::Service, "doc_translation.daily_token_budget");
+pub const DOC_TRANSLATION_MACHINE_ORDER: Key<Vec<String>> =
+    Key::new(Scope::Service, "doc_translation.machine_order");
 
 pub const PLUGIN_GENERATION_RETENTION_INTERVAL: Key<Duration> =
     Key::new(Scope::Service, "plugins.generation_retention_interval");
@@ -188,6 +190,11 @@ pub const EXPERIMENTS_HARD_MIN_DAYS: Key<i64> =
     Key::new(Scope::Service, "experiments.hard_min_days");
 pub const EXPERIMENTS_HARD_SRM_ALPHA: Key<String> =
     Key::new(Scope::Service, "experiments.hard_srm_alpha");
+
+pub const EVALS_MODE: Key<String> = Key::new(Scope::Service, "evals.mode");
+pub const EVALS_RAW_RETENTION_DAYS: Key<i64> = Key::new(Scope::Service, "evals.raw_retention_days");
+pub const EVALS_HOURLY_RETENTION_DAYS: Key<i64> =
+    Key::new(Scope::Service, "evals.hourly_retention_days");
 
 pub static SERVICE_FIELDS: &[Field] = &[
     Field {
@@ -725,6 +732,27 @@ Requires the pilot switch too. All admits desktop Blink and desktop/mobile WebKi
         doc: "Hard sample-ratio-mismatch chi-square alpha threshold for decision_rule_insitu_v1.\nOperator-only host setting; never editable via configuration.service_set.",
     },
     Field {
+        key: "evals.mode",
+        kind: Kind::Choice(&["off", "monitor", "full"]),
+        default: Value::Choice("off"),
+        reload: Reload::Restart,
+        doc: "Controller Evals capture and projection. Off keeps existing experiment facts only.\nFull currently runs the same lanes as monitor. Operator-only host setting.",
+    },
+    Field {
+        key: "evals.raw_retention_days",
+        kind: Kind::Integer { min: 7, max: 365 },
+        default: Value::Integer(90),
+        reload: Reload::Live,
+        doc: "Retention window in days for raw Evals facts and account snapshots.\nOperator-only host setting.",
+    },
+    Field {
+        key: "evals.hourly_retention_days",
+        kind: Kind::Integer { min: 30, max: 1825 },
+        default: Value::Integer(365),
+        reload: Reload::Live,
+        doc: "Retention window in days for hourly Evals rollups. Daily rollups are retained.\nOperator-only host setting.",
+    },
+    Field {
         key: "doc_translation.max_concurrency",
         kind: Kind::Integer { min: 1, max: 8 },
         default: Value::Integer(2),
@@ -740,6 +768,13 @@ Requires the pilot switch too. All admits desktop Blink and desktop/mobile WebKi
         default: Value::Integer(500_000),
         reload: Reload::Live,
         doc: "Daily UTC token budget for document translation per provider account so\nreading documents cannot exhaust interactive coding quotas. Set 0 to disable\nupstream translation calls while still serving cached blocks.",
+    },
+    Field {
+        key: "doc_translation.machine_order",
+        kind: Kind::Identifiers { max_items: 16 },
+        default: Value::Patterns(std::borrow::Cow::Borrowed(&[std::borrow::Cow::Borrowed("ovh")])),
+        reload: Reload::Live,
+        doc: "Machines tried first, in order, for automatic Codex document translation on\nthe owner's named account; other qualifying Machines follow by Machine ID. A\nbatch moves to the next Machine at most once (offline, busy or replica\npending). An owner's pinned Machine ignores this list.",
     },
 ];
 

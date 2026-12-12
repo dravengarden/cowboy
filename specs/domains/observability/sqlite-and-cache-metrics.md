@@ -54,6 +54,18 @@ unavailable endpoints (including close without another traced statement)
 rather than inventing a duration or source. No new record stream or
 writer-policy change.
 
+Retain fixed call-site classes for portable-account holds under their
+stable origin prefix, without changing SQL, authorization or owner fences.
+Within the same bounded marker retain separate maxima/counts for
+artifact global-lock acquisition wait, file/directory fsync and
+synchronous metrics-drain wall time, and main-runtime worker busy/park
+deltas over correctly baselined intervals. Carry only static classes,
+not identifiers, names/paths or content. Missing/incomplete measurements
+remain unknown; do not interpret wall time as pure CPU or claim a
+particular blocking task from aggregate coincidence. Preserve the
+existing marker, detail/fingerprint/coverage bounds and combined
+6 MiB/day serialized-volume guard.
+
 Source: `components/sqlite-observe/src/hooks.rs`, `components/sqlite-observe/src/holder.rs`,
 `components/sqlite-observe/src/action.rs`, `src/logs/sqlite_metrics.rs`.
 
@@ -72,6 +84,9 @@ Source: `components/sqlite-observe/src/hooks.rs`, `components/sqlite-observe/src
 - Verified-by: `test:src/logs/sqlite_metrics.rs::sqlite_observe_daily_caps`
 - Verified-by: `test:components/store/src/store/read_reservations/tests.rs::sqlite_read_reservation_open_recycle_and_independent_admission`
 - Verified-by: `test:components/store/src/store/read_reservations/tests.rs::sqlite_read_reservation_freshness_and_failure_are_not_fallbacks`
+- Verified-by: `test:components/store/src/store/provider_accounts/portable.rs::portable_observation_call_sites_have_distinct_bounded_origins`
+- Verified-by: `test:components/store/src/artifacts.rs::artifact_timing_counts_existing_locks_and_syncs_without_dynamic_labels`
+- Verified-by: `test:components/sqlite-observe/src/execution_timing.rs::sqlite_execution_timing_preserves_intervals_and_peak_caller`
 
 ### req-y10002: Busy handling and separate process counters
 
@@ -92,6 +107,13 @@ pool to reserved reads can change which queue a remaining writer waits on;
 the before/after receipt must compare those main-pool costs and error
 classes, not interpret a falling busy-error count as proof of success.
 
+When the selected pure persistence operation executes on the isolated
+domain (req-rs7tq2), preserve the original operation/acquisition label,
+main lane and driver error classification. Scoped error counters and
+lane attribution travel with the actual isolated execution, including
+verification fixtures. Do not add a second timeout population or
+reclassify executor loss as a SQLite busy/acquisition error.
+
 Source: `components/sqlite-observe/src/{hooks,timeout,origin}.rs`,
 `components/store/src/store/observed_sql.rs`, `src/logs/sqlite_metrics.rs`.
 
@@ -104,6 +126,7 @@ Source: `components/sqlite-observe/src/{hooks,timeout,origin}.rs`,
 - Verified-by: `test:components/store/src/store/observed_sql.rs::sqlite_observe_query_construction_retains_callsite_across_binds`
 - Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_terminal_pool_timeouts_are_not_busy_and_keep_lane`
 - Verified-by: `test:src/logs/sqlite_metrics.rs::sqlite_observe_pool_timeouts_are_separate_and_lane_attributed`
+- Verified-by: `test:components/server-runtime/src/server/persistence_lifetime/tests.rs::sqlite_persistence_claim_keeps_scoped_main_timeout_classification`
 
 ### req-y10003: Histogram aggregation without duplicate populations
 

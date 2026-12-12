@@ -5,6 +5,7 @@ import type {
   DocTranslationMode,
   DocTranslationPreferences,
   DocTranslationProvider,
+  DocTranslationStats,
 } from "../../api/docTranslationApi";
 import { Choices } from "./Appearance";
 import { useDocTranslationSettingsController } from "./useDocTranslationSettings";
@@ -107,6 +108,106 @@ function TranslationModelRow({
   );
 }
 
+const DEFAULT_CHOICE = "";
+
+/** The Codex route's named account and Machine. */
+export function CodexTranslationRows({
+  prefs,
+  stats,
+  busy,
+  onSave,
+}: {
+  prefs: DocTranslationPreferences;
+  stats: DocTranslationStats | null;
+  busy: boolean;
+  onSave: (changes: Partial<DocTranslationPreferences>) => Promise<void>;
+}) {
+  const accounts = stats?.choices?.accounts ?? [];
+  const machines = stats?.choices?.machines ?? [];
+  const defaultLabel = stats?.choices?.default_account_label;
+  const accountValue = prefs.account_id ?? DEFAULT_CHOICE;
+  const machineValue = prefs.machine_id ?? DEFAULT_CHOICE;
+  const lastMachine = stats?.last_machine_id;
+  return (
+    <Stack spacing={1.5} data-doc-translation-codex>
+      <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={2}>
+        <Box>
+          <Typography variant="body2" fontWeight={650}>
+            Account
+          </Typography>
+          <Typography variant="caption" color="text.secondary">
+            The named Codex account translation uses; one sign-in serves every Machine
+          </Typography>
+        </Box>
+        <Select
+          size="small"
+          value={accountValue}
+          displayEmpty
+          disabled={busy}
+          inputProps={{ "aria-label": "Translation account" }}
+          onChange={(event) =>
+            void onSave({
+              account_id: event.target.value === DEFAULT_CHOICE ? null : event.target.value,
+            })
+          }
+          sx={{ minWidth: 200 }}
+        >
+          <MenuItem value={DEFAULT_CHOICE}>
+            {defaultLabel ? `Default (${defaultLabel})` : "Default (none set)"}
+          </MenuItem>
+          {accounts.map((account) => (
+            <MenuItem key={account.id} value={account.id} disabled={!account.available}>
+              {account.label}
+            </MenuItem>
+          ))}
+          {prefs.account_id && !accounts.some((account) => account.id === prefs.account_id) && (
+            <MenuItem value={prefs.account_id} disabled>
+              Removed account
+            </MenuItem>
+          )}
+        </Select>
+      </Stack>
+      <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={2}>
+        <Box>
+          <Typography variant="body2" fontWeight={650}>
+            Machine
+          </Typography>
+          <Typography variant="caption" color="text.secondary">
+            {lastMachine
+              ? `Where translation runs · last batch on ${lastMachine}`
+              : "Where translation runs; a chosen Machine never fails over"}
+          </Typography>
+        </Box>
+        <Select
+          size="small"
+          value={machineValue}
+          displayEmpty
+          disabled={busy}
+          inputProps={{ "aria-label": "Translation Machine" }}
+          onChange={(event) =>
+            void onSave({
+              machine_id: event.target.value === DEFAULT_CHOICE ? null : event.target.value,
+            })
+          }
+          sx={{ minWidth: 200 }}
+        >
+          <MenuItem value={DEFAULT_CHOICE}>Automatic</MenuItem>
+          {machines.map((machine) => (
+            <MenuItem key={machine.id} value={machine.id}>
+              {machine.connected ? machine.name : `${machine.name} (offline)`}
+            </MenuItem>
+          ))}
+          {prefs.machine_id && !machines.some((machine) => machine.id === prefs.machine_id) && (
+            <MenuItem value={prefs.machine_id} disabled>
+              Removed Machine
+            </MenuItem>
+          )}
+        </Select>
+      </Stack>
+    </Stack>
+  );
+}
+
 export function DocTranslationSettingsContent(): React.JSX.Element {
   const { prefs, stats, busy, error, patch, clearCache } = useDocTranslationSettingsController();
 
@@ -163,7 +264,7 @@ export function DocTranslationSettingsContent(): React.JSX.Element {
             Provider
           </Typography>
           <Typography variant="caption" color="text.secondary">
-            Uses Codex subscription by default without touching auth refresh tokens
+            Codex runs on a Machine with a named account and never refreshes its sign-in
           </Typography>
         </Box>
         <Select
@@ -190,6 +291,10 @@ export function DocTranslationSettingsContent(): React.JSX.Element {
           ))}
         </Select>
       </Stack>
+
+      {prefs.provider === "codex" && (
+        <CodexTranslationRows prefs={prefs} stats={stats} busy={busy} onSave={patch} />
+      )}
 
       <TranslationModelRow prefs={prefs} busy={busy} onSave={patch} />
 

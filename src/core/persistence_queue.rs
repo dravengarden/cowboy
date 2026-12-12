@@ -82,6 +82,11 @@ impl PersistenceHealth {
         *self.last_error.lock() = Some("database write retries exhausted".to_owned());
     }
 
+    pub fn writer_terminated(&self, reason: &'static str) {
+        self.degraded.store(true, Ordering::Relaxed);
+        *self.last_error.lock() = Some(reason.to_owned());
+    }
+
     fn rejected(&self, reason: &'static str, count: usize) {
         self.dropped.fetch_add(count as u64, Ordering::Relaxed);
         self.degraded.store(true, Ordering::Relaxed);
@@ -327,6 +332,16 @@ pub struct StoreReceiver {
     shared: Arc<Shared>,
 }
 
+/// Close the existing queue even if its receiver is waiting inside a write.
+pub struct StoreAdmission(Arc<Shared>);
+
+impl StoreAdmission {
+    pub fn close(&self) {
+        self.0.state.lock().closed = true;
+        self.0.ready.notify_one();
+    }
+}
+
 impl StoreSink {
     #[must_use]
     pub fn channel(capacity: usize, health: Arc<PersistenceHealth>) -> (Self, StoreReceiver) {
@@ -398,9 +413,12 @@ impl Drop for StoreSink {
 }
 
 impl StoreReceiver {
+    pub fn admission(&self) -> StoreAdmission {
+        StoreAdmission(self.shared.clone())
+    }
+
     pub fn close(&mut self) {
-        self.shared.state.lock().closed = true;
-        self.shared.ready.notify_one();
+        self.admission().close();
     }
 
     pub fn try_recv(&mut self) -> Result<StoreWrite, TryRecvError> {

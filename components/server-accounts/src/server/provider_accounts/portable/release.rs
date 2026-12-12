@@ -65,6 +65,7 @@ pub async fn register(
             &owner,
             &account,
             Use::InsertWithEnrollment(&meta, &enrollment, &mut assignments),
+            crate::store::provider_accounts::portable::PortableCall::Registration,
             serves(state, &provider),
             || std::future::ready(hold(&scope, &provider, current, retained, || ())),
         )
@@ -78,6 +79,7 @@ pub async fn register(
             &owner,
             &account,
             Use::Existing(&meta),
+            crate::store::provider_accounts::portable::PortableCall::Registration,
             serves(state, &provider),
             || {
                 std::future::ready(
@@ -131,6 +133,7 @@ pub async fn with_release_admission<T: Send>(
             owner,
             account,
             Use::Existing(meta),
+            crate::store::provider_accounts::portable::PortableCall::Release,
             serves(state, &meta.provider),
             || {
                 std::future::ready(hold(

@@ -212,3 +212,51 @@ Source: `components/store/src/store/sqlite.rs`,
 - Verified-by: `test:src/core/session_residency.rs::bootstrap_joins_an_already_owned_background_flight`
 - Verified-by: `test:components/server-runtime/src/server/machine_connection/picker_hidden/tests.rs::picker_hidden_summary_is_republished_after_service_reload`
 - Verified-by: `check:check-compact`
+
+### req-rs7tq2: Measured SQLite persistence work has isolated execution custody
+
+A serving Controller with writable file-backed SQLite runs its existing
+sequential StoreWrite pump and at most one pure native-conversation
+purge claim on one fixed, bounded persistence execution domain separate
+from request/Machine I/O polling. The claim slot is owned by that
+domain from admission through actual task reaping, not by its
+observer. The original Store SQL, lease, queue and ACK owners remain
+authoritative. Preserve original bounds, error attribution,
+main/read-reserve budgets and PostgreSQL/unselected operation paths.
+Do not move account admission actions, reference/external dispatch
+effects or unrelated Store work.
+
+The Controller's outer persistence-lifetime guard and the
+non-Tokio domain owner share exclusive service-lock custody through
+normal shutdown, every post-startup failure and async cancellation.
+The owner retains the lock until actual termination, and retains
+health, ACK and task custody including the main-scheduled GC's
+reap handle. The Runtime is constructed/destroyed outside async
+workers. Close admission before teardown; stop/join the native GC and
+its independently tracked claim before the existing writer drain.
+Keep the 10 s drain deadline; an unexpected writer exit or timeout
+closes the original queue, records degraded persistence and not-alive
+health, fails outstanding ACK waiters and explicitly aborts/reaps
+the writer. Never detach the timed-out handle, acknowledge
+uncommitted writes, or claim successful teardown if a task is lost.
+Unreapable work is fatal to the Controller under the existing process
+stop boundary. A lost claim result is distinct from durable settlement;
+preserve its original identity/lease for recovery (req-6d2x7p).
+Verify actual lock release and an independent competing writer's
+progress while primary runtime polling is blocked, plus startup
+failure, cancellation, reaping and existing durable contracts.
+
+Retain bounded, static call-site attribution and runtime/artifact/
+Machine-stage evidence under req-y10001, req-y10002 and req-v10003.
+Preserve all SQL, authorization, owner-lock, runtime order and ACK
+decisions. Remaining reader/admission/liveness delay is evidence to
+investigate, not a claimed pass; no duplicate mutation authority or
+active transport cutover.
+
+- Verified-by: `test:components/server-runtime/src/server/persistence_lifetime/wal_tests.rs::sqlite_wal_event_writer_releases_lock_during_primary_stall`
+- Verified-by: `test:components/server-runtime/src/server/persistence_lifetime/wal_tests.rs::sqlite_wal_purge_claim_releases_lock_during_primary_stall`
+- Verified-by: `test:components/server/src/server/persistence_tests.rs::sqlite_persistence_post_open_startup_error_drains_before_unlock`
+- Verified-by: `test:components/server-runtime/src/server/persistence_lifetime/tests.rs::sqlite_persistence_writer_deadline_signals_watch_closes_queue_and_reaps`
+- Verified-by: `test:components/server-runtime/src/server/persistence_lifetime/tests.rs::sqlite_persistence_fatal_overrides_success_and_retains_lock_until_reap`
+- Verified-by: `test:components/server/src/main.rs::fatal_persistence_exit_does_not_wait_for_primary_runtime_drop`
+- Verified-by: `check:check-compact`

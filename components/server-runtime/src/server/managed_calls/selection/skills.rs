@@ -373,7 +373,10 @@ mod tests {
                 None,
                 (false, Some(None)),
                 quota,
-                Some(&config),
+                super::super::ReviewAdmission {
+                    config: Some(&config),
+                    ..Default::default()
+                },
             )
             .unwrap()
         };
@@ -457,7 +460,10 @@ mod tests {
                 explicit,
                 (false, Some(None)),
                 None,
-                Some(&config),
+                super::super::ReviewAdmission {
+                    config: Some(&config),
+                    ..Default::default()
+                },
             )
         };
         assert_eq!(
@@ -504,7 +510,10 @@ mod tests {
                 explicit,
                 (false, Some(None)),
                 None,
-                Some(&config),
+                super::super::ReviewAdmission {
+                    config: Some(&config),
+                    ..Default::default()
+                },
             )
         };
         assert_eq!(select(None).unwrap(), "sol-medium");
@@ -525,7 +534,10 @@ mod tests {
                 None,
                 (false, Some(None)),
                 None,
-                Some(&config)
+                super::super::ReviewAdmission {
+                    config: Some(&config),
+                    ..Default::default()
+                }
             )
             .unwrap(),
             "sol-medium"

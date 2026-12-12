@@ -221,20 +221,32 @@ async function targetQuery($, path, value) {
 // Native rules and mode decide first, through the engine's own check (no
 // native body runs). Only an "ask" reaches the host's approval dialog. Native
 // judges paths on its own filesystem; these follow the target's instead.
-async function decide($, event, input) {
+function nativeDecision(check) {
+  if (check?.decision !== "ask") return check;
+  return {
+    ...check,
+    source: "native-check",
+    reason:
+      typeof check.reason === "string" && check.reason.trim()
+        ? check.reason
+        : "Native permission check requested approval without a diagnostic reason.",
+  };
+}
+
+export async function decide($, event, input, paths = context) {
   const tool = event.tool;
   const check = await $.tool.check({
     tool,
-    input: permissionInput(input, context),
+    input: permissionInput(input, paths),
   });
   // A rule naming a target path matches the arguments as written, as it
   // would locally. A deny under either reading refuses the call.
   const original = await $.tool.check({ tool, input });
   if (original?.decision === "deny") return original;
   if (check?.decision === "deny") return check;
-  if (original?.rule) return original;
+  if (original?.rule) return nativeDecision(original);
   const key = PATH_KEYS.find((name) => typeof input[name] === "string");
-  const path = key && targetPath(input[key], context);
+  const path = key && targetPath(input[key], paths);
   // Native refuses, in every mode, to Write onto a symbolic link.
   if (tool === "Write" && typeof path === "string") {
     const link = await targetQuery($, "/link", { path });
@@ -245,53 +257,55 @@ async function decide($, event, input) {
             decision: "deny",
             reason: `Refusing to write ${path}: it is a symbolic link. Write to the link's target path instead: ${real}.`,
           }
-        : { decision: "ask", reason: `${path} could not be inspected.` };
+        : { decision: "ask", source: "symlink-resolve", reason: `${path} could not be inspected.` };
     }
   }
-  if (check?.decision !== "allow") return check;
+  if (check?.decision !== "allow") return nativeDecision(check);
   // Commands run unchanged. One naming the runtime workspace, which is not
   // the target's, was judged against the wrong project: ask only if native
   // would not also allow it with that path outside (e.g. outside bypass).
   if (
     tool === "Bash" &&
     typeof input.command === "string" &&
-    !insideWorkspace(context.runtimeCwd, context.targetCwd) &&
-    input.command.includes(context.runtimeCwd)
+    !insideWorkspace(paths.runtimeCwd, paths.targetCwd) &&
+    input.command.includes(paths.runtimeCwd)
   ) {
     const outside = await $.tool.check({
       tool,
       input: {
         ...input,
-        command: input.command.split(context.runtimeCwd).join(OUTSIDE + context.runtimeCwd),
+        command: input.command.split(paths.runtimeCwd).join(OUTSIDE + paths.runtimeCwd),
       },
     });
     if (outside?.decision === "allow") return check;
     return {
       decision: "ask",
+      source: "runtime-path",
       reason: "The command names a path outside the target workspace.",
     };
   }
-  if (typeof path !== "string" || !insideWorkspace(path, context.targetCwd)) return check;
+  if (typeof path !== "string" || !insideWorkspace(path, paths.targetCwd)) return check;
   // Allowed only because it is inside the workspace? Natively the path is
   // resolved through symlinks first; an outside destination loses that.
   const outside = await $.tool.check({
     tool,
-    input: permissionInput(input, context, true),
+    input: permissionInput(input, paths, true),
   });
   if (outside?.decision === "allow") return check;
   const real = (await targetQuery($, "/resolve", { path })).path;
   if (typeof real !== "string") {
-    return { decision: "ask", reason: `${path} could not be resolved.` };
+    return { decision: "ask", source: "symlink-resolve", reason: `${path} could not be resolved.` };
   }
   if (real === path) return check;
   const resolved = await $.tool.check({
     tool,
-    input: permissionInput({ ...input, [key]: real }, context),
+    input: permissionInput({ ...input, [key]: real }, paths),
   });
   return resolved?.decision === "allow"
     ? check
     : {
         decision: resolved?.decision === "deny" ? "deny" : "ask",
+        source: "symlink-resolve",
         reason: `${path} resolves through a symlink to ${real}, which is outside the allowed working directories.`,
       };
 }
@@ -718,7 +732,14 @@ async function permit($, event, input, run, hook = {}) {
   // "allow" skips it and "ask" requests it; a deny rule still refuses.
   if (check?.decision === "ask" && hook.allow) check = { decision: "allow" };
   if (check?.decision !== "deny" && hook.ask !== undefined) {
-    check = { decision: "ask", reason: hook.ask };
+    check = {
+      decision: "ask",
+      source: "hook",
+      reason:
+        typeof hook.ask === "string" && hook.ask.trim()
+          ? hook.ask
+          : "PreToolUse hook requested approval.",
+    };
   }
   if (check?.decision === "allow") return { input };
   if (check?.decision !== "ask") return { deny: checkDenial(check) };
@@ -737,7 +758,8 @@ async function permit($, event, input, run, hook = {}) {
         id: event.tool_use_id,
         tool: event.tool,
         input,
-        reason: typeof check.reason === "string" ? check.reason : null,
+        source: check.source,
+        reason: check.reason,
         ...(event.agentId === undefined ? {} : { owner: event.agentId }),
       });
       if (abandoned()) {

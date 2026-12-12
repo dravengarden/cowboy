@@ -1,7 +1,9 @@
 //! Controller document translation orchestrator: persistent cache lookup,
-//! single-flight coalescing per `cache_key`, per-account concurrency caps,
-//! daily UTC token budgets, detached in-flight completion (queued-only
-//! cancellation), and deterministic RFC 2119 post-validation.
+//! single-flight coalescing per (owner, account, Machine choice, `cache_key`),
+//! per-account concurrency caps, daily UTC token budgets, detached in-flight
+//! completion (queued-only cancellation), and deterministic RFC 2119
+//! post-validation. The Codex route runs on a Machine through
+//! [`CodexDispatch`]; this module never touches a credential.
 
 use chrono::Utc;
 use parking_lot::Mutex;
@@ -18,7 +20,6 @@ use crate::store::doc_translation_cache::{
     DEFAULT_MAX_BYTES, DEFAULT_MAX_ROWS, DEFAULT_TOUCH_MIN_AGE_MS, DocTranslationCacheEntry,
 };
 
-use super::codex_transport::translate_via_codex;
 use super::openai_compat::translate_via_openai_compat;
 use super::route::{PROMPT_VER, RouteIdentity};
 use super::validator::{ValidationOutcome, verify_translation};
@@ -47,6 +48,9 @@ pub struct BlockResult {
     pub translated_md: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unverified_reason: Option<String>,
+    /// A failed block's closed reason: a degraded code, or `upstream`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure_code: Option<String>,
     pub cached: bool,
 }
 
@@ -56,6 +60,12 @@ pub struct TranslateBatchResponse {
     pub route_hash: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub degraded_reason: Option<String>,
+    /// The degraded reason's message (names the account where it applies).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub degraded_message: Option<String>,
+    /// The resolved translation account (Codex route).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_label: Option<String>,
     pub budget_remaining: i64,
     pub results: Vec<BlockResult>,
 }
@@ -64,12 +74,28 @@ pub struct TranslateBatchResponse {
 pub struct UpstreamBatchResult {
     pub translations: HashMap<String, String>,
     pub tokens_used: i64,
+    /// The Machine that ran the batch (Codex route).
+    pub machine_id: Option<String>,
 }
 
+/// Why a block was not translated. Every variant but `Upstream` is a closed
+/// degraded reason that stops automatic dispatch in the reader.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TranslateError {
-    AuthRefreshRequired,
+    /// The named Codex account's credential expired or was signed out; the
+    /// account label is named in the message.
+    SignInRequired(String),
+    /// Disabled, revoking, blocked, removed, another owner's or not Codex.
+    AccountUnavailable,
+    /// No Machine speaks protocol 75 with a translating Codex release.
+    MachineUpdateRequired,
+    /// The (pinned) Machine is offline.
+    MachineUnavailable,
+    /// Host runtime policy refuses Codex on the (pinned) Machine.
+    MachineNotAllowed,
     MissingApiKey(String),
+    /// An OpenAI-compatible endpoint rejected its API key (HTTP 401).
+    InvalidApiKey(String),
     DailyBudgetExceeded,
     Upstream(String),
 }
@@ -77,20 +103,44 @@ pub enum TranslateError {
 impl TranslateError {
     pub fn degraded_code(&self) -> Option<&'static str> {
         match self {
-            Self::AuthRefreshRequired => Some("auth_refresh_required"),
+            Self::SignInRequired(_) => Some("sign_in_required"),
+            Self::AccountUnavailable => Some("account_unavailable"),
+            Self::MachineUpdateRequired => Some("machine_update_required"),
+            Self::MachineUnavailable => Some("machine_unavailable"),
+            Self::MachineNotAllowed => Some("machine_not_allowed"),
             Self::MissingApiKey(_) => Some("missing_api_key"),
+            Self::InvalidApiKey(_) => Some("invalid_api_key"),
             Self::DailyBudgetExceeded => Some("daily_budget_exceeded"),
             Self::Upstream(_) => None,
         }
     }
 
+    /// The block's closed failure reason.
+    pub fn failure_code(&self) -> &'static str {
+        self.degraded_code().unwrap_or("upstream")
+    }
+
     pub fn message(&self) -> String {
         match self {
-            Self::AuthRefreshRequired => {
-                "Codex token expired — resume a Codex session to refresh or switch translation provider".to_owned()
+            Self::SignInRequired(label) => {
+                format!("Codex account “{label}” must sign in again before it can translate")
+            }
+            Self::AccountUnavailable => {
+                "The translation account is unavailable; choose a Codex account in Settings"
+                    .to_owned()
+            }
+            Self::MachineUpdateRequired => {
+                "No Machine can translate yet; update the Machine and its Codex Plugin".to_owned()
+            }
+            Self::MachineUnavailable => "The translation Machine is offline".to_owned(),
+            Self::MachineNotAllowed => {
+                "Host policy does not allow Codex on the translation Machine".to_owned()
             }
             Self::MissingApiKey(provider) => {
                 format!("No API key configured for translation provider `{provider}`")
+            }
+            Self::InvalidApiKey(provider) => {
+                format!("The API key for translation provider `{provider}` was rejected")
             }
             Self::DailyBudgetExceeded => {
                 "Daily document translation token budget reached".to_owned()
@@ -100,35 +150,99 @@ impl TranslateError {
     }
 }
 
+/// Runs a Codex batch on a Machine in the resolved account's replica scope.
+pub trait CodexDispatch: Send + Sync {
+    fn translate(
+        &self,
+        route: &RouteIdentity,
+        target_lang: &str,
+        blocks: Vec<BlockInput>,
+    ) -> UpstreamBoxFuture;
+}
+
+/// Who a request translates for and with which account: the single-flight
+/// partition, the budget bucket and (Codex) the Machine dispatch. Resolved
+/// before any single-flight lookup.
+#[derive(Clone)]
+pub struct FlightScope {
+    pub owner: String,
+    /// The resolved account (Codex route).
+    pub account_id: Option<String>,
+    pub account_label: Option<String>,
+    /// The pinned Machine, or `auto`.
+    pub machine: String,
+    /// The daily budget and concurrency bucket.
+    pub bucket: String,
+    /// A request-time refusal (unresolved account): uncached blocks fail with
+    /// it; verified cache hits are still served.
+    pub refusal: Option<TranslateError>,
+    pub codex: Option<Arc<dyn CodexDispatch>>,
+}
+
+impl FlightScope {
+    /// An API-key route: the provider and endpoint are the bucket.
+    pub fn api(owner: &str, route: &RouteIdentity) -> Self {
+        Self {
+            owner: owner.to_owned(),
+            account_id: None,
+            account_label: None,
+            machine: "auto".to_owned(),
+            bucket: route.account_bucket(),
+            refusal: None,
+            codex: None,
+        }
+    }
+
+    /// The single-flight key: one owner's or account's flight (and its
+    /// failure) is never shared with another.
+    pub fn inflight_key(&self, cache_key: &str) -> String {
+        format!(
+            "{}\0{}\0{}\0{cache_key}",
+            self.owner,
+            self.account_id.as_deref().unwrap_or(""),
+            self.machine
+        )
+    }
+}
+
+/// The Codex budget bucket: per named account.
+pub fn codex_account_bucket(account_id: &str) -> String {
+    format!("codex:account:{account_id}")
+}
+
 pub type UpstreamBoxFuture =
     Pin<Box<dyn Future<Output = Result<UpstreamBatchResult, TranslateError>> + Send>>;
 
+/// One upstream batch.
+pub struct UpstreamJob {
+    pub route: RouteIdentity,
+    pub target_lang: String,
+    pub blocks: Vec<BlockInput>,
+    pub codex: Option<Arc<dyn CodexDispatch>>,
+}
+
 pub trait UpstreamTranslator: Send + Sync {
-    fn translate(
-        &self,
-        route: RouteIdentity,
-        target_lang: String,
-        blocks: Vec<BlockInput>,
-    ) -> UpstreamBoxFuture;
+    fn translate(&self, job: UpstreamJob) -> UpstreamBoxFuture;
 }
 
 pub struct LiveUpstreamTranslator;
 
 impl UpstreamTranslator for LiveUpstreamTranslator {
-    fn translate(
-        &self,
-        route: RouteIdentity,
-        target_lang: String,
-        blocks: Vec<BlockInput>,
-    ) -> UpstreamBoxFuture {
-        Box::pin(async move {
-            if route.provider_kind == "codex" {
-                translate_via_codex(&route.model, &route.reasoning_effort, &target_lang, &blocks)
-                    .await
-            } else {
-                translate_via_openai_compat(&route, &target_lang, &blocks).await
-            }
-        })
+    fn translate(&self, job: UpstreamJob) -> UpstreamBoxFuture {
+        let UpstreamJob {
+            route,
+            target_lang,
+            blocks,
+            codex,
+        } = job;
+        if route.provider_kind == "codex" {
+            // Only ever on a Machine; there is no Controller-side fallback.
+            return match codex {
+                Some(dispatch) => dispatch.translate(&route, &target_lang, blocks),
+                None => Box::pin(async { Err(TranslateError::AccountUnavailable) }),
+            };
+        }
+        Box::pin(async move { translate_via_openai_compat(&route, &target_lang, &blocks).await })
     }
 }
 
@@ -150,6 +264,8 @@ pub struct TranslationCoordinator {
     inflight: Mutex<HashMap<String, watch::Receiver<Option<InflightOutcome>>>>,
     limiters: Mutex<HashMap<String, AccountLimitState>>,
     usage: Mutex<HashMap<String, DailyUsage>>,
+    /// The Machine of each bucket's last batch.
+    last_machine: Mutex<HashMap<String, String>>,
 }
 
 impl Default for TranslationCoordinator {
@@ -165,7 +281,13 @@ impl TranslationCoordinator {
             inflight: Mutex::new(HashMap::new()),
             limiters: Mutex::new(HashMap::new()),
             usage: Mutex::new(HashMap::new()),
+            last_machine: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The Machine that ran the bucket's last batch.
+    pub fn last_machine(&self, account_bucket: &str) -> Option<String> {
+        self.last_machine.lock().get(account_bucket).cloned()
     }
 
     pub fn daily_tokens_used(&self, account_bucket: &str) -> i64 {
@@ -208,10 +330,12 @@ impl TranslationCoordinator {
         Arc::clone(&entry.semaphore)
     }
 
+    #[allow(clippy::too_many_arguments)] // One request: route, scope, blocks and limits.
     pub async fn translate_blocks(
         self: &Arc<Self>,
         store: Option<Store>,
         route: RouteIdentity,
+        scope: FlightScope,
         target_lang: String,
         blocks: Vec<BlockInput>,
         max_concurrency: usize,
@@ -219,7 +343,7 @@ impl TranslationCoordinator {
     ) -> TranslateBatchResponse {
         let route_hash = route.route_hash();
         let provider_model = route.provider_model_label();
-        let bucket = route.account_bucket();
+        let bucket = scope.bucket.clone();
         let keys: Vec<String> = blocks
             .iter()
             .map(|b| route.cache_key(&b.en_markdown, &target_lang))
@@ -227,11 +351,11 @@ impl TranslationCoordinator {
 
         let cached_by_key = load_cached_blocks(store.as_ref(), &keys).await;
         let mut final_results: Vec<Option<BlockResult>> = vec![None; blocks.len()];
-        let (waiters, to_dispatch, mut degraded_reason) = self.partition_blocks(
+        let (waiters, to_dispatch, mut degraded) = self.partition_blocks(
             &blocks,
             &keys,
             &cached_by_key,
-            &bucket,
+            &scope,
             daily_token_budget,
             &mut final_results,
         );
@@ -244,18 +368,13 @@ impl TranslationCoordinator {
                         .run_detached_batch(
                             permit,
                             store.clone(),
-                            route,
+                            (route, scope.codex.clone()),
                             target_lang,
                             bucket.clone(),
                             to_dispatch,
                         )
                         .await;
-                    apply_batch_outcomes(
-                        &blocks,
-                        outcomes,
-                        &mut final_results,
-                        &mut degraded_reason,
-                    );
+                    apply_batch_outcomes(&blocks, outcomes, &mut final_results, &mut degraded);
                 }
                 Err(_) => {
                     self.clear_inflight(
@@ -266,13 +385,18 @@ impl TranslationCoordinator {
             }
         }
 
-        await_single_flight_waiters(waiters, &mut final_results, &mut degraded_reason).await;
+        await_single_flight_waiters(waiters, &mut final_results, &mut degraded).await;
 
         let remaining = (daily_token_budget - self.daily_tokens_used(&bucket)).max(0);
         TranslateBatchResponse {
             provider_model,
             route_hash,
-            degraded_reason,
+            degraded_reason: degraded
+                .as_ref()
+                .and_then(TranslateError::degraded_code)
+                .map(str::to_owned),
+            degraded_message: degraded.as_ref().map(TranslateError::message),
+            account_label: scope.account_label,
             budget_remaining: remaining,
             results: finalize_results(blocks, final_results),
         }
@@ -283,13 +407,18 @@ impl TranslationCoordinator {
         blocks: &[BlockInput],
         keys: &[String],
         cached_by_key: &HashMap<String, String>,
-        bucket: &str,
+        scope: &FlightScope,
         daily_token_budget: i64,
         final_results: &mut [Option<BlockResult>],
-    ) -> (Vec<SingleFlightWaiter>, Vec<DispatchItem>, Option<String>) {
+    ) -> (
+        Vec<SingleFlightWaiter>,
+        Vec<DispatchItem>,
+        Option<TranslateError>,
+    ) {
         let mut waiters = Vec::new();
         let mut to_dispatch = Vec::new();
-        let mut degraded_reason = None;
+        let mut degraded = None;
+        let bucket = scope.bucket.as_str();
         let mut inflight = self.inflight.lock();
 
         for (idx, (block, key)) in blocks.iter().zip(keys.iter()).enumerate() {
@@ -300,52 +429,65 @@ impl TranslationCoordinator {
                     status: BlockStatus::Verified,
                     translated_md: Some(md.clone()),
                     unverified_reason: None,
+                    failure_code: None,
                     cached: true,
                 });
                 continue;
             }
-            if let Some(rx) = inflight.get(key) {
+            // An unresolved account fails uncached work; nothing is shared.
+            if let Some(refusal) = &scope.refusal {
+                final_results[idx] = Some(failed_block(
+                    block.id.clone(),
+                    block.block_hash.clone(),
+                    refusal,
+                ));
+                degraded = Some(refusal.clone());
+                continue;
+            }
+            // Budget admission precedes the single-flight lookup.
+            let used = self.daily_tokens_used(bucket);
+            if daily_token_budget <= 0 || used >= daily_token_budget {
+                let exceeded = TranslateError::DailyBudgetExceeded;
+                final_results[idx] = Some(failed_block(
+                    block.id.clone(),
+                    block.block_hash.clone(),
+                    &exceeded,
+                ));
+                degraded = Some(exceeded);
+                continue;
+            }
+            let flight = scope.inflight_key(key);
+            if let Some(rx) = inflight.get(&flight) {
                 waiters.push((idx, block.id.clone(), block.block_hash.clone(), rx.clone()));
                 continue;
             }
-            let used = self.daily_tokens_used(bucket);
-            if daily_token_budget <= 0 || used >= daily_token_budget {
-                degraded_reason = Some("daily_budget_exceeded".to_owned());
-                final_results[idx] = Some(BlockResult {
-                    id: block.id.clone(),
-                    block_hash: block.block_hash.clone(),
-                    status: BlockStatus::Failed,
-                    translated_md: None,
-                    unverified_reason: Some(TranslateError::DailyBudgetExceeded.message()),
-                    cached: false,
-                });
-                continue;
-            }
             let (tx, rx) = watch::channel(None);
-            inflight.insert(key.clone(), rx);
-            to_dispatch.push((idx, key.clone(), block.clone(), tx));
+            inflight.insert(flight.clone(), rx);
+            to_dispatch.push((idx, key.clone(), flight, block.clone(), tx));
         }
-        (waiters, to_dispatch, degraded_reason)
+        (waiters, to_dispatch, degraded)
     }
 
     async fn run_detached_batch(
         self: &Arc<Self>,
         permit: tokio::sync::OwnedSemaphorePermit,
         store: Option<Store>,
-        route: RouteIdentity,
+        (route, codex): (RouteIdentity, Option<Arc<dyn CodexDispatch>>),
         target_lang: String,
         bucket: String,
         to_dispatch: Vec<DispatchItem>,
     ) -> Vec<(usize, InflightOutcome)> {
-        let batch_blocks: Vec<BlockInput> =
-            to_dispatch.iter().map(|(_, _, b, _)| b.clone()).collect();
+        let batch_blocks: Vec<BlockInput> = to_dispatch
+            .iter()
+            .map(|(_, _, _, b, _)| b.clone())
+            .collect();
         let dispatch_keys: Vec<(usize, String, BlockInput)> = to_dispatch
             .iter()
-            .map(|(idx, key, b, _)| (*idx, key.clone(), b.clone()))
+            .map(|(idx, key, _, b, _)| (*idx, key.clone(), b.clone()))
             .collect();
         let senders: Vec<(String, watch::Sender<Option<InflightOutcome>>)> = to_dispatch
             .into_iter()
-            .map(|(_, key, _, tx)| (key, tx))
+            .map(|(_, _, flight, _, tx)| (flight, tx))
             .collect();
 
         let coord = Arc::clone(self);
@@ -353,11 +495,22 @@ impl TranslationCoordinator {
             let _permit = permit;
             let upstream_res = coord
                 .upstream
-                .translate(route.clone(), target_lang.clone(), batch_blocks)
+                .translate(UpstreamJob {
+                    route: route.clone(),
+                    target_lang: target_lang.clone(),
+                    blocks: batch_blocks,
+                    codex,
+                })
                 .await;
             let (outcomes, verified_entries) = match upstream_res {
                 Ok(batch) => {
                     coord.record_tokens(&bucket, batch.tokens_used);
+                    if let Some(machine) = &batch.machine_id {
+                        coord
+                            .last_machine
+                            .lock()
+                            .insert(bucket.clone(), machine.clone());
+                    }
                     evaluate_upstream_batch(&route, &target_lang, dispatch_keys, batch)
                 }
                 Err(err) => {
@@ -388,8 +541,8 @@ impl TranslationCoordinator {
 
     fn clear_inflight(&self, dispatched: &[DispatchItem], err: &TranslateError) {
         let mut inflight = self.inflight.lock();
-        for (_, key, _, tx) in dispatched {
-            inflight.remove(key);
+        for (_, _, flight, _, tx) in dispatched {
+            inflight.remove(flight);
             let _ = tx.send(Some(Err(err.clone())));
         }
     }
@@ -401,12 +554,26 @@ type SingleFlightWaiter = (
     String,
     watch::Receiver<Option<InflightOutcome>>,
 );
+/// (row, cache key, single-flight key, block, sender).
 type DispatchItem = (
     usize,
+    String,
     String,
     BlockInput,
     watch::Sender<Option<InflightOutcome>>,
 );
+
+fn failed_block(id: String, block_hash: String, err: &TranslateError) -> BlockResult {
+    BlockResult {
+        id,
+        block_hash,
+        status: BlockStatus::Failed,
+        translated_md: None,
+        unverified_reason: Some(err.message()),
+        failure_code: Some(err.failure_code().to_owned()),
+        cached: false,
+    }
+}
 
 async fn load_cached_blocks(store: Option<&Store>, keys: &[String]) -> HashMap<String, String> {
     let mut cached_by_key = HashMap::new();
@@ -466,6 +633,7 @@ fn evaluate_upstream_batch(
                         status: BlockStatus::Verified,
                         translated_md: Some(translated_md.clone()),
                         unverified_reason: None,
+                        failure_code: None,
                         cached: false,
                     })
                 }
@@ -475,6 +643,7 @@ fn evaluate_upstream_batch(
                     status: BlockStatus::Unverified,
                     translated_md: Some(translated_md.clone()),
                     unverified_reason: Some(reason),
+                    failure_code: None,
                     cached: false,
                 }),
             },
@@ -484,6 +653,7 @@ fn evaluate_upstream_batch(
                 status: BlockStatus::Failed,
                 translated_md: None,
                 unverified_reason: Some("provider omitted block from response".to_owned()),
+                failure_code: Some("upstream".to_owned()),
                 cached: false,
             }),
         };
@@ -496,23 +666,20 @@ fn apply_batch_outcomes(
     blocks: &[BlockInput],
     outcomes: Vec<(usize, InflightOutcome)>,
     final_results: &mut [Option<BlockResult>],
-    degraded_reason: &mut Option<String>,
+    degraded: &mut Option<TranslateError>,
 ) {
     for (idx, outcome) in outcomes {
         match outcome {
             Ok(res) => final_results[idx] = Some(res),
             Err(err) => {
-                if let Some(code) = err.degraded_code() {
-                    *degraded_reason = Some(code.to_owned());
+                final_results[idx] = Some(failed_block(
+                    blocks[idx].id.clone(),
+                    blocks[idx].block_hash.clone(),
+                    &err,
+                ));
+                if err.degraded_code().is_some() {
+                    *degraded = Some(err);
                 }
-                final_results[idx] = Some(BlockResult {
-                    id: blocks[idx].id.clone(),
-                    block_hash: blocks[idx].block_hash.clone(),
-                    status: BlockStatus::Failed,
-                    translated_md: None,
-                    unverified_reason: Some(err.message()),
-                    cached: false,
-                });
             }
         }
     }
@@ -521,7 +688,7 @@ fn apply_batch_outcomes(
 async fn await_single_flight_waiters(
     waiters: Vec<SingleFlightWaiter>,
     final_results: &mut [Option<BlockResult>],
-    degraded_reason: &mut Option<String>,
+    degraded: &mut Option<TranslateError>,
 ) {
     for (idx, id, block_hash, mut rx) in waiters {
         let outcome = loop {
@@ -539,17 +706,10 @@ async fn await_single_flight_waiters(
                 final_results[idx] = Some(res);
             }
             Err(err) => {
-                if let Some(code) = err.degraded_code() {
-                    *degraded_reason = Some(code.to_owned());
+                final_results[idx] = Some(failed_block(id, block_hash, &err));
+                if err.degraded_code().is_some() {
+                    *degraded = Some(err);
                 }
-                final_results[idx] = Some(BlockResult {
-                    id,
-                    block_hash,
-                    status: BlockStatus::Failed,
-                    translated_md: None,
-                    unverified_reason: Some(err.message()),
-                    cached: false,
-                });
             }
         }
     }
@@ -566,6 +726,7 @@ fn finalize_results(blocks: Vec<BlockInput>, slots: Vec<Option<BlockResult>>) ->
                 status: BlockStatus::Failed,
                 translated_md: None,
                 unverified_reason: Some("translation did not complete".to_owned()),
+                failure_code: Some("upstream".to_owned()),
                 cached: false,
             })
         })

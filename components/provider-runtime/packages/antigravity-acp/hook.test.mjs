@@ -212,3 +212,14 @@ test("the hook process prints one decision and fails closed", () => {
   assert.equal(run(""), "deny");
   assert.equal(run(Buffer.alloc(2 * 1024 * 1024, 0x20)), "deny");
 });
+
+test("executor questions are denied with the planner directive, without changing ordinary or managed policy", () => {
+  const question = input("ask_question");
+  assert.equal(decide(question).decision, "allow");
+  assert.equal(decide(question, { managed: true }).decision, "deny");
+  for (const mode of [undefined, "direct-native"]) {
+    const result = decide(question, { executor: true, mode });
+    assert.equal(result.decision, "deny");
+    assert.match(result.reason, /STATUS: needs_context/);
+  }
+});

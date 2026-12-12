@@ -6,7 +6,13 @@
 mod acquisition;
 mod action;
 mod completion;
+mod execution_timing;
 mod holder;
+use execution_timing::RuntimeTicks;
+pub use execution_timing::{
+    ArtifactCaller, ArtifactPhase, ArtifactPhaseTiming, ArtifactTiming, ArtifactTimings,
+    RuntimeDelta, RuntimeTiming, duration_ns,
+};
 mod hooks;
 mod origin;
 mod reader_handoff;
@@ -81,6 +87,33 @@ fn current_errors() -> Arc<ErrorCounters> {
         .try_with(Arc::clone)
         .unwrap_or_else(|_| process_errors().clone())
 }
+
+/// Preserve Store observation when an owned operation crosses runtimes.
+/// The selected lane and fixture counter scope belong to the invocation.
+pub struct ExecutionScope {
+    lane: PoolLane,
+    errors: Option<Arc<ErrorCounters>>,
+}
+
+impl ExecutionScope {
+    pub fn capture() -> Self {
+        Self {
+            lane: PoolLane::current_or_main(),
+            errors: SCOPED_ERRORS.try_with(Arc::clone).ok(),
+        }
+    }
+
+    pub async fn run<T>(self, work: impl std::future::Future<Output = T>) -> T {
+        self.lane
+            .scope(async move {
+                match self.errors {
+                    Some(errors) => errors.scope(work).await,
+                    None => work.await,
+                }
+            })
+            .await
+    }
+}
 pub fn drain_process_errors() -> ProcessErrors {
     process_errors().drain()
 }
@@ -102,6 +135,7 @@ pub struct Observer {
     unobserved: AtomicU64,
     install_failed: AtomicBool,
     sample: Mutex<PoolSample>,
+    artifact_timings: Option<Arc<ArtifactTimings>>,
 }
 impl Observer {
     pub fn new(namespace: String) -> Arc<Self> {
@@ -129,9 +163,14 @@ impl Observer {
             unobserved: AtomicU64::new(0),
             install_failed: AtomicBool::new(false),
             sample: Mutex::new(PoolSample::default()),
+            artifact_timings: read_reservations.then(|| Arc::new(ArtifactTimings::default())),
         });
         POOLS.lock().unwrap().push(Arc::downgrade(&observer));
         observer
+    }
+
+    pub fn artifact_timings(&self) -> Option<Arc<ArtifactTimings>> {
+        self.artifact_timings.clone()
     }
 
     /// Call in the reader pool's after_release hook, before its usual ping.
@@ -167,6 +206,7 @@ pub struct Snapshot {
     pub dropped: u64,
     pub unobserved: u64,
     pub sample: PoolSample,
+    pub artifact_timing: Option<ArtifactTiming>,
 }
 
 pub fn drain() -> Vec<Snapshot> {
@@ -184,6 +224,10 @@ impl Observer {
             namespace: self.namespace.clone(),
             read_reservations: self.read_reservations,
             unobserved: self.unobserved.swap(0, AcqRel),
+            artifact_timing: self
+                .artifact_timings
+                .as_ref()
+                .map(|timings| timings.drain()),
             ..Default::default()
         };
         {
@@ -195,6 +239,7 @@ impl Observer {
             sample.max_used = sample.used;
             sample.max_sampler_lag_ns = None;
             sample.max_runtime_queue_depth = None;
+            sample.runtime_timing = None;
         }
         snapshot.sample.max_reader_return_ns = self.reader_handoff.as_ref().and_then(|h| h.drain());
         let mut conns: Vec<_> = {
@@ -229,6 +274,7 @@ pub struct PoolSample {
     pub max_sampler_lag_ns: Option<u64>,
     pub max_runtime_queue_depth: Option<u64>,
     pub max_reader_return_ns: Option<u64>,
+    pub runtime_timing: Option<RuntimeTiming>,
     pub db_bytes: Option<u64>,
     pub wal_bytes: Option<u64>,
     pub freelist: Option<u64>,
@@ -296,10 +342,12 @@ impl Observer {
                     let lag = tokio::time::Instant::now()
                         .saturating_duration_since(scheduled)
                         .as_nanos() as u64;
-                    let queue = tokio::runtime::Handle::current()
-                        .metrics()
-                        .global_queue_depth() as u64;
-                    (lag, queue)
+                    let metrics = tokio::runtime::Handle::current().metrics();
+                    (
+                        lag,
+                        metrics.global_queue_depth() as u64,
+                        RuntimeTicks::capture(&metrics),
+                    )
                 });
                 let idle = pool.num_idle() as u64;
                 let size = pool.size();
@@ -312,7 +360,11 @@ impl Observer {
                         pool.options().get_max_connections(),
                         observer.fully_observed(),
                     );
-                    if let Some((lag, queue)) = runtime {
+                    if let Some((lag, queue, ticks)) = runtime {
+                        sample
+                            .runtime_timing
+                            .get_or_insert_with(|| RuntimeTiming::start(ticks))
+                            .push(ticks);
                         sample.max_sampler_lag_ns = sample.max_sampler_lag_ns.max(Some(lag));
                         sample.max_runtime_queue_depth =
                             sample.max_runtime_queue_depth.max(Some(queue));

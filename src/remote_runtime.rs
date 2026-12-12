@@ -1096,9 +1096,15 @@ impl RemoteRuntime {
                 .insert(worker.session_id.clone(), worker.clone());
         }
         let projected = AtomicBool::new(false);
-        let admitted = native_admission::event(&self.shared, &worker.session_id, epoch, || {
-            projected.store(true, Ordering::Release);
-        })
+        let admitted = native_admission::event(
+            &self.shared,
+            &worker.session_id,
+            epoch,
+            crate::store::provider_accounts::portable::PortableCall::Other,
+            || {
+                projected.store(true, Ordering::Release);
+            },
+        )
         .await
             == native_admission::EventAdmission::Admitted;
         assert_eq!(admitted, projected.load(Ordering::Acquire));

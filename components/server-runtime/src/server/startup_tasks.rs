@@ -318,8 +318,6 @@ pub struct ControllerTasks {
     pub machine_presence_task: Option<tokio::task::JoinHandle<()>>,
     pub telemetry_shutdown: Observability,
     pub ui_logs_shutdown: crate::ui_logs::UiLogWriter,
-    pub store_shutdown_tx: watch::Sender<bool>,
-    pub writer_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl ControllerTasks {
@@ -335,8 +333,6 @@ impl ControllerTasks {
             machine_presence_task,
             telemetry_shutdown,
             ui_logs_shutdown,
-            store_shutdown_tx,
-            writer_task,
         } = self;
         scheduler_task.abort();
         automations_task.abort();
@@ -365,15 +361,5 @@ impl ControllerTasks {
         }
         telemetry_shutdown.drain().await;
         ui_logs_shutdown.drain().await;
-        let _ = store_shutdown_tx.send(true);
-        if let Some(task) = writer_task {
-            match tokio::time::timeout(std::time::Duration::from_secs(10), task).await {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    tracing::error!(%error, "store writer task failed during shutdown")
-                }
-                Err(_) => tracing::error!("store writer did not drain within shutdown deadline"),
-            }
-        }
     }
 }

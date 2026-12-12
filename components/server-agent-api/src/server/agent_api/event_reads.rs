@@ -1,6 +1,10 @@
 //! Lossless, bounded access to one raw event behind a transcript summary.
 //! Selection precedes serialization to the model; attachments stay references.
 use super::*;
+use crate::store::eval_facts::capture::{
+    self,
+    observations::{SessionContext, cache_event},
+};
 
 /// One transcript read (history, search or a raw event) by an agent. A
 /// renewed session reading its own earlier context is recorded, refusals
@@ -34,14 +38,7 @@ pub(super) async fn transcript(
         && let Some(rollover) = context.rollover
         && observed_rollover(hub, store, &parent.id, rollover.before).await
     {
-        record_read(
-            &parent.id,
-            method,
-            rollover.before,
-            &request,
-            &result,
-            started,
-        );
+        record_read(parent, method, rollover.before, &request, &result, started);
     }
     result
 }
@@ -111,13 +108,28 @@ impl ReadRequest {
 /// analysis can tell recent-tail reads from deep searches; `more` says the
 /// answer left older in-range history unread.
 fn record_read(
-    session: &str,
+    parent: &SessionMeta,
     operation: &str,
     boundary: u64,
     request: &ReadRequest,
     result: &Result<Value, String>,
     started: std::time::Instant,
 ) {
+    let session = &parent.id;
+    if capture::enabled() {
+        let outcome = result.as_ref().map_or_else(
+            |error| error.split([':', ' ']).next().unwrap_or("error"),
+            |_| "ok",
+        );
+        cache_event(
+            SessionContext::from_meta(parent),
+            "rollover_history_read",
+            None::<&str>,
+            outcome,
+            None,
+            None,
+        );
+    }
     let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
     let start = request.seq.or(request.before).unwrap_or(boundary);
     let depth = boundary.saturating_sub(start.min(boundary));

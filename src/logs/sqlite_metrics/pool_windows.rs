@@ -3,7 +3,7 @@
 //! if its own marker is missing. Lookahead proves interval coverage, never
 //! credits future receipt counters or fabricates older reservation history.
 
-use super::{Data, NumberDataPoint, Value};
+use super::{Data, NumberDataPoint, Value, execution};
 use crate::logs::data::{Entry, attr};
 use opentelemetry_proto::tonic::{
     collector::metrics::v1::ExportMetricsServiceRequest, common::v1::any_value,
@@ -30,6 +30,7 @@ struct PoolWindow {
     max_sampler_lag_ns: Option<u64>,
     max_runtime_queue_depth: Option<u64>,
     max_reader_return_ns: Option<u64>,
+    last_execution: Option<(i64, Json)>,
     dropped: u64,
     unobserved: u64,
 }
@@ -64,6 +65,7 @@ impl PoolWindow {
                 "max_sampler_lag_ms": self.max_sampler_lag_ns.map(ns_to_ms),
                 "max_runtime_queue_depth": self.max_runtime_queue_depth,
                 "max_reader_return_ms": self.max_reader_return_ns.map(ns_to_ms),
+                "last_execution_interval": self.last_execution.map(|(_, report)| report),
                 "sampled_seconds": self.sampled,
                 "observed_seconds": self.observed,
                 "unobserved_ms": missing,
@@ -185,7 +187,7 @@ impl PoolWindows {
             {
                 if let Some(Data::Gauge(gauge)) = metric.data {
                     for point in gauge.data_points {
-                        self.add_marker(&point, (self.from..=self.to).contains(&row.observed_ms));
+                        self.add_marker(&point, row.observed_ms);
                     }
                 }
             }
@@ -193,7 +195,8 @@ impl PoolWindows {
         Ok(())
     }
 
-    fn add_marker(&mut self, point: &NumberDataPoint, in_receipt_window: bool) {
+    fn add_marker(&mut self, point: &NumberDataPoint, receipt_ms: i64) {
+        let in_receipt_window = (self.from..=self.to).contains(&receipt_ms);
         if attr(&point.attributes, "db.system.name") != "sqlite" {
             return;
         }
@@ -237,6 +240,26 @@ impl PoolWindows {
             ] {
                 *target = (*target).max(marker_unsigned(point, name));
             }
+        }
+        if in_receipt_window
+            && !is_reserved(&namespace)
+            && window
+                .last_execution
+                .as_ref()
+                .is_none_or(|(old, _)| receipt_ms >= *old)
+            && let Some(execution) =
+                execution::ExecutionMarker::decode(&attr(&point.attributes, execution::ATTRIBUTE))
+        {
+            window.last_execution = Some((
+                receipt_ms,
+                json!({
+                    "from_ms": point.start_time_unix_nano / 1_000_000,
+                    "to_ms": point.time_unix_nano / 1_000_000,
+                    "observed_ms": receipt_ms,
+                    "complete": complete == "true",
+                    "timing": execution.report(),
+                }),
+            ));
         }
         if !is_reserved(&namespace)
             && attr(&point.attributes, "sqlite.observation.read_reservations") == "true"

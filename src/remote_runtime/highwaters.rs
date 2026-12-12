@@ -16,12 +16,14 @@ use anyhow::Result;
 use parking_lot::Mutex;
 use tokio::io::AsyncWrite;
 
+use super::pump_observation::WorkerStage;
 use super::{
     Frame, RuntimeEvent, Shared, WorkerState, fail_config_startup, foreign_session,
     idle_snapshot_guard, native_admission, notice_recovery, reject_foreign_frame, snapshot,
     sync_config_for_worker, turn_end, write_broker_frame,
 };
 use crate::runtime_trace::SpanRecord;
+use crate::store::provider_accounts::portable::PortableCall;
 
 const MAX_RETAINED_HIGHWATERS: usize = 4096;
 /// Maximum consecutive cross-reconnect retryable-exhaustion cycles for a single
@@ -336,6 +338,9 @@ async fn try_cap_unadmitted_event(
     runtime_seq: u64,
     event: &RuntimeEvent,
 ) -> Result<CapOutcome> {
+    let _stage = shared
+        .pump_observation
+        .enter_worker(WorkerStage::Projection);
     let reconnect_failures = highwaters.record_retry_exhaustion(&key.0, &key.1, runtime_seq);
     if reconnect_failures <= MAX_CROSS_RECONNECT_RETRIES {
         return Ok(CapOutcome::NotCapped);
@@ -416,40 +421,67 @@ async fn try_handle_new_worker_event(
 ) -> Result<EventAttempt> {
     let observes_task = super::worker_tasks::records_observation(event);
     let records_delivery = super::subagent_delivery::records_delivery(shared, &key.0, event);
-    if (observes_task || records_delivery)
-        && native_admission::event(shared, &key.0, &key.1, || {}).await
+    if observes_task || records_delivery {
+        let _stage = shared
+            .pump_observation
+            .enter_worker(WorkerStage::TaskDelivery);
+        if native_admission::event(
+            shared,
+            &key.0,
+            &key.1,
+            PortableCall::EventObservation,
+            || {},
+        )
+        .await
             == native_admission::EventAdmission::Admitted
-        && highwaters.get(key).is_none_or(|seen| runtime_seq > seen)
-    {
-        if observes_task {
-            super::worker_tasks::record_event(shared, &key.0, &key.1, runtime_seq, event).await?;
-        }
-        if records_delivery {
-            super::subagent_delivery::record_event(shared, &key.0, &key.1, event).await?;
+            && highwaters.get(key).is_none_or(|seen| runtime_seq > seen)
+        {
+            if observes_task {
+                super::worker_tasks::record_event(shared, &key.0, &key.1, runtime_seq, event)
+                    .await?;
+            }
+            if records_delivery {
+                super::subagent_delivery::record_event(shared, &key.0, &key.1, event).await?;
+            }
         }
     }
+    let _stage = shared
+        .pump_observation
+        .enter_worker(WorkerStage::Projection);
     let mut undelivered_ack = None;
     let mut already_seen = false;
     let mut advanced_in_fence = false;
     snapshot::observe_crashed_event(shared, key, runtime_seq, event);
-    let admission = native_admission::event(shared, &key.0, &key.1, || {
-        // Re-check inside `projection_fence` in case a superseded runtime
-        // advanced the shared per-machine highwater right before `disconnect()`
-        // released this replacement runtime.
-        if highwaters.get(key).is_some_and(|seen| runtime_seq <= seen) {
-            already_seen = true;
-            return;
-        }
-        undelivered_ack =
-            project_admitted_worker_event(shared, key, runtime_seq, event, diagnostics, agent_no);
-        if undelivered_ack.is_none() {
-            // Record atomically while still holding `projection_fence` so
-            // `disconnect()` cannot unblock a replacement runtime before the
-            // shared highwater reflects this projection.
-            highwaters.advance(key.clone(), runtime_seq);
-            advanced_in_fence = true;
-        }
-    })
+    let admission = native_admission::event(
+        shared,
+        &key.0,
+        &key.1,
+        PortableCall::EventProjection,
+        || {
+            // Re-check inside `projection_fence` in case a superseded runtime
+            // advanced the shared per-machine highwater right before `disconnect()`
+            // released this replacement runtime.
+            if highwaters.get(key).is_some_and(|seen| runtime_seq <= seen) {
+                already_seen = true;
+                return;
+            }
+            undelivered_ack = project_admitted_worker_event(
+                shared,
+                key,
+                runtime_seq,
+                event,
+                diagnostics,
+                agent_no,
+            );
+            if undelivered_ack.is_none() {
+                // Record atomically while still holding `projection_fence` so
+                // `disconnect()` cannot unblock a replacement runtime before the
+                // shared highwater reflects this projection.
+                highwaters.advance(key.clone(), runtime_seq);
+                advanced_in_fence = true;
+            }
+        },
+    )
     .await;
     match admission {
         native_admission::EventAdmission::Disconnected => Ok(EventAttempt::Disconnected),
@@ -505,7 +537,12 @@ pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
         return Ok(());
     }
     let gate = shared.hub.agent_advance_gate(&session_id);
-    let _agent = gate.lock().await;
+    let _agent = {
+        let _stage = shared
+            .pump_observation
+            .enter_worker(WorkerStage::AdvanceGate);
+        gate.lock().await
+    };
     if !admits_worker_agent(shared, &session_id, agent_no) {
         return Ok(());
     }
@@ -553,10 +590,13 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
         );
     }
     if previous.is_none_or(|previous| runtime_seq > previous) {
-        shared
-            .hub
-            .ensure_resident(&session_id, "worker_event")
-            .await?;
+        {
+            let _stage = shared.pump_observation.enter_worker(WorkerStage::Hydration);
+            shared
+                .hub
+                .ensure_resident(&session_id, "worker_event")
+                .await?;
+        }
         for attempt in 0..=RETRYABLE_EVENT_BACKOFF_MS.len() {
             if shared.shutdown.load(Ordering::Acquire)
                 || !shared.hub.matches_runtime_agent(&session_id, agent_no)
@@ -576,6 +616,9 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
             {
                 EventAttempt::Disconnected => return Ok(()),
                 EventAttempt::Settled => {
+                    let _stage = shared
+                        .pump_observation
+                        .enter_worker(WorkerStage::Projection);
                     super::native_donor::persist_native_auth_expired_before_ack(
                         shared,
                         &session_id,
@@ -590,8 +633,8 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
                         tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                         continue;
                     }
-                    if !transient_store
-                        && match try_cap_unadmitted_event(
+                    if !transient_store {
+                        match try_cap_unadmitted_event(
                             shared,
                             &highwaters,
                             &key,
@@ -600,12 +643,10 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
                         )
                         .await?
                         {
-                            CapOutcome::NotCapped => false,
+                            CapOutcome::NotCapped => {}
                             CapOutcome::Disconnected => return Ok(()),
-                            CapOutcome::Discarded => true,
+                            CapOutcome::Discarded => break,
                         }
-                    {
-                        break;
                     }
                     // Transient DB outage or missing snapshot remained unresolved
                     // after bounded inline retries: record the floor so later
@@ -628,6 +669,7 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
     {
         return Ok(());
     }
+    let _stage = shared.pump_observation.enter_worker(WorkerStage::Ack);
     write_broker_frame(
         writer,
         &Frame::Ack {
@@ -646,6 +688,52 @@ mod tests {
     use super::*;
     use crate::core::{Event, Hub, Status};
     use crate::remote_runtime::{RemoteRuntime, handle_frame};
+
+    #[tokio::test]
+    async fn runtime_worker_stage_reports_actual_pending_advance_gate() {
+        let hub = Hub::new();
+        let id = "sess-stage-observer";
+        hub.create_local_session(
+            id.into(),
+            "codex".into(),
+            "/tmp".into(),
+            id.into(),
+            crate::model::SessionOrigin::Web,
+            false,
+        );
+        let worker = super::super::tests::snapshot(id);
+        let runtime = RemoteRuntime::for_test(hub.clone(), vec![worker.clone()]);
+        let gate = hub.agent_advance_gate(id);
+        let hold = gate.lock().await;
+        let work = async {
+            let _phase = runtime.shared.pump_observation.enter("worker_event");
+            handle_frame(
+                &runtime.shared,
+                Frame::WorkerEvent {
+                    agent_no: None,
+                    session_id: id.into(),
+                    worker_epoch: worker.worker_epoch,
+                    runtime_seq: worker.last_runtime_seq + 1,
+                    event: RuntimeEvent::Status {
+                        state: WorkerState::Running,
+                        detail: None,
+                    },
+                    diagnostics: vec![],
+                },
+                &mut Vec::new(),
+            )
+            .await
+            .unwrap();
+        };
+        let mut work = std::pin::pin!(work);
+        assert!(futures::poll!(&mut work).is_pending());
+        let stalled = runtime.pump_progress();
+        assert_eq!(stalled.phase, "worker_event");
+        assert_eq!(stalled.worker_stage.unwrap().phase, "advance_gate");
+        drop(hold);
+        work.await;
+        assert!(runtime.pump_progress().worker_stage.is_none());
+    }
 
     #[test]
     fn runtime_highwaters_is_monotonic_and_lru_bounded() {

@@ -1,9 +1,13 @@
 //! HTTP routes for optional read-only English-to-Chinese document translation
 //! and cache management (`POST /api/doc-translation/blocks`,
 //! `DELETE /api/doc-translation/cache`, `GET /api/doc-translation/stats`).
+//!
+//! The Codex route runs on a Machine with the owner's named Codex account
+//! (`machine`); the Controller never reads or spawns with a credential file.
 
 use super::*;
 use crate::config::schema::{DOC_TRANSLATION_DAILY_TOKEN_BUDGET, DOC_TRANSLATION_MAX_CONCURRENCY};
+use crate::provider_account::ProviderAccountId;
 use crate::store::preferences::{DOC_TRANSLATION_SCOPE, DocTranslationPreferences};
 use axum::{
     Extension, Json, Router,
@@ -16,8 +20,9 @@ use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 
-pub mod codex_transport;
+pub mod machine;
 pub mod openai_compat;
+pub mod prompt;
 pub mod route;
 pub mod service;
 #[cfg(test)]
@@ -25,7 +30,7 @@ mod tests;
 pub mod validator;
 
 use route::RouteIdentity;
-use service::{BlockInput, TranslationCoordinator};
+use service::{BlockInput, FlightScope, TranslationCoordinator, codex_account_bucket};
 
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
 const MAX_BLOCKS_PER_REQUEST: usize = 64;
@@ -53,6 +58,58 @@ struct TranslateRequest {
 struct ClearCacheQuery {
     #[serde(default)]
     route_hash: Option<String>,
+}
+
+/// Resolve who and what a request translates with, before any single-flight
+/// lookup: an API-key route's bucket, or the Codex route's named account and
+/// Machine choice. An unresolved account becomes the scope's refusal.
+pub async fn flight_scope(
+    state: &Arc<AppState>,
+    owner: &str,
+    prefs: &DocTranslationPreferences,
+    route: &RouteIdentity,
+) -> FlightScope {
+    if route.provider_kind != super::provider_accounts::translation::PROVIDER {
+        return FlightScope::api(owner, route);
+    }
+    let machine = prefs
+        .machine_id
+        .clone()
+        .unwrap_or_else(|| "auto".to_owned());
+    let preferred = prefs
+        .account_id
+        .as_deref()
+        .and_then(|id| id.parse::<ProviderAccountId>().ok());
+    match super::provider_accounts::translation::resolve(&state.accounts, owner, preferred.as_ref())
+        .await
+    {
+        Ok(account) => FlightScope {
+            owner: owner.to_owned(),
+            account_id: Some(account.id.as_str().to_owned()),
+            account_label: Some(account.label.clone()),
+            bucket: codex_account_bucket(account.id.as_str()),
+            refusal: None,
+            codex: Some(Arc::new(machine::MachineDispatch {
+                state: Arc::clone(&state.accounts),
+                owner: owner.to_owned(),
+                pinned: prefs.machine_id.clone(),
+                account,
+            })),
+            machine,
+        },
+        Err(refusal) => {
+            let label = refusal.label.clone().unwrap_or_default();
+            FlightScope {
+                owner: owner.to_owned(),
+                account_id: None,
+                account_label: refusal.label,
+                bucket: codex_account_bucket("unresolved"),
+                refusal: Some(machine::degraded_error(refusal.code, &label)),
+                codex: None,
+                machine,
+            }
+        }
+    }
 }
 
 async fn load_preferences(state: &AppState, owner: &str) -> DocTranslationPreferences {
@@ -106,10 +163,12 @@ async fn translate_blocks(
     let max_concurrency = usize::try_from(cfg.get(&DOC_TRANSLATION_MAX_CONCURRENCY)).unwrap_or(2);
     let daily_budget = cfg.get(&DOC_TRANSLATION_DAILY_TOKEN_BUDGET);
 
+    let scope = flight_scope(&state, &auth.principal.user_id, &prefs, &route).await;
     let response = coordinator
         .translate_blocks(
             state.store.clone(),
             route,
+            scope,
             target_lang,
             req.blocks,
             max_concurrency,
@@ -172,7 +231,32 @@ async fn stats(
     let route = RouteIdentity::from_preferences(&prefs);
     let cfg = state.service_config.current();
     let daily_budget = cfg.get(&DOC_TRANSLATION_DAILY_TOKEN_BUDGET);
-    let used = coordinator.daily_tokens_used(&route.account_bucket());
+    let scope = flight_scope(&state, &auth.principal.user_id, &prefs, &route).await;
+    let used = coordinator.daily_tokens_used(&scope.bucket);
+    let last_machine = coordinator.last_machine(&scope.bucket);
+    let (accounts, default_label) =
+        if route.provider_kind == super::provider_accounts::translation::PROVIDER {
+            super::provider_accounts::translation::choices(&state.accounts, &auth.principal.user_id)
+                .await
+                .unwrap_or_default()
+        } else {
+            (Vec::new(), None)
+        };
+    let connected = state.machine_control.connected_machine_ids();
+    let machines: Vec<serde_json::Value> = state
+        .machine_snapshots
+        .load()
+        .await
+        .map(|machines| {
+            machines
+                .iter()
+                .map(|machine| {
+                    json!({"id": machine.id, "name": machine.display_name,
+                        "connected": connected.contains(&machine.id)})
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let cache_stats = match state.store.as_ref() {
         Some(store) => store.doc_translation_cache_stats().await.ok(),
         None => None,
@@ -187,6 +271,15 @@ async fn stats(
             "daily_tokens_used": used,
             "daily_token_budget": daily_budget,
             "stats": cache_stats,
+            "account_id": scope.account_id,
+            "account_label": scope.account_label,
+            "account_degraded_reason": scope.refusal.as_ref().and_then(service::TranslateError::degraded_code),
+            "last_machine_id": last_machine,
+            "choices": {
+                "accounts": accounts,
+                "default_account_label": default_label,
+                "machines": machines,
+            },
         })),
     )
         .into_response()

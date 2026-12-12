@@ -29,6 +29,9 @@ import { startModBridge } from "./mod-bridge.mjs";
 import { keeperMirrorHooks, mirrorBridgePath } from "./keeper-mirrors.mjs";
 import {
   MANAGED_PROFILE_ENV,
+  EXECUTOR_PROFILE_ENV,
+  executorArguments,
+  executorNativeArguments,
   managedArguments,
   managedCommandRefused,
   managedConstraint,
@@ -656,7 +659,7 @@ export function startingPermissionMode(argv) {
 // The native shape of an approval request (SDKControlPermissionRequest). The
 // facade asks only after native rules and mode answered "ask". Suggestions
 // stay empty: a persistent rule could not reach native's own rule store.
-export function permissionRequest({ id, tool, input, reason, owner }) {
+export function permissionRequest({ id, tool, input, source, reason, owner }) {
   const description =
     tool === "Bash"
       ? input.command
@@ -669,7 +672,7 @@ export function permissionRequest({ id, tool, input, reason, owner }) {
     permission_suggestions: [],
     tool_use_id: id,
     ...(owner === undefined ? {} : { agent_id: owner }),
-    ...(reason ? { decision_reason: reason } : {}),
+    ...(reason ? { decision_reason: `[${source}] ${reason}` } : {}),
     ...(typeof description === "string" ? { description } : {}),
   };
 }
@@ -1604,6 +1607,9 @@ async function native(args) {
   if (!isAbsolute(executable ?? "")) {
     throw new Error("Claude requires its exact Machine-bound executable");
   }
+  if (process.env[EXECUTOR_PROFILE_ENV] === "executor-v1") {
+    args = executorNativeArguments(args);
+  }
   const descriptorPath = process.env.COWBOY_EXECUTION_DESCRIPTOR;
   const managedProfile = process.env[MANAGED_PROFILE_ENV] === "read-only-v1";
   if (!descriptorPath) {
@@ -1866,6 +1872,7 @@ async function native(args) {
     delete environment.COWBOY_EXECUTION_DESCRIPTOR;
     delete environment[privateCli];
     delete environment[MANAGED_PROFILE_ENV];
+    delete environment[EXECUTOR_PROFILE_ENV];
     delete environment[STARTUP_TRACE];
     delete environment[TURN_NONCE_FILE_ENV];
     const ordinaryArgv = nativeArguments(
@@ -1960,13 +1967,19 @@ export async function main(args) {
   // The adapter entry: only the signed managed profile selects a managed
   // native session; an inherited variable never does.
   const selected = managedArguments(args);
-  args = selected.args;
+  const delegated = executorArguments(selected.args);
+  if (selected.managed && delegated.executor)
+    throw new Error("Managed and executor profiles are mutually exclusive");
+  args = delegated.args;
+  delete process.env[EXECUTOR_PROFILE_ENV];
+  if (delegated.executor) process.env[EXECUTOR_PROFILE_ENV] = "executor-v1";
   delete process.env[MANAGED_PROFILE_ENV];
   if (selected.managed) process.env[MANAGED_PROFILE_ENV] = "read-only-v1";
   const inspection = args.length === 1 && ["--version", "-V", "--help", "-h"].includes(args[0]);
   if (
     !inspection &&
-    (process.env.COWBOY_EXECUTION_DESCRIPTOR ||
+    (delegated.executor ||
+      process.env.COWBOY_EXECUTION_DESCRIPTOR ||
       (process.env.MATRIX_CALL_CONTEXT ?? process.env.COWBOY_CALL_CONTEXT) ||
       (await memoryConfiguration("claude")))
   ) {

@@ -1,0 +1,188 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draven <dravengarden@gmail.com>
+Date: Fri, 11 Dec 2026 12:30:47 +0000
+Subject: [PATCH] feat: retain Cowboy permission decision metadata on ACP tool
+ calls
+
+Cowboy-Delta: permission-decision-metadata
+Upstream: cowboy-specific
+Drop-When: ACP carries structured permission decision provenance end to end
+Tests: src/tests/permission-presentation.test.ts
+
+diff --git a/src/permissions/presentation.ts b/src/permissions/presentation.ts
+index d9bec2634c94189068cc3d4db6593b129d5b9901..02139a88ad4b32985845d14cecaf0fa34c860abd 100644
+--- a/src/permissions/presentation.ts
++++ b/src/permissions/presentation.ts
+@@ -164,18 +164,27 @@ export function permissionToolCallMeta({
+   parentToolUseId,
+   mcpServer,
+   airClient,
++  decisionReason,
+ }: {
+   toolName: string;
+   parentToolUseId: string | undefined;
+   mcpServer: { name: string; source: string } | undefined;
+   airClient: boolean;
++  decisionReason?: string;
+ }): { claudeCode: Record<string, unknown> } | undefined {
+-  if (!mcpServer && !(parentToolUseId && !airClient)) return undefined;
++  // Cowboy's execution permission bridge tags the actual deciding rule. Keep
++  // that diagnostic on the tool call in both ACP versions, independent of
++  // presentation-only descriptions.
++  const decision = /^\[(native-check|runtime-path|symlink-resolve|hook)\] ([\s\S]+)$/.exec(
++    decisionReason ?? "",
++  );
++  if (!mcpServer && !(parentToolUseId && !airClient) && !decision) return undefined;
+   // The name is the config key as authored: untrusted text, so it rides
+   // `_meta` rather than the title.
+   return {
+     claudeCode: {
+       ...(airClient ? {} : { toolName }),
++      ...(decision ? { permissionDecision: { source: decision[1], reason: decision[2] } } : {}),
+       ...(parentToolUseId && !airClient ? { parentToolUseId } : {}),
+       ...(mcpServer ? { mcpServer: { name: mcpServer.name, source: mcpServer.source } } : {}),
+     },
+diff --git a/src/tests/permission-presentation.test.ts b/src/tests/permission-presentation.test.ts
+index 043a6ed9cd5682db683472945da44ede041ad9c0..b943076719deeca73939481a7517101e0c15b7c5 100644
+--- a/src/tests/permission-presentation.test.ts
++++ b/src/tests/permission-presentation.test.ts
+@@ -3,7 +3,10 @@ import { describe, expect, it } from "vitest";
+ import type { PermissionUpdate } from "@anthropic-ai/claude-agent-sdk";
+ import { v2DiffContent } from "../diff.js";
+ import { normalizeDurablePermissionChangeSet } from "../permissions/normalization.js";
+-import { buildClaudePermissionPresentation } from "../permissions/presentation.js";
++import {
++  buildClaudePermissionPresentation,
++  permissionToolCallMeta,
++} from "../permissions/presentation.js";
+ 
+ const rule = { toolName: "Bash", ruleContent: "npm test:*" };
+ 
+@@ -555,3 +558,26 @@ describe("Claude permission presentation for a v2 client", () => {
+     expect(presentation.toolCall.content).toEqual(preview);
+   });
+ });
++
++describe("Cowboy decision metadata", () => {
++  it.each(["native-check", "runtime-path", "symlink-resolve", "hook"])(
++    "preserves the %s source and full reason in tool-call metadata",
++    (source) => {
++      expect(
++        permissionToolCallMeta({
++          toolName: "Bash",
++          parentToolUseId: "parent",
++          mcpServer: undefined,
++          airClient: false,
++          decisionReason: `[${source}] reason with\nline break`,
++        }),
++      ).toEqual({
++        claudeCode: {
++          toolName: "Bash",
++          parentToolUseId: "parent",
++          permissionDecision: { source, reason: "reason with\nline break" },
++        },
++      });
++    },
++  );
++});
+diff --git a/src/tests/v1/acp-agent.test.ts b/src/tests/v1/acp-agent.test.ts
+index ce67e082841839989527a6b4a7988acb853e28ce..f2943dffc10a614c5528b2036e3132bda526cdd1 100644
+--- a/src/tests/v1/acp-agent.test.ts
++++ b/src/tests/v1/acp-agent.test.ts
+@@ -6272,7 +6272,7 @@ describe("permission request cancellation", () => {
+       title: "Claude wants to read /outside/a.ts",
+       displayName: "Read file",
+       description: "Read a.ts",
+-      decisionReason: "Needed to inspect the dependency.",
++      decisionReason: "[native-check] Needed to inspect the dependency.",
+       blockedPath: "/outside/a.ts",
+     });
+ 
+@@ -6283,7 +6283,7 @@ describe("permission request cancellation", () => {
+           permission: {
+             version: 1,
+             title: "Read /outside/a.ts",
+-            description: "Reason: Needed to inspect the dependency.",
++            description: "Reason: [native-check] Needed to inspect the dependency.",
+           },
+         },
+       },
+@@ -6293,6 +6293,14 @@ describe("permission request cancellation", () => {
+       toolCallId: "tool-1",
+       title: "Read /outside/a.ts",
+       rawInput: input,
++      _meta: {
++        claudeCode: {
++          permissionDecision: {
++            source: "native-check",
++            reason: "Needed to inspect the dependency.",
++          },
++        },
++      },
+     });
+     expect(request?.toolCall.rawInput).toBe(input);
+     expect(result?.behavior === "allow" && result.updatedInput).toBe(input);
+diff --git a/src/tests/v2/v2.test.ts b/src/tests/v2/v2.test.ts
+index d0eb7ff5fa5dc7492dc2d1dd0723101160e1d75e..488be79335cd702c9687b0cbfb2cd706ff3dcac6 100644
+--- a/src/tests/v2/v2.test.ts
++++ b/src/tests/v2/v2.test.ts
+@@ -6267,7 +6267,7 @@ describe("ACP v2 core", () => {
+           {
+             agentID: "child",
+             mcpServer: { name: "docs", source: "sdk" },
+-            decisionReason: "Asks every time",
++            decisionReason: "[hook] Asks every time",
+           },
+         );
+       });
+@@ -6276,22 +6276,23 @@ describe("ACP v2 core", () => {
+       expect(request.sessionId).toBe("child");
+       const subject = request.subject as { toolCall: { _meta?: unknown } };
+       const mcpServer = { name: "docs", source: "sdk" };
++      const permissionDecision = { source: "hook", reason: "Asks every time" };
+       if (airClient) {
+         expect(request._meta).toEqual(
+           airMeta({
+             permission: {
+               version: 1,
+               title: request.title,
+-              description: "Reason: Asks every time",
++              description: "Reason: [hook] Asks every time",
+             },
+           }),
+         );
+         // AIR's rule (`permissionToolCallMeta`): no Agent call of the subagent.
+-        expect(subject.toolCall._meta).toEqual({ claudeCode: { mcpServer } });
++        expect(subject.toolCall._meta).toEqual({ claudeCode: { mcpServer, permissionDecision } });
+       } else {
+         expect(request._meta).toBeUndefined();
+         expect(subject.toolCall._meta).toEqual({
+-          claudeCode: { parentToolUseId: "toolu_launch", mcpServer },
++          claudeCode: { parentToolUseId: "toolu_launch", mcpServer, permissionDecision },
+         });
+       }
+     });
+diff --git a/src/v1/acp-agent.ts b/src/v1/acp-agent.ts
+index 3286aefe3c0feeb29b7287f564a471685c9fe688..d3e94d0fee38eefbc61eadd23648788566855913 100644
+--- a/src/v1/acp-agent.ts
++++ b/src/v1/acp-agent.ts
+@@ -9735,6 +9735,7 @@ export class ClaudeAcpAgent {
+         parentToolUseId,
+         mcpServer,
+         airClient: capabilities.air.client,
++        decisionReason,
+       });
+       if (toolCallMeta) presentation.toolCall._meta = toolCallMeta;
+ 
+diff --git a/src/v2/permissions.ts b/src/v2/permissions.ts
+index 36fe2b05906d8b7e0bec48291b33f3a40336cb83..024a93d87fe4a50ff015e25e8d6628dd057d613e 100644
+--- a/src/v2/permissions.ts
++++ b/src/v2/permissions.ts
+@@ -158,6 +158,7 @@ export function canUseTool(host: PermissionHost): CanUseTool {
+       parentToolUseId: target.parentToolUseId,
+       mcpServer,
+       airClient: host.airClient,
++      decisionReason,
+     });
+     if (toolCallMeta) presentation.toolCall._meta = toolCallMeta;
+     const contextReset = host.contextReset(agentID);

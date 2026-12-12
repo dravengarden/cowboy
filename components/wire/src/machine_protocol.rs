@@ -100,7 +100,11 @@ pub const SESSION_AGENTS_PROTOCOL_VERSION: u16 = 73;
 /// Protocol 74 Machines prove Direct worker absence across predecessor eras
 /// before an agent advance (req-dx7e2a). Only they may receive an advance.
 pub const DIRECT_ERA_FENCE_PROTOCOL_VERSION: u16 = 74;
-pub const MACHINE_PROTOCOL_VERSION: u16 = DIRECT_ERA_FENCE_PROTOCOL_VERSION;
+/// Protocol 75 Machines translate document blocks with a named portable
+/// account's signed collector (`TranslatePortableBlocks`), in the account's
+/// vault replica scope on a private credential copy (req-9d4t6e).
+pub use portable_usage::PORTABLE_TRANSLATION_PROTOCOL_VERSION;
+pub const MACHINE_PROTOCOL_VERSION: u16 = PORTABLE_TRANSLATION_PROTOCOL_VERSION;
 pub mod account_admission;
 pub mod colocated;
 mod command;
@@ -606,6 +610,9 @@ pub enum PluginHostOperation {
     /// A named portable account's idle renewal; only ever started by
     /// `RenewPortableCredential` (protocol 52).
     RenewCredential,
+    /// A named portable account's document translation turn; only ever
+    /// started by `TranslatePortableBlocks` (protocol 75).
+    TranslateBlocks,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -39,6 +39,8 @@ mod cli_tests;
 #[cfg(test)]
 mod controller_policy_tests;
 #[cfg(test)]
+mod doc_translation_preference_tests;
+#[cfg(test)]
 mod plugin_catalog_tests;
 #[cfg(test)]
 mod session_task_stop_tests;

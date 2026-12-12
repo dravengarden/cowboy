@@ -162,7 +162,7 @@ export function webUrlArguments(args, publicHost = undefined) {
  */
 export function decide(
   input,
-  { managed = false, urlFetchConfined = false, mode, modeFile, mcpServers } = {},
+  { managed = false, executor = false, urlFetchConfined = false, mode, modeFile, mcpServers } = {},
 ) {
   let name;
   let args;
@@ -177,6 +177,12 @@ export function decide(
     args = parsed?.toolCall?.args;
   } catch {
     name = undefined;
+  }
+  if (executor && (!managed || mode === "direct-native") && name === "ask_question") {
+    return {
+      decision: "deny",
+      reason: "Stop and report STATUS: needs_context with the question for your planner.",
+    };
   }
   if (mode === "direct-native") {
     // Keep the standalone remote hook loadable without the direct-native runtime.
@@ -239,6 +245,7 @@ async function main() {
     const mode = process.env[HOOK_PROFILE_ENV];
     decision = decide(await readInput(process.stdin, mode === "direct-native"), {
       mode,
+      executor: process.env.COWBOY_HOOK_EXECUTOR === "executor-v1",
       modeFile: process.env.COWBOY_DIRECT_NATIVE_MODE_FILE,
       mcpServers: process.env.COWBOY_DIRECT_NATIVE_MCP_SERVERS,
       managed: hookManaged(process.env),

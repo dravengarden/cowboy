@@ -5,8 +5,16 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{AppState, Step, Store, advance, deliver_images, output_schema, result_value};
-use crate::core::ManagedTurn;
+use crate::core::{Hub, ManagedTurn, SessionMeta};
 use crate::managed_calls::lifecycle::{CallError, Record, State};
+use crate::store::agent_api_operations::peer_watches::PeerWatch;
+use crate::store::eval_facts::{
+    Family,
+    capture::{
+        self,
+        observations::{Delegation, Observation, SessionContext},
+    },
+};
 
 const CYBER_FLAG_PREFIX: &str = "This content was flagged for possible cybersecurity risk.";
 
@@ -147,9 +155,17 @@ fn apply_turn_outcome(next: &mut Record, code: &str, completion_error: Option<Ca
     }
 }
 
-pub(in crate::server::managed_calls) fn record(record: &Record) {
+pub(in crate::server::managed_calls) fn record(record: &Record, hub: &Hub) {
     if !record.state.terminal() {
         return;
+    }
+    if capture::enabled() {
+        let info = hub.session_info(&record.placement.parent_session_id);
+        capture_finished(
+            record,
+            info.as_ref().map(|info| &info.meta),
+            Observation::emit,
+        );
     }
     let result = record.result.as_ref();
     let usage = result.map(|result| &result["usage"]);
@@ -247,6 +263,162 @@ pub(in crate::server::managed_calls) fn record(record: &Record) {
         completed = record.state == State::Completed,
         "review finished"
     );
+}
+
+fn call_context(record: &Record, parent: Option<&SessionMeta>) -> SessionContext {
+    let mut context = parent.map_or_else(
+        || SessionContext::identified(&record.placement.parent_session_id),
+        SessionContext::from_meta,
+    );
+    let option = |key: &str| record.configuration.as_ref()?.get(key).cloned();
+    context.envelope.provider = Some(record.provider.clone());
+    context.envelope.provider_version = record.provider_version.clone();
+    context.envelope.account_id = record
+        .provider_account_id
+        .as_ref()
+        .map(|id| id.as_str().to_owned());
+    context.envelope.model = option("model");
+    context.envelope.effort = option("reasoning_effort").or_else(|| option("effort"));
+    context.envelope.machine_id = Some(record.placement.machine_id.clone());
+    context.workspace_id = Some(record.placement.workspace_id.clone());
+    context.provider_generation_digest = record.provider_generation_digest.clone();
+    context
+}
+
+fn capture_finished(
+    record: &Record,
+    parent: Option<&SessionMeta>,
+    mut emit: impl FnMut(Observation),
+) {
+    if !record.state.terminal() {
+        return;
+    }
+    let at = record.finished_at_ms.unwrap_or(record.updated_at_ms);
+    let context = call_context(record, parent);
+    let result = record.result.as_ref();
+    let usage = |key: &str| result?.get("usage")?.get(key)?.as_u64();
+    let structured = result
+        .filter(|_| record.purpose.is_review())
+        .and_then(|result| result.get("structured"));
+    let findings = structured.and_then(|value| value["findings"].as_array());
+    if let Some(observation) = (Delegation {
+        purpose: Some(record.purpose),
+        preset: record.preset.as_deref(),
+        risk: record
+            .labels
+            .get(crate::managed_calls::review::RISK)
+            .map(String::as_str),
+        state: Some(record.state.code()),
+        error_code: record.error.as_ref().map(|error| error.code.as_str()),
+        verdict: Some(
+            structured
+                .and_then(|value| value["verdict"].as_str())
+                .unwrap_or("none"),
+        ),
+        total_tokens: usage("total_tokens"),
+        uncached_input: usage("uncached_input_tokens"),
+        output: usage("output_tokens"),
+        wall_ms: record
+            .started_at_ms
+            .zip(record.finished_at_ms)
+            .map(|(started, finished)| finished.saturating_sub(started).max(0)),
+        findings: findings.map(Vec::len),
+    })
+    .observe("finished", Some(&record.call_id), at, context.clone())
+    {
+        emit(observation);
+    }
+    for (index, finding) in findings.into_iter().flatten().enumerate() {
+        if let Some(observation) =
+            finding_fact(&record.call_id, context.clone(), at, index, finding)
+        {
+            emit(observation);
+        }
+    }
+}
+
+fn finding_fact(
+    call_id: &str,
+    context: SessionContext,
+    at: i64,
+    index: usize,
+    finding: &Value,
+) -> Option<Observation> {
+    let severity = finding.get("severity")?.as_str()?;
+    let mut observation = Observation::new(Family::ReviewFinding, at, &(call_id, index), context)?;
+    let path = finding["file"].as_str().filter(|path| !path.is_empty());
+    let line_start = finding["line_start"].as_i64().filter(|&line| line > 0);
+    let line_end = finding["line_end"]
+        .as_i64()
+        .filter(|end| line_start.is_some_and(|start| *end >= start));
+    observation.dim("severity", severity);
+    observation.boolean("has_location", path.is_some());
+    observation.finding_path(path);
+    observation.measure("line_start", line_start);
+    observation.measure("line_end", line_end);
+    Some(observation)
+}
+
+/// Legacy executor watches finish at the peer notice settlement. Use the
+/// target and original prompt as the stable delegation identity.
+pub(in crate::server) fn record_executor(
+    hub: &Hub,
+    watch: &PeerWatch,
+    provider: &str,
+    preset: Option<&str>,
+    outcome: &str,
+    detail: Option<&str>,
+    usage: Option<crate::agent_model::TurnUsage>,
+) {
+    tracing::info!(
+        event_name = signal_codes::SignalCode::CowboyDelegationFinished.as_str(),
+        provider,
+        preset = preset.unwrap_or(""),
+        outcome,
+        detail,
+        usage_measured = usage.is_some(),
+        total_tokens = usage.map(|usage| usage.total_tokens),
+        input_tokens = usage.map(|usage| usage.input_tokens),
+        cached_input_tokens = usage.and_then(|usage| usage.cached_input_tokens),
+        uncached_input_tokens = usage.and_then(|usage| usage.uncached_input_tokens),
+        output_tokens = usage.map(|usage| usage.output_tokens),
+        reasoning_tokens = usage.and_then(|usage| usage.reasoning_tokens),
+        "executor finished"
+    );
+    if !capture::enabled() {
+        return;
+    }
+    let context = hub
+        .session_info(&watch.sender)
+        .map_or_else(
+            || SessionContext::identified(&watch.sender),
+            |info| SessionContext::from_meta(&info.meta),
+        )
+        .target_provider(provider);
+    let state = match outcome {
+        "finished" | "ended" => "completed",
+        "refused" => "refused",
+        "withdrawn" => "cancelled",
+        _ => "failed",
+    };
+    let observation = Delegation {
+        preset,
+        state: Some(state),
+        error_code: (outcome == "refused").then_some("refusal"),
+        total_tokens: usage.map(|usage| usage.total_tokens),
+        uncached_input: usage.and_then(|usage| usage.uncached_input_tokens),
+        output: usage.map(|usage| usage.output_tokens),
+        ..Delegation::default()
+    }
+    .observe(
+        "finished",
+        Some(&(&watch.target, &watch.prompt)),
+        chrono::Utc::now().timestamp_millis(),
+        context,
+    );
+    if let Some(observation) = observation {
+        observation.emit();
+    }
 }
 
 /// Queue the parent's opted-in completion notice. A parent that is gone or
@@ -376,6 +548,82 @@ mod tests {
         .unwrap()
     }
 
+    #[tokio::test]
+    async fn managed_call_outcome_persists_finished_and_review_findings_with_deterministic_ids() {
+        use crate::store::eval_facts::{EvalFact, EvalLane, EvalsMode, capture::EvalCapture};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::connect("sqlite::memory:", dir.path().into())
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        store.set_evals_mode(EvalsMode::Monitor);
+        let capture = EvalCapture::new(store.clone(), EvalsMode::Monitor);
+        let mut call = call(Purpose::Review);
+        capture_finished(&call, None, |_| {
+            panic!("an in-flight call has no terminal facts")
+        });
+
+        call.state = State::Completed;
+        call.finished_at_ms = Some(8);
+        call.result = Some(json!({
+            "usage": {"total_tokens": 22, "output_tokens": 7},
+            "structured": {
+                "verdict": "needs-attention",
+                "findings": [
+                    {"severity": "high", "file": "private/file.rs", "line_start": 9, "line_end": 12, "body": "private prose"},
+                    {"severity": "new-severity", "file": "", "line_start": 0, "line_end": 0}
+                ]
+            }
+        }));
+        let expected = [
+            EvalFact::new(
+                Family::Delegation,
+                EvalLane::Capture,
+                8,
+                &("call-1", "finished"),
+            )
+            .unwrap(),
+            EvalFact::new(Family::ReviewFinding, EvalLane::Capture, 8, &("call-1", 0)).unwrap(),
+            EvalFact::new(Family::ReviewFinding, EvalLane::Capture, 8, &("call-1", 1)).unwrap(),
+        ];
+        for updated in [8, 9] {
+            call.updated_at_ms = updated;
+            let mut index = 0;
+            capture_finished(&call, None, |item| {
+                let fact = item.as_fact();
+                assert_eq!(fact.fact_id, expected[index].fact_id);
+                assert_eq!(fact.observed_at_ms, 8);
+                match index {
+                    0 => {
+                        assert_eq!(fact.dims["verdict"], "needs-attention");
+                        assert_eq!(fact.measures["total_tokens"], 22);
+                        assert!(!fact.measures.contains_key("uncached_input"));
+                    }
+                    1 => {
+                        assert_eq!(fact.dims["has_location"], true);
+                        assert_eq!(fact.measures["line_start"], 9);
+                        assert!(!format!("{fact:?}").contains("private"));
+                    }
+                    2 => {
+                        assert_eq!(fact.dims["severity"], "other");
+                        assert_eq!(fact.dims["has_location"], false);
+                        assert!(fact.measures.is_empty());
+                    }
+                    _ => panic!("unexpected extra fact"),
+                }
+                capture.emit_observation(item);
+                index += 1;
+            });
+            assert_eq!(index, expected.len());
+        }
+        capture.flush().await;
+        let ledger = store.eval_health_counts(0).await.unwrap();
+        assert_eq!(ledger.facts[&Family::Delegation], 1);
+        assert_eq!(ledger.facts[&Family::ReviewFinding], 2);
+        assert_eq!(capture.counts().dropped, 0);
+    }
+
     #[test]
     fn managed_calls_classify_cyber_flags_before_completion_errors() {
         let text = format!("  {CYBER_FLAG_PREFIX}\nFurther details.  ");
@@ -474,6 +722,7 @@ mod tests {
     #[test]
     fn managed_calls_emit_one_finished_event_per_terminal_purpose() {
         static EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let hub = Hub::new();
         tracing::subscriber::with_default(FinishedEvents(&EVENTS), || {
             for purpose in [
                 Purpose::Analysis,
@@ -483,12 +732,12 @@ mod tests {
                 Purpose::ImageEdit,
             ] {
                 let mut call = call(purpose);
-                record(&call);
+                record(&call, &hub);
                 assert!(EVENTS.lock().unwrap().is_empty());
                 for state in [State::Completed, State::Failed, State::Cancelled] {
                     call.state = state;
                     call.finished_at_ms = Some(3);
-                    record(&call);
+                    record(&call, &hub);
                     let mut expected = vec!["cowboy.call.finished"];
                     if purpose.is_review() {
                         expected.push("cowboy.review.finished");

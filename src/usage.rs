@@ -30,6 +30,7 @@ use crate::model::SessionMeta;
 use crate::plugin_host::PluginUsageSpec;
 use crate::plugin_process::run_plugin_command;
 
+pub mod eval_snapshots;
 mod execution;
 pub mod limiter;
 pub mod native;
@@ -37,7 +38,6 @@ mod reset;
 use reset::consume_plugin_reset;
 pub use reset::{ResetError, ResetReservation, ResetResult, ResetSchedule, parse_reset_response};
 pub mod portable;
-
 pub const AUTO_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_mins(5);
 // All collection entry points share the same budget, including failed attempts.
 const MANUAL_REFRESH_COOLDOWN: std::time::Duration = AUTO_REFRESH_INTERVAL;
@@ -361,7 +361,8 @@ impl UsageService {
                 host.usage.as_ref().is_some_and(|usage| match operation {
                     PluginHostOperation::ExportTelemetry
                     | PluginHostOperation::ExportOtlp
-                    | PluginHostOperation::RenewCredential => false,
+                    | PluginHostOperation::RenewCredential
+                    | PluginHostOperation::TranslateBlocks => false,
                     PluginHostOperation::CollectUsage => !usage.collector_argv.is_empty(),
                     PluginHostOperation::ResetUsage => !usage.reset_argv.is_empty(),
                     PluginHostOperation::DecorateActivity => {
@@ -685,6 +686,7 @@ impl UsageService {
             let mut snapshot = self.snapshot.lock().await;
             align_snapshot_bindings(&mut snapshot, &bindings);
             reconcile_provider_attempt(&mut snapshot, attempt, completed_at_ms, &bindings);
+            eval_snapshots::legacy(self.store.as_ref(), &snapshot, &binding.account, outcome);
             if let Some(refresh) = snapshot
                 .providers
                 .iter_mut()

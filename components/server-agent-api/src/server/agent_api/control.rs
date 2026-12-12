@@ -773,6 +773,11 @@ fn diagnostics_route(
             "/api/upgrades/overview",
             get(web::api_upgrade_overview),
         ),
+        "evals.health" => (
+            "GET",
+            "/api/evals/health",
+            get(web::evals::health::api_evals_health),
+        ),
         "diagnostics.observability_overview" => (
             "GET",
             "/api/observability/overview",

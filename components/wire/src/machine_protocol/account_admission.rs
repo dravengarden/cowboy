@@ -121,6 +121,10 @@ impl super::MachineCommand {
                 &request.plugin_id,
                 &request.account_id,
             )),
+            C::TranslatePortableBlocks { request, .. } => Some(SerializedAccount::new(
+                &request.plugin_id,
+                &request.account_id,
+            )),
             C::NativeLogout { logout, .. } => Some(SerializedAccount::new(
                 &logout.provider_id,
                 &logout.account_id,

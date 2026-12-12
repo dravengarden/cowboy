@@ -565,9 +565,12 @@ async fn start_new_watch(
     mut receipt: Value,
 ) -> Value {
     let deadline = DeadlineClock::now() + MAX_WATCH;
-    let registration = gate::register(state, wait.take_delegation_reservation(), || {
-        registry::Registration::new(Arc::clone(state), slot, &watch)
-    });
+    let registration = gate::register(
+        state,
+        &watch.record,
+        wait.take_delegation_reservation(),
+        || registry::Registration::new(Arc::clone(state), slot, &watch),
+    );
     if let Some(store) = &state.store {
         recovery::persist(store, &watch.record).await;
     }
@@ -1297,7 +1300,15 @@ async fn completion(
         result["turn_facts"] = json!({"tool_calls": turn.tool_calls});
     }
     if let Some((provider, setting)) = delegated {
-        executor_finished(&provider, &setting, code, detail, summary);
+        managed_calls::record_executor(
+            &state.hub,
+            record,
+            &provider,
+            setting["preset"].as_str(),
+            code,
+            detail,
+            summary.and_then(|turn| turn.usage),
+        );
     }
     let terminal = if let Some(detail) = detail {
         Terminal::refused(key, text, detail)
@@ -1319,33 +1330,6 @@ fn refusal_guidance(paused_until: Option<i64>) -> String {
         next.push_str(&format!(" Repeated refusals paused policy delegation for this parent until {until} (24 hours from the latest refusal)."));
     }
     next
-}
-
-/// Count-only telemetry, with the usage of this exact watched turn (including
-/// a cold/recovered turn), never a later session total or its prompt.
-fn executor_finished(
-    provider: &str,
-    setting: &Value,
-    outcome: &str,
-    detail: Option<&str>,
-    summary: Option<&TurnSummary>,
-) {
-    let usage = summary.and_then(|turn| turn.usage);
-    tracing::info!(
-        event_name = signal_codes::SignalCode::CowboyDelegationFinished.as_str(),
-        provider,
-        preset = setting["preset"].as_str().unwrap_or(""),
-        outcome,
-        detail,
-        usage_measured = usage.is_some(),
-        total_tokens = usage.map(|usage| usage.total_tokens),
-        input_tokens = usage.map(|usage| usage.input_tokens),
-        cached_input_tokens = usage.and_then(|usage| usage.cached_input_tokens),
-        uncached_input_tokens = usage.and_then(|usage| usage.uncached_input_tokens),
-        output_tokens = usage.map(|usage| usage.output_tokens),
-        reasoning_tokens = usage.and_then(|usage| usage.reasoning_tokens),
-        "executor finished"
-    );
 }
 
 /// The target's title for a notice, or `None` when the notice must not be

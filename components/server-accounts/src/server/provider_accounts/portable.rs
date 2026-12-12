@@ -212,6 +212,7 @@ pub async fn commit(
             owner,
             account_id,
             Use::Commit,
+            crate::store::provider_accounts::portable::PortableCall::Vault,
             |current| current.provider_id == account.provider_id,
             || {
                 committed =

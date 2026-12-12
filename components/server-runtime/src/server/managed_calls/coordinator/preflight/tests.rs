@@ -13,6 +13,7 @@ struct Fixture {
     _dir: tempfile::TempDir,
     store: Store,
     ledger: Ledger,
+    parent: SessionMeta,
     control: MachineControl,
     connection: ConnectionToken,
     commands: mpsc::UnboundedReceiver<MachineCommand>,
@@ -55,6 +56,7 @@ impl Fixture {
             _dir: dir,
             store,
             ledger,
+            parent,
             control,
             connection,
             commands,
@@ -71,6 +73,7 @@ impl Fixture {
     async fn submit(&self, request: &Request) -> Result<Record, AdmitError> {
         admit(
             &self.control,
+            &self.parent,
             &self.ledger,
             "codex",
             request,
@@ -88,6 +91,7 @@ impl Fixture {
         let choice = Self::choice();
         let submission = admit(
             &self.control,
+            &self.parent,
             &self.ledger,
             "codex",
             request,

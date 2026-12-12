@@ -38,6 +38,7 @@ use sqlx::postgres::{PgPool, PgPoolOptions};
 
 mod observed_sql;
 use observed_sql as sql;
+pub use observed_sql::SqliteExecutionScope;
 pub mod account_controls;
 pub mod account_reset_schedules;
 pub use account_reset_schedules::AccountResetSchedule;
@@ -55,6 +56,8 @@ mod core_security;
 pub mod doc_translation_cache;
 pub use doc_translation_cache::{DocTranslationCacheEntry, DocTranslationCacheStats};
 pub mod draft_documents;
+pub mod eval_facts;
+pub use eval_facts::events_map::sources as eval_sources;
 pub mod experiments;
 pub mod in_flight_prompts;
 pub use in_flight_prompts::{
@@ -491,7 +494,7 @@ pub struct LoadedSession {
 pub struct Store {
     backend: StorageBackend,
     passkey_storage: std::sync::Arc<crate::core_passkeys::PasskeyBinding>,
-    observed_storage_metrics: std::sync::Arc<tokio::sync::Mutex<Option<ObservedStorageMetrics>>>,
+    observed_storage_metrics: std::sync::Arc<eval_facts::StoreObservation>,
 }
 
 /// How long a storage gauge observation is reused. Counting every event row
@@ -1324,11 +1327,21 @@ impl Store {
         } else {
             anyhow::bail!("unsupported database URL scheme")
         };
-        Ok(Self {
-            backend,
-            passkey_storage: std::sync::Arc::default(),
-            observed_storage_metrics: std::sync::Arc::default(),
-        })
+        Self::with_eval_ledger(backend).await
+    }
+
+    /// Serving persistence isolation applies only to the writable file Store.
+    pub fn has_writable_sqlite_file(&self) -> bool {
+        matches!(&self.backend, StorageBackend::Sqlite(db) if db.reservations.is_some())
+    }
+
+    /// Stable backend label for health and diagnostics responses.
+    #[must_use]
+    pub fn backend_name(&self) -> &'static str {
+        match &self.backend {
+            StorageBackend::Postgres(_) => "postgres",
+            StorageBackend::Sqlite(_) => "sqlite",
+        }
     }
 
     pub async fn attach_passkey_storage(
@@ -1347,6 +1360,7 @@ impl Store {
 
     pub async fn migrate(&self) -> Result<()> {
         dispatch_storage!(self, migrate())?;
+        self.migrate_eval_ledger().await?;
         self.reconcile_session_agents().await?;
         memory_settings_migration::run(self).await
     }
@@ -1761,7 +1775,8 @@ impl Store {
         events: &[Envelope],
         highwaters: &HashMap<String, u64>,
     ) -> Result<()> {
-        dispatch_storage!(self, upsert_event_batch(events, highwaters, &[], &[]))
+        self.upsert_event_batch_with_anchors(events, highwaters, &[], &[])
+            .await
     }
 
     /// [`Self::upsert_event_batch`] plus the durable anchors of new subagent and
@@ -1776,11 +1791,15 @@ impl Store {
         dispatch_storage!(
             self,
             upsert_event_batch(events, highwaters, anchors, occurrences)
-        )
+        )?;
+        eval_sources::mark_session_dirty(self, events);
+        Ok(())
     }
 
     pub async fn clear_events(&self, session_id: &str, calls_before_ms: i64) -> Result<()> {
-        dispatch_storage!(self, clear_events(session_id, calls_before_ms))
+        self.clear_conversation(session_id, calls_before_ms, None, None, None)
+            .await
+            .map(|_| ())
     }
 
     pub fn artifact_path(&self, name: &str) -> Option<std::path::PathBuf> {
@@ -1823,15 +1842,6 @@ impl Store {
 
     pub async fn delete_session(&self, session_id: &str) -> Result<()> {
         dispatch_storage!(self, delete_session(session_id))
-    }
-
-    pub async fn purge_deleted(&self, retention_days: i64) -> Result<u64> {
-        self.purge_prompt_dispatches_for_expired_sessions(retention_days)
-            .await?;
-        let purged = dispatch_storage!(self, purge_deleted(retention_days))?;
-        self.purge_orphaned_prompt_dispatches(prompt_dispatches::ORPHAN_GRACE_MS)
-            .await?;
-        Ok(purged)
     }
 
     /// Hand free database pages back to the filesystem after a purge. Only
@@ -1902,7 +1912,7 @@ impl Store {
     /// `storage_metrics` for monitoring gauges: concurrent callers share one
     /// observation that is at most `STORAGE_METRICS_MAX_AGE` old.
     pub async fn observed_storage_metrics(&self) -> Result<(i64, i64, i64)> {
-        let mut observed = self.observed_storage_metrics.lock().await;
+        let mut observed = self.observed_storage_metrics.metrics.lock().await;
         if let Some(cached) = *observed
             && cached.at.elapsed() < STORAGE_METRICS_MAX_AGE
         {
@@ -5930,13 +5940,6 @@ impl PostgresStorage {
         Ok(())
     }
 
-    /// Delete one session's durable transcript while preserving its metadata
-    /// and monotonic `next_seq` watermark.
-    pub async fn clear_events(&self, session_id: &str, calls_before_ms: i64) -> Result<()> {
-        self.clear_conversation(session_id, calls_before_ms, None)
-            .await
-    }
-
     pub fn artifact_path(&self, name: &str) -> Option<std::path::PathBuf> {
         self.artifacts.path(name)
     }
@@ -6243,10 +6246,6 @@ impl PostgresStorage {
     #[allow(clippy::unused_self)]
     pub fn reclaim_free_pages(&self) -> impl std::future::Future<Output = Result<u64>> {
         std::future::ready(Ok(0))
-    }
-
-    pub async fn purge_deleted(&self, retention_days: i64) -> Result<u64> {
-        session_lineage::purge_deleted_pg(self, retention_days).await
     }
 
     /// Insert an incident idempotently. Raw evidence is retained in local logs;

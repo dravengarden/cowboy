@@ -30,6 +30,7 @@ use crate::plugin_storage::{PluginNamespace, PluginStorage};
 use crate::first_party_sources::{BUNDLED_HOSTS, BundledHost};
 
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // Independent signed declaration claims of one release.
 pub struct ActivatedHostPlugin {
     pub id: String,
     /// Exact outer Plugin identity for a trusted release. Source-bundled
@@ -56,6 +57,9 @@ pub struct ActivatedHostPlugin {
     pub refresh_free_reset: bool,
     /// Its collector declares an idle renewal (`"idle_renewal"`).
     pub idle_renewal: bool,
+    /// Its collector declares a refresh-free document translation turn
+    /// (`"translation": "ephemeral_turn"`).
+    pub refresh_free_translation: bool,
 }
 
 /// Least-privilege projection served to Cowboy Web.
@@ -629,6 +633,7 @@ fn build_activated_host(
         refresh_free_collector: refresh.usage,
         refresh_free_reset: refresh.reset,
         idle_renewal: refresh.renewal,
+        refresh_free_translation: refresh.translation,
     })
 }
 
@@ -897,6 +902,7 @@ mod tests {
             refresh_free_collector: false,
             refresh_free_reset: false,
             idle_renewal: false,
+            refresh_free_translation: false,
         };
         let grok = ActivatedHostPlugin {
             id: "grok".to_owned(),
@@ -915,6 +921,7 @@ mod tests {
             refresh_free_collector: false,
             refresh_free_reset: false,
             idle_renewal: false,
+            refresh_free_translation: false,
         };
         assert!(login.public_auth_surface());
         assert!(!grok.public_auth_surface());
@@ -1014,6 +1021,7 @@ mod tests {
             refresh_free_collector: false,
             refresh_free_reset: false,
             idle_renewal: false,
+            refresh_free_translation: false,
         };
 
         let public = serde_json::to_value(host.public_descriptor(true)).expect("public descriptor");

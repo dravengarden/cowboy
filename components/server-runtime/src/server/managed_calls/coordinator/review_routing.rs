@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use super::super::super::{AppState, agent_tools, background_tasks::CallOrigin, provider_accounts};
-use super::super::selection;
+use super::super::selection::{self, ReviewAdmission};
 use super::error;
 use crate::managed_calls::Purpose;
 use crate::managed_calls::service::Ledger;
@@ -16,6 +16,18 @@ pub(super) struct CallAdmissionCtx<'a> {
     pub origin: &'a CallOrigin,
     pub requested: &'a str,
     pub ask: bool,
+    pub call_id: String,
+}
+
+impl<'a> CallAdmissionCtx<'a> {
+    pub(super) fn new(origin: &'a CallOrigin, requested: &'a str, ask: bool) -> Self {
+        Self {
+            origin,
+            requested,
+            ask,
+            call_id: cowboy::model::short_id::mint_m("call"),
+        }
+    }
 }
 
 /// Cached quota evidence for review selection: each named default account's
@@ -353,7 +365,11 @@ async fn route_review_continuation(
         preference,
         (previous.preset.as_deref(), task.is_some(), counts),
         same_vendor,
-        config,
+        ReviewAdmission {
+            config,
+            parent: Some(meta),
+            call_id: Some(&ctx.call_id),
+        },
     )?;
     if ui_approval_path && let Some(child_preset) = previous.preset.as_deref() {
         super::astra_gate::admit_review_astra_max(
@@ -422,7 +438,11 @@ async fn route_review(
         caller.0,
         preset,
         counts,
-        config,
+        ReviewAdmission {
+            config,
+            parent: Some(meta),
+            call_id: Some(&ctx.call_id),
+        },
     )?;
     let ui_approval_path = ctx.ask || matches!(ctx.origin, CallOrigin::Gateway);
     if let Some(explicit) = preset {
@@ -464,7 +484,11 @@ async fn route_review(
         preset,
         caller,
         quota,
-        config,
+        ReviewAdmission {
+            config,
+            parent: Some(meta),
+            call_id: Some(&ctx.call_id),
+        },
     )?;
     if preset.is_none() {
         super::fable_gate::admit_review_fable(
