@@ -204,7 +204,7 @@
     },
     "cowboy-antigravity-acp": {
       "kind": "node_npm",
-      "version": "1.0.77",
+      "version": "1.0.78",
       "package_dir": "packages/antigravity-acp",
       "script": "cowboy-launch.mjs",
       "launcher": "packages/antigravity-acp/launch.mjs",
@@ -225,6 +225,7 @@
         "facade-tools.mjs",
         "hook.mjs",
         "managed.mjs",
+        "mcp-call.mjs",
         "managed-output.mjs",
         "memory.mjs",
         "plan-gate.mjs",

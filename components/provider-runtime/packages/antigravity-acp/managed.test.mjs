@@ -197,7 +197,7 @@ function packagedHook(t) {
   for (const directory of ["bin", "proxy/app", "proxy/runtime"]) {
     mkdirSync(join(base, directory), { recursive: true });
   }
-  for (const file of ["hook.mjs", "managed.mjs"]) {
+  for (const file of ["hook.mjs", "managed.mjs", "mcp-call.mjs"]) {
     copyFileSync(join(here, file), join(base, "proxy/app", file));
   }
   symlinkSync(process.execPath, join(base, "proxy/runtime/node"));
@@ -282,4 +282,26 @@ test("managed continue flag requires the managed profile and refuses unknown ver
       managedArguments(["--cowboy-managed-profile=read-only-v1", "--cowboy-managed-continue=v2"]),
     /Unsupported Matrix managed continue/,
   );
+});
+
+// agy 1.5.25+ lets a tool call through when its PreToolUse hook cannot run,
+// so a module the hook imports but the package omits would open the gate.
+test("every module the hook imports statically ships with the package", () => {
+  const lock = JSON.parse(readFileSync(join(here, "..", "..", "lock.json"), "utf8"));
+  const find = (value) => {
+    if (value === null || typeof value !== "object") return undefined;
+    if (value["cowboy-antigravity-acp"]) return value["cowboy-antigravity-acp"];
+    for (const child of Object.values(value)) {
+      const found = find(child);
+      if (found) return found;
+    }
+  };
+  const files = new Set(find(lock).files);
+  const imports = [
+    ...readFileSync(join(here, "hook.mjs"), "utf8").matchAll(
+      /^import[^;]*?from "\.\/([^"]+)";/gmsu,
+    ),
+  ].map((match) => match[1]);
+  assert.ok(imports.includes("managed.mjs") && imports.includes("mcp-call.mjs"), imports.join());
+  for (const file of ["hook.mjs", ...imports]) assert.ok(files.has(file), file);
 });

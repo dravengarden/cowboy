@@ -98,6 +98,13 @@ import {
   parseCommandReply,
 } from "./background-command-invocations.mjs";
 
+/** MCP tool `_meta` asking agy 1.5.26+ to load a tool eagerly, so the model
+ *  calls it by its exact `mcp_<server>_<tool>` name. */
+export const ALWAYS_LOAD_META = "antigravity/alwaysLoad";
+export function alwaysLoad(tool) {
+  return { ...tool, _meta: { ...(tool?._meta ?? {}), [ALWAYS_LOAD_META]: true } };
+}
+
 /** The worker endpoint's own request recording an uncertain effect the
  * facade detected (`src/worker_execution/ledger.rs`); never forwarded. */
 export const UNCERTAIN_REPORT = "cowboy/uncertainEffect";
@@ -4458,7 +4465,10 @@ export function serveMcp(stream, facade, sessionOf, policyOf = () => undefined) 
         return;
       }
       if (method === "tools/list") {
-        await commitFor(entry, id, () => ({ result: { tools: facade.tools(policyOf()) } }));
+        // agy 1.5.26+ otherwise hides these tools behind `call_mcp_tool`.
+        await commitFor(entry, id, () => ({
+          result: { tools: facade.tools(policyOf()).map(alwaysLoad) },
+        }));
         return;
       }
       if (method === "tools/call") {

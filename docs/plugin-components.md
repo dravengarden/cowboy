@@ -83,6 +83,17 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Component release 3.239.0 records provider-runtime 1.3.103 with
+`cowboy-antigravity-acp` 1.0.78. agy 1.5.29 ignores the session
+`forceAllToolsEager` opt-in and still reaches MCP tools through
+`call_mcp_tool`, which split execution's `PreToolUse` gate refused (Hawk
+canary of Antigravity 0.2.112). The hook, the proxy's permission layer and tool
+provenance now resolve `call_mcp_tool` to `mcp_<ServerName>_<ToolName>` and
+apply exactly that name's rule in every mode, denying unresolvable calls; the
+facade marks its tools `antigravity/alwaysLoad`. Antigravity 0.2.113 pins it;
+the other Plugins pinning provider-runtime advance one patch version with
+unchanged runtime bytes (claude-code 3.20.158, claude-deepseek 3.1.171, codex 3.7.1, codex-deepseek 3.1.170, deepseek-harness 1.0.127, grok 3.2.112, matrix-pi-deepseek 0.1.17, matrix-pi-openai 0.1.13).
+
 Component release 3.238.0 records provider-runtime 1.3.102: `google-antigravity-cli`
 1.5.29 (GitHub release archives for linux-x86_64, linux-aarch64 and
 macos-aarch64, SHA-256 matching the published asset digests) and

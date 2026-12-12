@@ -318,6 +318,14 @@ remains required:
   must show an ordinary built-in (`read_file`) still denied.
 - The proxy keeps refusing `initialize` unless `hooks.json` has Cowboy's gate
   shape, and every `session/request_permission` for a non-facade tool.
+- agy 1.5.26+ also loads client MCP tools lazily through `call_mcp_tool`
+  (`{ServerName, ToolName, Arguments}`); a session `_meta` opt-in proved
+  ineffective on 1.5.29. The hook, the proxy's permission layer and tool
+  provenance resolve such a call to `mcp_<ServerName>_<ToolName>` and apply
+  exactly the rule for that name in split, managed, plan and writable modes;
+  an unresolvable call is denied. The facade marks its tools
+  `antigravity/alwaysLoad`. Every module the hook imports must ship in the
+  package, since a hook that cannot load now fails open.
 - The residual risk is a read-only built-in running inside the account's
   own credential boundary when the hook process itself fails; Goal 3 no
   longer holds in that case. Cross-account and cross-Provider isolation are

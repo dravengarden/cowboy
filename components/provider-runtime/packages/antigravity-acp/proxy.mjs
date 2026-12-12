@@ -95,6 +95,7 @@ import {
   planToolPolicy,
   stripFacadePrefix,
 } from "./plan-gate.mjs";
+import { resolveMcpCall } from "./mcp-call.mjs";
 import { Subagents } from "./subagents.mjs";
 import { parseWorkflowTurnHeader } from "./workflow-durable.mjs";
 
@@ -823,6 +824,8 @@ export class AcpProxy {
    */
   allows(name, sessionId, args) {
     if (this.managed === undefined) return false;
+    // A lazy `call_mcp_tool` is judged as the tool it invokes (mcp-call.mjs).
+    ({ name, args } = resolveMcpCall(name, args));
     if (this.directNative) {
       const writable =
         !isPlanEffectiveMode(this.effectiveMode(sessionId)) &&
@@ -3961,13 +3964,16 @@ export class AcpProxy {
       // for any tool outside the allow-list is rejected here, never shown; so
       // is a managed child's request for any session but its own.
       const name = asked.params?.toolCall?.name;
+      const call = resolveMcpCall(name, asked.params?.toolCall?.rawInput);
       // A subagent that was stopped or answered asks for nothing more.
       const ended =
         this.subagents.owns(asked.params?.sessionId) &&
         !this.subagents.active(asked.params.sessionId);
       if (
         !this.directNative &&
-        (!this.allows(name) || this.foreignSession(asked.params) || ended)
+        (!this.allows(call.name, undefined, call.args) ||
+          this.foreignSession(asked.params) ||
+          ended)
       ) {
         return this.rejectPermission(id, asked, `rejected permission for ${String(name)}`);
       }
@@ -3981,15 +3987,11 @@ export class AcpProxy {
       }
       const mode = this.effectiveMode(sessionId);
       const inPlan = isPlanEffectiveMode(mode);
-      const toolName = stripFacadePrefix(name);
+      const toolName = stripFacadePrefix(call.name);
       const policy =
         toolName === undefined
           ? undefined
-          : planToolPolicy(
-              toolName,
-              asked.params?.toolCall?.rawInput,
-              this.facade?.extensions?.route?.(toolName),
-            );
+          : planToolPolicy(toolName, call.args, this.facade?.extensions?.route?.(toolName));
       const isWeb = WEB_TOOLS.includes(name);
       const options = Array.isArray(asked.params?.options) ? asked.params.options : [];
       // A managed call has nobody to ask: its read tools run, nothing else.
