@@ -11,10 +11,10 @@ Drop-When: Cowboy consumes a standard ACP background terminal inventory in place
 Tests: src/__tests__/CodexACPAgent/cowboy-background-tasks.test.ts
 
 diff --git a/src/CodexAcpServer.ts b/src/CodexAcpServer.ts
-index a30bd4523db6edb33f493688e21f2e665fa9dd11..35b5f5ac8b6957fc7fc7346a16f404a95c8a9585 100644
+index db1c7a22b12f716c19d0fc45b90393c60c7a482d..9e334abf401765eed688f8505d6c1f6d0f4fdc07 100644
 --- a/src/CodexAcpServer.ts
 +++ b/src/CodexAcpServer.ts
-@@ -1761,7 +1761,7 @@ export class CodexAcpServer {
+@@ -1821,7 +1821,7 @@ export class CodexAcpServer {
  
      private createAsyncTasks(sessionId: string): CodexBackgroundTasks {
          const existing = this.sessions.get(sessionId)?.asyncTasks;
@@ -23,7 +23,7 @@ index a30bd4523db6edb33f493688e21f2e665fa9dd11..35b5f5ac8b6957fc7fc7346a16f404a9
          return new CodexBackgroundTasks(
              this.protocolVersion === 1 && clientSupportsAirCapability(this.clientCapabilities, AIR_ASYNC_TASKS_KEY),
              sessionId,
-@@ -1769,6 +1769,8 @@ export class CodexAcpServer {
+@@ -1829,6 +1829,8 @@ export class CodexAcpServer {
              new ACPSessionConnection(this.connection, sessionId),
              this.protocolVersion === 2,
              this.usesStandardSubagents(),
@@ -32,7 +32,7 @@ index a30bd4523db6edb33f493688e21f2e665fa9dd11..35b5f5ac8b6957fc7fc7346a16f404a9
          );
      }
  
-@@ -1937,8 +1939,11 @@ export class CodexAcpServer {
+@@ -2003,8 +2005,11 @@ export class CodexAcpServer {
          event: ServerNotification,
          eventHandler: CodexEventHandler,
      ): Promise<void> {
@@ -212,21 +212,21 @@ index 0000000000000000000000000000000000000000..bcda650f3f3b8ab0310783cc85d8116b
 +    });
 +});
 diff --git a/src/async-tasks/CodexBackgroundTasks.ts b/src/async-tasks/CodexBackgroundTasks.ts
-index d1a4f836dea09dd8d32c77cb4085ad8e1fa498b7..dac41940c81489e75146526c798e37f075d5aa24 100644
+index 600efb6c484bc82ad21f478ce2761b3ea779f8e3..fc421c7cd6b9640a034894a129af1079fa55c50b 100644
 --- a/src/async-tasks/CodexBackgroundTasks.ts
 +++ b/src/async-tasks/CodexBackgroundTasks.ts
-@@ -2,6 +2,7 @@ import type {ServerNotification} from "../app-server";
- import type {ThreadItem} from "../app-server/v2";
+@@ -1,6 +1,7 @@
+ import type {ServerNotification} from "../app-server";
  import type {ACPSessionConnection} from "../ACPSessionConnection";
  import type {CodexAppServerClient} from "../CodexAppServerClient";
 +import {isThreadNotFoundError, isThreadNotLoadedError} from "../CodexThreadErrors";
  import {stripShellPrefix} from "../CommandUtils";
  import {isAbsoluteProtocolPath} from "../PathUtils";
  import {
-@@ -47,8 +48,9 @@ type TerminalSnapshot = {
- };
+@@ -43,8 +44,9 @@ type PendingSync = {
  
  const LIVE_POLL_MS = 1_000;
+ const MAX_INVENTORY_RETRY_MS = 30_000;
 +const COWBOY_POLL_MS = 15_000;
  
 -/** One runtime inventory for the AIR extension and the ACP v2 display terminals. */
@@ -234,16 +234,16 @@ index d1a4f836dea09dd8d32c77cb4085ad8e1fa498b7..dac41940c81489e75146526c798e37f0
  export class CodexBackgroundTasks {
      /** The live tasks. A task leaves the map when it ends, so the map holds only the running commands. */
      private readonly tasks = new Map<string, Task>();
-@@ -58,6 +60,8 @@ export class CodexBackgroundTasks {
-      */
+@@ -55,6 +57,8 @@ export class CodexBackgroundTasks {
      private readonly ended = new Map<string, string>();
      private readonly syncs = new Map<string, PendingSync>();
+     private readonly unverifiedInventories = new Map<string, string>();
 +    private readonly cowboyCounts = new Map<string, number>();
 +    private cowboyCount = 0;
      private appServerGeneration = 0;
      private appServerQueriesEnabled = true;
      private disposed = false;
-@@ -70,6 +74,7 @@ export class CodexBackgroundTasks {
+@@ -67,6 +71,7 @@ export class CodexBackgroundTasks {
          private readonly session: ACPSessionConnection,
          private readonly standard = false,
          private readonly standardChildren = false,
@@ -251,7 +251,7 @@ index d1a4f836dea09dd8d32c77cb4085ad8e1fa498b7..dac41940c81489e75146526c798e37f0
      ) {}
  
      async handleNotification(
-@@ -136,7 +141,7 @@ export class CodexBackgroundTasks {
+@@ -121,7 +126,7 @@ export class CodexBackgroundTasks {
          try {
              await this.sync(threadId, sessionId, discover);
          } catch (error) {
@@ -260,7 +260,7 @@ index d1a4f836dea09dd8d32c77cb4085ad8e1fa498b7..dac41940c81489e75146526c798e37f0
          }
      }
  
-@@ -177,6 +182,11 @@ export class CodexBackgroundTasks {
+@@ -165,6 +170,11 @@ export class CodexBackgroundTasks {
      }
  
      async finishAll(state: TerminalState): Promise<void> {
@@ -272,20 +272,20 @@ index d1a4f836dea09dd8d32c77cb4085ad8e1fa498b7..dac41940c81489e75146526c798e37f0
          if (!this.isActive()) return;
          const errors: unknown[] = [];
          for (const task of [...this.tasks.values()]) {
-@@ -279,6 +289,7 @@ export class CodexBackgroundTasks {
-         this.tasks.clear();
+@@ -268,6 +278,7 @@ export class CodexBackgroundTasks {
          this.ended.clear();
          this.syncs.clear();
+         this.unverifiedInventories.clear();
 +        this.cowboyCounts.clear();
      }
  
-     private hasRunningTask(threadId: string): boolean {
-@@ -298,6 +309,18 @@ export class CodexBackgroundTasks {
-     private async syncThread(threadId: string, sessionId: string, discover: boolean): Promise<void> {
-         const snapshot = await this.listAll(threadId);
-         if (snapshot === null || !this.queryIsCurrent(snapshot.generation)) return;
+     /** Forgets a task that ended and whose end the client has, or never needs. */
+@@ -289,6 +300,18 @@ export class CodexBackgroundTasks {
+             throw error;
+         }
+         if (!this.queryIsCurrent(generation)) return;
 +        if (this.cowboyCountEnabled) {
-+            const count = snapshot.terminals.length;
++            const count = terminals.length;
 +            if (count === 0) this.cowboyCounts.delete(threadId);
 +            else this.cowboyCounts.set(threadId, count);
 +            if (this.cowboyCounts.size > 0) this.schedulePoll();
@@ -294,31 +294,38 @@ index d1a4f836dea09dd8d32c77cb4085ad8e1fa498b7..dac41940c81489e75146526c798e37f0
 +                this.poll = undefined;
 +            }
 +            await this.publishCowboyCount();
-+            if (!this.queryIsCurrent(snapshot.generation) || !this.isActive()) return;
++            if (!this.queryIsCurrent(generation) || !this.isActive()) return;
 +        }
  
          // A new foreground turn may start while the RPC is in flight. Its processes are
          // visible to the list before their start events are delivered on our notification lane.
-@@ -428,15 +451,32 @@ export class CodexBackgroundTasks {
+@@ -425,23 +448,38 @@ export class CodexBackgroundTasks {
+         return sent;
+     }
+ 
+-    private schedulePoll(delay = LIVE_POLL_MS): void {
++    private schedulePoll(delay = this.cowboyCountEnabled ? COWBOY_POLL_MS : LIVE_POLL_MS): void {
          if (this.poll !== undefined || !this.canQueryAppServer()) return;
          this.poll = setTimeout(() => {
              this.poll = undefined;
--            const scopes = new Map([...this.tasks.values()].filter(task => task.standardPublished
--                && !isTerminalState(task.state)).map(task => [task.threadId, task.sessionId]));
+-            const scopes = new Map(this.unverifiedInventories);
+-            for (const task of this.tasks.values()) {
+-                if (task.standardPublished && !isTerminalState(task.state)) scopes.set(task.threadId, task.sessionId);
 +            const scopes = this.cowboyCountEnabled
 +                ? new Map([...this.cowboyCounts.keys()].map(threadId => [threadId, this.rootSessionId]))
-+                : new Map([...this.tasks.values()].filter(task => task.standardPublished
-+                    && !isTerminalState(task.state)).map(task => [task.threadId, task.sessionId]));
++                : new Map(this.unverifiedInventories);
++            if (!this.cowboyCountEnabled) {
++                for (const task of this.tasks.values()) {
++                    if (task.standardPublished && !isTerminalState(task.state)) scopes.set(task.threadId, task.sessionId);
++                }
+             }
              if (scopes.size === 0) return;
-             void Promise.all([...scopes].map(([threadId, sessionId]) => this.reconcile(threadId, sessionId, false)))
--                .then(() => { if ([...this.tasks.values()].some(task => task.standardPublished)) this.schedulePoll(); });
--        }, LIVE_POLL_MS);
-+                .then(() => {
-+                    if (this.cowboyCounts.size > 0 || [...this.tasks.values()].some(task => task.standardPublished)) {
-+                        this.schedulePoll();
-+                    }
-+                });
-+        }, this.cowboyCountEnabled ? COWBOY_POLL_MS : LIVE_POLL_MS);
+             void Promise.all([...scopes].map(([threadId, sessionId]) => this.reconcile(threadId, sessionId, false))).then(() => {
+-                if ([...this.tasks.values()].some(task => task.standardPublished)) this.schedulePoll();
++                if (this.cowboyCounts.size > 0 || [...this.tasks.values()].some(task => task.standardPublished)) this.schedulePoll();
+                 else if (this.unverifiedInventories.size > 0) this.schedulePoll(Math.min(delay * 2, MAX_INVENTORY_RETRY_MS));
+             });
+         }, delay);
          this.poll.unref();
      }
  
@@ -336,25 +343,25 @@ index d1a4f836dea09dd8d32c77cb4085ad8e1fa498b7..dac41940c81489e75146526c798e37f0
      private remember(
          threadId: string,
          sessionId: string,
-@@ -520,9 +560,14 @@ export class CodexBackgroundTasks {
-         const appServer = this.appServer;
-         const generation = this.appServerGeneration;
+@@ -524,9 +562,14 @@ export class CodexBackgroundTasks {
+ 
+     private async listAll(threadId: string, generation: number): Promise<ThreadBackgroundTerminal[]> {
          const terminals: ThreadBackgroundTerminal[] = [];
--        for await (const page of appServer.backgroundTerminalPages(threadId)) {
--            if (!this.queryIsCurrent(generation)) return null;
+-        for await (const page of this.appServer.backgroundTerminalPages(threadId)) {
+-            if (!this.queryIsCurrent(generation)) return [];
 -            terminals.push(...page);
 +        try {
-+            for await (const page of appServer.backgroundTerminalPages(threadId)) {
-+                if (!this.queryIsCurrent(generation)) return null;
++            for await (const page of this.appServer.backgroundTerminalPages(threadId)) {
++                if (!this.queryIsCurrent(generation)) return [];
 +                terminals.push(...page);
 +            }
 +        } catch (error) {
 +            if (!this.cowboyCountEnabled || !(isThreadNotLoadedError(error) || isThreadNotFoundError(error))) throw error;
-+            return {generation, terminals: []};
++            return [];
          }
-         return {generation, terminals};
+         return terminals;
      }
-@@ -536,7 +581,7 @@ export class CodexBackgroundTasks {
+@@ -540,7 +583,7 @@ export class CodexBackgroundTasks {
      }
  
      private canQueryAppServer(): boolean {

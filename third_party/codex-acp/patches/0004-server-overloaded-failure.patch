@@ -15,26 +15,57 @@ Drop-When: upstream fails the prompt on serverOverloaded
 Tests: src/__tests__/CodexACPAgent/auth-error-events.test.ts src/__tests__/CodexACPAgent/review-turn-ids.test.ts
 
 diff --git a/src/CodexEventHandler.ts b/src/CodexEventHandler.ts
-index 7db2e777cab119a0a08ffc57ffb0493fb6a3dc40..39737ab715be34716e8393fa1d39575506afe1f4 100644
+index f59e01c3d191eaa64af813935c660e1c91a64c7a..5f180269d911ff188d76427683adf629ad9bcdc1 100644
 --- a/src/CodexEventHandler.ts
 +++ b/src/CodexEventHandler.ts
-@@ -1238,7 +1238,10 @@ export class CodexEventHandler {
-             this.recordTypedSessionFailure(params);
+@@ -1260,12 +1260,42 @@ export class CodexEventHandler {
              return null;
          }
--        if (error === "usageLimitExceeded") {
+         if (isQuotaExceeded(error)) this.failure = this.quotaError(params.error);
 +        // Cowboy: an overloaded model is a Provider failure like a usage limit,
 +        // not model output. Fail the prompt with the native error data so a
 +        // client can retry or switch models instead of parsing chat text.
-+        if (error === "usageLimitExceeded" || error === "serverOverloaded") {
-             this.failure = RequestError.internalError(
-                 this.createTurnErrorData(params.error),
-             );
++        if (error === "serverOverloaded") {
++            this.failure = RequestError.internalError(
++                this.createTurnErrorData(params.error),
++            );
++        }
+         if (this.failure !== null) {
+             failuresShownAsMessages.add(this.failure);
+         }
+         return createAgentTextMessageChunk(`${readableServiceErrorMessage(params.error.message)}\n\n`);
+     }
+ 
++    /** Cowboy: the native error data of a prompt that fails on an overloaded model. */
++    private createTurnErrorData(error: ErrorNotification["error"]): {
++        message: string;
++        codexErrorInfo?: CodexErrorInfo;
++        additionalDetails?: string;
++    } {
++        const data: {
++            message: string;
++            codexErrorInfo?: CodexErrorInfo;
++            additionalDetails?: string;
++        } = {
++            message: error.additionalDetails ?? error.message,
++        };
++        if (error.codexErrorInfo !== null) {
++            data.codexErrorInfo = error.codexErrorInfo;
++        }
++        if (error.additionalDetails !== null) {
++            data.additionalDetails = error.additionalDetails;
++        }
++        return data;
++    }
++
+     private recordTypedSessionFailure(params: ErrorNotification): void {
+         const kind = this.sessionFailureKind(params.error);
+         this.recordSessionFailure(kind, params.turnId, "error", params.error.message);
 diff --git a/src/__tests__/CodexACPAgent/auth-error-events.test.ts b/src/__tests__/CodexACPAgent/auth-error-events.test.ts
-index 4b90b3950f20a6ac685a0e022bf00e1c67654165..14dbb5872a18983e49e4cae9aa35276d2a6ca3df 100644
+index b6be02a2cee17e78910b83afc25676039d727fc9..932d41e7f0f05ec725430d9c815efc963a3be653 100644
 --- a/src/__tests__/CodexACPAgent/auth-error-events.test.ts
 +++ b/src/__tests__/CodexACPAgent/auth-error-events.test.ts
-@@ -453,7 +453,7 @@ describe("CodexEventHandler - auth error events", () => {
+@@ -436,7 +436,7 @@ describe("CodexEventHandler - auth error events", () => {
              account: {type: "apiKey"},
          }), {
              message: "legacy fallback",
@@ -43,7 +74,7 @@ index 4b90b3950f20a6ac685a0e022bf00e1c67654165..14dbb5872a18983e49e4cae9aa35276d
              additionalDetails: null,
              misalignment: null,
          }, false, {_meta: {jetbrains: {air: {version, capabilities: ["sessionFailure"]}}}} as acp.ClientCapabilities);
-@@ -1114,3 +1114,26 @@ function createTurn(
+@@ -1097,3 +1097,26 @@ function createTurn(
          durationMs: null,
      };
  }
@@ -84,7 +115,7 @@ index 86759831f21cb0f46a030665c1cea6b5c69256fa..661b27acd4268f57194471795f8ef1ad
      }
    ],
 diff --git a/src/__tests__/CodexACPAgent/review-turn-ids.test.ts b/src/__tests__/CodexACPAgent/review-turn-ids.test.ts
-index 8e5b5bd889363a822d6b10e0561170490542bfc9..95edc0d124f98c357dcb5fae25ff1da41c44c1dd 100644
+index d4ddb8023d168566b4282dd5ce28b7db58353443..0334683f998b46109730048ce28183491610836e 100644
 --- a/src/__tests__/CodexACPAgent/review-turn-ids.test.ts
 +++ b/src/__tests__/CodexACPAgent/review-turn-ids.test.ts
 @@ -22,6 +22,15 @@ const overloadedError: ErrorNotification["error"] = {

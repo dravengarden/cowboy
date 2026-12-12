@@ -17,10 +17,10 @@ Drop-When: upstream treats malformed or oversized app-server frames as fatal wit
 Tests: src/__tests__/CowboyStdUtils.test.ts src/__tests__/CodexJsonRpcConnection.test.ts src/__tests__/StdUtils.test.ts
 
 diff --git a/src/CodexJsonRpcConnection.ts b/src/CodexJsonRpcConnection.ts
-index b70f286e0303dd5fcda47460be1c06dcd2274e3f..7e3b6ebf5f2fe6614ad997ca0d81cf5e09ddbc26 100644
+index d9eb5012c1d50dabcbebe0d086a34db51e0a132c..8a06c3fa2d29fed87411bf4afe22f2927b1d18d1 100644
 --- a/src/CodexJsonRpcConnection.ts
 +++ b/src/CodexJsonRpcConnection.ts
-@@ -80,6 +80,13 @@ export function startCodexConnection(
+@@ -71,6 +71,13 @@ export function startCodexConnection(
  
      let connection = rpc.createMessageConnection(reader, writer);
  

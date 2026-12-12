@@ -142,6 +142,47 @@ The launcher and the bridge each list the native servers once, from the same
 arguments; a configuration change between those two reads can only make the
 wait miss a server or end at its timeout.
 
+## Dependency audit (2026-12-12)
+
+The pin moves to ACP `2.14.0` at
+`4cbb1beb6f8daf675c4b79fb79123994db70b593` with native Codex `0.177.3`, the
+registry `latest` on 2026-12-12 (released 2026-12-11). ACP 2.14.0 declares
+`@openai/codex ^0.176.0`; as with 0.173.0 on ACP 2.13.0, the native pin runs
+ahead of that range because the adapter always launches the exact private CLI.
+codex-deepseek takes the same unpatched registry ACP and native CLI.
+
+- All ten deltas are kept (upstream covers none of them) and rebased:
+  `native-launch-arguments` now validates its private configuration in front
+  of upstream's new `spawnCodexProcess`; `steer-prompt-required` re-applies
+  `idleBehavior` to the initialize fixtures, which now also advertise
+  `modelList`, `knownModels` and `quota`; `server-overloaded-failure` keeps
+  upstream's typed quota failure for usage limits and carries its own
+  native-error data for `serverOverloaded`, since upstream removed the shared
+  helper; `managed-read-only-profile` returns before upstream's new saved
+  project-trust read, so a managed snapshot still never becomes trusted;
+  `cowboy-background-tasks` layers the v1 count on upstream's inventory
+  verification and retry backoff.
+- Upstream now honors saved project-trust decisions and keeps session-only
+  trust for unmarked workspaces, which ordinary Cowboy worktrees are.
+  `_providers/models` and ACP account quota are new; Cowboy uses neither, and
+  `codex debug models --bundled` runs only for gateway routing it never sets.
+- Native 0.175.0 deprecates `-c`/`--config` and rejects unknown keys for other
+  subcommands, but `app-server` skips that check. An offline probe of 0.177.3
+  accepted Cowboy's private keys and an unknown key on `app-server`, while
+  `exec` refused the unknown key. Cowboy passes `-c` only to `app-server`.
+- The app-server schema of 0.177.3 (`generate-ts --experimental`) only adds to
+  0.176.1's: a `gateway` OTel exporter variant and steer/attachment turn
+  metadata records, none of which the adapter consumes. With no configuration
+  the effective `otel` and `analytics` stay unset on both versions, so the
+  request-observation probe is unaffected.
+- The bundled catalog adds `gpt-6.3-astra` (efforts `low` to `ultra` plus
+  `persistent`) as the new native default. Every Recommended preset model is
+  unchanged and the signed `default_preferences` select `gpt-6.2-sol`
+  explicitly, so new sessions keep their model; the new model is selectable
+  from the live options without a preset until model-intel evidence exists.
+- Type checks and all 3,203 enabled upstream tests pass with the series (40
+  remain skipped upstream).
+
 ## Dependency audit (2026-11-22)
 
 The pin moves to ACP `2.9.0` at

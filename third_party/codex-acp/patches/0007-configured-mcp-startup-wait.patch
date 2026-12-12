@@ -15,18 +15,18 @@ Drop-When: upstream awaits natively configured MCP servers, or Cowboy passes its
 Tests: src/__tests__/CodexACPAgent/cowboy-configured-mcp-wait.test.ts
 
 diff --git a/src/CodexAcpServer.ts b/src/CodexAcpServer.ts
-index a87a9639ef50a09d3c14273abc817f15ba1a2d07..eefa382e50543120aa7ebd24078e5416248ac056 100644
+index 5e8f23d6d699129fe3fa5084744d55f06e487d91..f32c7015a36d5a7b0c1a6243bba6be412d5e1100 100644
 --- a/src/CodexAcpServer.ts
 +++ b/src/CodexAcpServer.ts
-@@ -15,6 +15,7 @@ import {isDeepStrictEqual} from "node:util";
- import {createMcpServerSignIn, type McpServerSignIn} from "./mcp/McpServerSignIn";
+@@ -16,6 +16,7 @@ import {isDeepStrictEqual} from "node:util";
+ import {createMcpServerSignIn} from "./mcp/McpServerSignIn";
  import {attributeMcpRequest} from "./mcp/McpRequestAttribution";
  import {getRequestedMcpServerNames, McpSessionStartup, parseMcpStartupAwaitTimeoutMs} from "./mcp/McpSessionStartup";
 +import {configuredStartupServers} from "./CowboyMcpStartup";
  import {
      CodexAcpClient,
-     type JsonObject,
-@@ -1446,7 +1447,9 @@ export class CodexAcpServer {
+     type GatewayConfig,
+@@ -1497,7 +1498,9 @@ export class CodexAcpServer {
              : null;
          const knownAccount = await this.checkAuthorization();
          const requestedMcpServers = request.mcpServers ?? [];
@@ -37,13 +37,13 @@ index a87a9639ef50a09d3c14273abc817f15ba1a2d07..eefa382e50543120aa7ebd24078e5416
              ? this.codexAcpClient.getMcpServerStartupVersion()
              : null;
          let mcpServerStartupVersion = readMcpServerStartupVersion();
-@@ -1578,12 +1581,13 @@ export class CodexAcpServer {
+@@ -1639,12 +1642,13 @@ export class CodexAcpServer {
          if (request.configOptions?.length) await this.applyInitialConfigOptions(sessionState, request.configOptions);
  
          const canPublishSessionUpdates = operation !== "fork";
 -        if (requestedMcpServers.length > 0 && mcpServerStartupVersion !== null) {
 +        if (awaitsMcpServers && mcpServerStartupVersion !== null) {
-             const startupWait = this.mcpSessionStartup.begin(sessionId, requestedMcpServers, mcpServerStartupVersion, {
+             const startupWait = this.peer.mcpStartup.begin(sessionId, requestedMcpServers, mcpServerStartupVersion, {
                  publish: canPublishSessionUpdates || this.protocolVersion === 2 || !!sessionMetadata.mcpStartupFailures?.length,
                  awaitTimeoutMs: parseMcpStartupAwaitTimeoutMs(request._meta),
                  skippedServers: sessionMetadata.skippedMcpServers,

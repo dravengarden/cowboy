@@ -83,6 +83,16 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Component release 3.235.0 records `cowboy.provider-runtime` 1.3.99, whose
+lock pins native Codex 0.177.3 and Codex ACP 2.14.0 (the source-built
+delta series is rebased onto v2.14.0; see the
+[Codex runtime notes](../plugins/codex/runtime/README.md)) beside 3.234.0's
+Claude pins. Codex 3.6.116 and Codex DeepSeek 3.1.166 carry the new private
+pins. The other Plugins pinning provider-runtime advance one patch version
+with unchanged runtime pins (antigravity 0.2.109, claude-code 3.20.154,
+claude-deepseek 3.1.167, deepseek-harness 1.0.123, grok 3.2.108,
+matrix-pi-deepseek 0.1.13, matrix-pi-openai 0.1.9).
+
 Component release 3.234.0 records `cowboy.provider-runtime` 1.3.98: native
 Claude Code 2.1.346 and Claude Agent ACP 0.117.1 (Agent SDK 0.3.341, ACP SDK
 2.14.0) for Claude Code 3.20.153 and Claude DeepSeek 3.1.166. The
