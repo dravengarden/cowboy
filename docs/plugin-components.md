@@ -83,6 +83,12 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Antigravity 0.2.115 keeps component release 3.240.0 and its unchanged closure.
+The Hawk plan-mode canary of 0.2.113 still refused `call_mcp_tool`: `agy-hook`
+is the native `cowboy-agy-relay`, whose split, managed and direct-native gates
+now resolve lazy MCP calls exactly like `mcp-call.mjs`. The shared
+direct-native policy fixture carries the observed `call_mcp_tool` payloads.
+
 Component release 3.239.0 records provider-runtime 1.3.103 with
 `cowboy-antigravity-acp` 1.0.78. agy 1.5.29 ignores the session
 `forceAllToolsEager` opt-in and still reaches MCP tools through

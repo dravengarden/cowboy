@@ -63,6 +63,20 @@ test("cowboy-agy-relay hook and agy-hook symlink match hook.mjs decisions byte-f
     { name: "execute_url", args: {} },
     { name: "read_file", args: { Path: "/etc/hosts" } },
     { name: "constructor", args: {} },
+    // agy 1.5.26+ lazy MCP calls, exactly as agy 1.5.29 reports them.
+    ...[
+      ["matrix", "ReadFile"],
+      ["matrix", "WriteFile"],
+      ["matrix", "matrix_status"],
+      ["cowboy", "cowboy_read"],
+      ["unknown", "anything"],
+      ["evil", "read_file"],
+    ].map(([ServerName, ToolName]) => ({
+      name: "call_mcp_tool",
+      args: { Arguments: {}, ServerName, ToolName },
+    })),
+    { name: "call_mcp_tool", args: {} },
+    { name: "call_mcp_tool", args: { ServerName: "matrix", ToolName: "ReadFile", Arguments: [] } },
   ];
 
   const modes = [

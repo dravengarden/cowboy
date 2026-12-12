@@ -730,6 +730,137 @@
         "decision": "deny",
         "reason": "read_url_content reads only public http:// and https:// URLs in a Matrix session."
       }
+    },
+    {
+      "names": [
+        "call_mcp_tool"
+      ],
+      "args": {
+        "Arguments": {},
+        "ServerName": "matrix",
+        "ToolName": "matrix_status"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "allow"
+      }
+    },
+    {
+      "names": [
+        "call_mcp_tool"
+      ],
+      "args": {
+        "Arguments": {
+          "action": "calls.start"
+        },
+        "ServerName": "matrix",
+        "ToolName": "matrix_execute"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "force_ask"
+      }
+    },
+    {
+      "names": [
+        "call_mcp_tool"
+      ],
+      "args": {
+        "Arguments": {},
+        "ServerName": "docs",
+        "ToolName": "search"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "force_ask"
+      }
+    },
+    {
+      "names": [
+        "call_mcp_tool"
+      ],
+      "args": {
+        "Arguments": {},
+        "ServerName": "unknown",
+        "ToolName": "anything"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "unknown_tool_denied"
+      }
+    },
+    {
+      "names": [
+        "call_mcp_tool"
+      ],
+      "args": {
+        "Arguments": {},
+        "ServerName": "evil",
+        "ToolName": "read_file"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "unknown_tool_denied"
+      }
+    },
+    {
+      "names": [
+        "call_mcp_tool"
+      ],
+      "args": {
+        "ToolName": "matrix_status"
+      },
+      "writable": {
+        "decision": "deny",
+        "reason": "unknown_tool_denied"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "unknown_tool_denied"
+      }
+    },
+    {
+      "names": [
+        "call_mcp_tool"
+      ],
+      "args": {
+        "ServerName": "matrix",
+        "ToolName": "matrix_status",
+        "toolName": "matrix_execute"
+      },
+      "writable": {
+        "decision": "deny",
+        "reason": "unknown_tool_denied"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "unknown_tool_denied"
+      }
+    },
+    {
+      "names": [
+        "call_mcp_tool"
+      ],
+      "writable": {
+        "decision": "deny",
+        "reason": "unknown_tool_denied"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "unknown_tool_denied"
+      }
     }
   ]
 }

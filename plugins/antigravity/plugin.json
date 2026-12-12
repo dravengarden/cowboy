@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "antigravity",
-  "version": "0.2.114",
+  "version": "0.2.115",
   "component_release": "3.240.0",
   "publisher": "cowboy-first-party",
   "kind": "agent_provider",

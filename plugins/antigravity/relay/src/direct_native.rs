@@ -229,6 +229,14 @@ mod tests {
         for case in fixture["cases"].as_array().unwrap() {
             for (writable, field) in [(true, "writable"), (false, "plan")] {
                 for (name, args) in attempts(case) {
+                    // The hook entry point resolves `call_mcp_tool` first.
+                    let resolved = (name == Some(super::super::mcp_call::CALL_MCP_TOOL))
+                        .then(|| super::super::mcp_call::resolve(args));
+                    let (name, args) = match &resolved {
+                        Some(Some((tool, inner))) => (Some(tool.as_str()), Some(inner)),
+                        Some(None) => (None, None),
+                        None => (name, args),
+                    };
                     let result =
                         decision(name, args, writable, fixture["servers"].as_str().unwrap());
                     assert_eq!(result, case[field], "{name:?} {args:?} {field}");
