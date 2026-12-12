@@ -217,11 +217,13 @@ impl Cursors {
         page.result.rows = split.remove(0);
         page.omitted_rows = page.omitted_rows.saturating_sub(page.result.rows.len());
         page.next_cursor = None;
-        if !split.is_empty() && continuation && rows.is_empty() {
-            if let Some(next) = self.register(caller, &page, split, proofs, started) {
-                page.omitted_rows = 0;
-                page.next_cursor = Some(next);
-            }
+        if !split.is_empty()
+            && continuation
+            && rows.is_empty()
+            && let Some(next) = self.register(caller, &page, split, proofs, started)
+        {
+            page.omitted_rows = 0;
+            page.next_cursor = Some(next);
         }
         if page.omitted_rows > 0 && page.next_cursor.is_none() {
             page.coverage.add_issue("output_omitted");

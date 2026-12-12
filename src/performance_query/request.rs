@@ -609,7 +609,8 @@ impl Query {
         let duration = window.to_ms - window.from_ms;
         let default = ((duration + 11_999) / 12_000).max(1) * 1_000;
         let step = self.step_ms.unwrap_or(default);
-        if step < 1_000 || step > MAX_WINDOW_MS || duration > step.saturating_mul(MAX_POINTS as i64)
+        if !(1_000..=MAX_WINDOW_MS).contains(&step)
+            || duration > step.saturating_mul(MAX_POINTS as i64)
         {
             return Err("narrow the window or use a step with at most 48 points");
         }

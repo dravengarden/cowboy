@@ -19,10 +19,19 @@ pub(crate) const LOCK_METRICS: &[&str] =
     &["sqlite.lock.hold.duration", "sqlite.lock.wait.duration"];
 const MAX_GROUPS: usize = 256;
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct LockPointIdentity {
+    pool: String,
+    fingerprint: String,
+    emitter: String,
+    start_ns: u64,
+    end_ns: u64,
+}
+
 #[derive(Default)]
 struct LockDetail {
     groups: BTreeMap<(String, String), (u64, f64)>,
-    received: BTreeMap<(String, String, String, u64, u64), (u64, u64)>,
+    received: BTreeMap<LockPointIdentity, (u64, u64)>,
     issues: BTreeSet<&'static str>,
 }
 
@@ -52,13 +61,13 @@ pub(crate) fn read(
                 markers.push(entry);
             } else if entry.event == metric && window.contains(entry.observed_ms) {
                 detail.add(entry, window);
-            } else if window.contains(entry.observed_ms) {
-                if matches!(
+            } else if window.contains(entry.observed_ms)
+                && matches!(
                     entry.event.as_str(),
                     "sqlite.outlier.dropped" | "sqlite.connection.unobserved"
-                ) {
-                    detail.issues.insert("sqlite_observation_loss");
-                }
+                )
+            {
+                detail.issues.insert("sqlite_observation_loss");
             }
             true
         },
@@ -172,13 +181,13 @@ impl LockDetail {
             self.issues.insert("sqlite_detail_sum_unavailable");
             return;
         };
-        let key = (
-            namespace.clone(),
-            fingerprint.clone(),
-            instance.to_owned(),
-            start,
-            end,
-        );
+        let key = LockPointIdentity {
+            pool: namespace.clone(),
+            fingerprint: fingerprint.clone(),
+            emitter: instance.to_owned(),
+            start_ns: start,
+            end_ns: end,
+        };
         if let Some(prior) = self.received.get(&key) {
             if *prior != (point.count, sum.to_bits()) {
                 self.issues.insert("sqlite_detail_conflicting_point");
