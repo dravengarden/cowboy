@@ -1373,6 +1373,7 @@ dependencies = [
  "cowboy",
  "cowboy-cli",
  "cowboy-codeact-runtime",
+ "cowboy-evals-stats",
  "cowboy-plugin-sdk",
  "cowboy-provider-sdk",
  "cowboy-server-accounts",

@@ -1282,6 +1282,17 @@ fn classify_route_table_matches_capability_matrix() {
         classify_route(&Method::PUT, "/api/agent-tools/codex"),
         RouteAuth::ProductOperator
     );
+    for (method, path) in [
+        (Method::POST, "/api/doc-translation/blocks"),
+        (Method::GET, "/api/doc-translation/stats"),
+        (Method::GET, "/api/review-recognizers"),
+    ] {
+        assert_eq!(classify_route(&method, path), RouteAuth::Product);
+    }
+    assert_eq!(
+        classify_route(&Method::DELETE, "/api/doc-translation/cache"),
+        RouteAuth::ProductOperator
+    );
     for path in [
         "/api/project-policies",
         "/api/project-placements",

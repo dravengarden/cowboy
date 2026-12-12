@@ -47,6 +47,20 @@ pub fn platform_routes(state: &AppState) -> Router<Arc<AppState>> {
             "/api/observability/overview",
             get(api_observability_overview),
         )
+        .route(
+            "/api/evals/exemplars",
+            get(evals::exemplars::api_evals_exemplars),
+        )
+        .route("/api/evals/compare", get(evals::compare::api_evals_compare))
+        .route(
+            "/api/evals/drilldown",
+            get(evals::drilldown::api_evals_drilldown),
+        )
+        .route("/api/evals/metric", get(evals::metric::api_evals_metric))
+        .route(
+            "/api/evals/overview",
+            get(evals::overview::api_evals_overview),
+        )
         .route("/api/evals/health", get(evals::health::api_evals_health))
         .route(
             "/api/evals/registry",

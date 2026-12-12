@@ -2,6 +2,7 @@
 
 pub mod capture;
 pub mod events_map;
+pub mod exemplars;
 pub mod families;
 mod ledger;
 pub mod metric_registry;
@@ -37,8 +38,8 @@ pub use retention::{
 pub use rollups::EvalRollupMeasure;
 pub use session_rollups::{EvalSessionRollupBudget, EvalSessionRollupMaintenance};
 pub use tier_reads::{
-    EVAL_ROLLUP_PAGE_SIZE, EvalReadSnapshot, EvalRollupRow, EvalSessionRollupCoverage,
-    EvalSessionRollupDay, EvalSessionRollupRow,
+    EVAL_ROLLUP_PAGE_SIZE, EvalReadSnapshot, EvalRollupPage, EvalRollupRow,
+    EvalSessionRollupCoverage, EvalSessionRollupDay, EvalSessionRollupRow,
 };
 
 pub(super) use sqlite::{durable_sqlite_path, evals_path, migrate_evals_sqlite};

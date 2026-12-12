@@ -24,6 +24,8 @@ for fixture_variable in "${!PG@}" COWBOY_TEST_POSTGRES_URL COWBOY_PROVIDER_PACKA
 done
 export PGPASSFILE=/dev/null PGSERVICEFILE=/dev/null
 
+scratch="$(bash tools/gate-tmpdir.sh)"
+
 # Compile once, before starting the server. Use Cargo's artifact path instead of
 # assuming a target directory or choosing a stale executable from a glob. The
 # Cowboy library owns most storage contracts; the Controller crate owns the
@@ -66,14 +68,15 @@ if ((${#fixture_tests[@]} == 0)); then
 fi
 
 umask 077
-fixture_root="$(mktemp -d /tmp/cowboy-postgres-test.XXXXXX)"
+# Keep the basename short for the PostgreSQL Unix socket.
+fixture_root="$(mktemp -d -p "$scratch" cw-pg.XXXXXX)"
 cleanup() {
   local fixture_status=$?
   trap - EXIT
   # Only delete the exact directory allocated above, and only after its server
   # has stopped. A failed stop retains the fixture for diagnosis, never wipes it.
   case "$fixture_root" in
-    /tmp/cowboy-postgres-test.??????) ;;
+    "$scratch"/cw-pg.??????) ;;
     *) echo "refusing unexpected PostgreSQL fixture path" >&2; exit 1;;
   esac
   if [[ ! -d "$fixture_root" || -L "$fixture_root" || ! -O "$fixture_root" ]]; then

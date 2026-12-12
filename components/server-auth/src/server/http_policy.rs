@@ -130,6 +130,11 @@ fn operator_diagnostics(path: &str) -> bool {
             | "/api/observability/incidents"
             | "/api/observability/overview"
             | "/api/observability/perf"
+            | "/api/evals/exemplars"
+            | "/api/evals/compare"
+            | "/api/evals/drilldown"
+            | "/api/evals/metric"
+            | "/api/evals/overview"
             | "/api/evals/health"
             | "/api/evals/registry"
             | "/api/observability/ui-anomalies"
@@ -298,6 +303,19 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
         } else {
             RouteAuth::ProductOperator
         };
+    }
+    // Document translation and review recognizers serve the signed-in product
+    // reader. The API fallback demanded an admin cookie, so every product user
+    // got 401 on every translated block. Translation spends only the owner's
+    // own account; clearing the shared cache still requires an Operator.
+    if matches!(
+        path,
+        "/api/doc-translation/blocks" | "/api/doc-translation/stats" | "/api/review-recognizers"
+    ) {
+        return RouteAuth::Product;
+    }
+    if path == "/api/doc-translation/cache" {
+        return RouteAuth::ProductOperator;
     }
     if path == "/api/experiments" || path.starts_with("/api/experiments/") {
         return if matches!(*method, Method::GET | Method::HEAD) {
@@ -1064,6 +1082,11 @@ mod observability_policy_tests {
         use crate::store::{ProductApiToken, ProductUser};
         let paths = [
             "/api/observability/overview",
+            "/api/evals/exemplars",
+            "/api/evals/compare",
+            "/api/evals/drilldown",
+            "/api/evals/metric",
+            "/api/evals/overview",
             "/api/evals/health",
             "/api/evals/registry",
             "/api/observability/ui-anomalies",

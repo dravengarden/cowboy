@@ -1041,6 +1041,10 @@ time grammars, cursor shapes and defaults remain unchanged.
    for the GUI's full view. Singular machine/plugin aliases are accepted
    instead of the plural filters, never alongside them.
 
+Matrix Evals shares the analytical reader admission across its aggregate and
+exemplar reads and only coalesces in-flight work. The raw exemplar read pins its observation bounds and binds cursors to
+the active registry digest and rollup watermark. See [Evals](evals.md).
+
 See the [approved analytical design](design/matrix-analytical-mcp-query-contract.md)
 for query fields and invariants.
 

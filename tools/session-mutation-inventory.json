@@ -572,6 +572,9 @@
     "call:project_eval_session_batch": 2,
     "call:record_eval_event_progress": 1
   },
+  "components/server-runtime/src/server/evals/query/mod.rs": {
+    "call:begin_eval_read_snapshot": 1
+  },
   "components/server-runtime/src/server/execution/recovery.rs": {
     "call:commit_execution_binding": 2,
     "call:mark_execution_lost": 1,
@@ -1316,6 +1319,7 @@
     "call:upsert_eval_session_rollups_for_day": 1
   },
   "components/store/src/store/eval_facts/tier_reads.rs": {
+    "call:begin_eval_read_snapshot": 1,
     "call:begin_with": 2
   },
   "components/store/src/store/eval_sources/events.rs": {

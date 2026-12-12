@@ -1,8 +1,14 @@
 //! Controller lifecycle for the Evals lanes.
 
+pub mod compare;
+pub mod drilldown;
+pub mod exemplars;
 pub mod health;
 pub mod maintenance;
+pub mod metric;
+pub mod overview;
 pub mod projectors;
+mod query;
 pub mod registry;
 pub mod registry_read;
 

@@ -1903,16 +1903,93 @@ async fn evals_health_mcp_requires_operator_and_returns_the_fixed_shape() {
     let result = read(&fixture.state, &parent, "control.read", args)
         .await
         .unwrap();
+    let health = &result["page"]["data"];
+    assert_eq!(health["schema"], "matrix.evals.health/v1");
+    assert_eq!(health["resolved_query"], json!({}));
+    assert_eq!(health["mode"], "off");
     assert_eq!(
-        result["page"]["data"],
+        health["ledger"],
+        json!({"backend":"sqlite","rows":0,"bytes":null})
+    );
+    assert_eq!(
+        health["capture"],
         json!({
-            "schema": "matrix.evals.health/v1",
-            "resolved_query": {},
-            "mode": "off",
-            "ledger": {"backend":"sqlite","rows":0,"bytes":null},
-            "capture": {"emitted_total":0,"dropped_total":0,"emitted_24h":0,"dropped_24h":0},
-            "projectors": [],
-            "facts_24h": [],
+            "emitted_total":0,"dropped_total":0,"emitted_24h":0,"dropped_24h":0,
         })
     );
+    assert_eq!(health["projectors"], json!([]));
+    assert_eq!(health["facts_24h"], json!([]));
+    assert_eq!(
+        health["rollups"],
+        json!({
+            "complete_through_ms":null,
+            "dirty_hours":0,
+            "session_daily":{"covered":[],"pending_days":0,"late_facts":0,"excluded_facts":0},
+        })
+    );
+    assert_eq!(health["lanes_24h"], json!([]));
+    assert_eq!(health["registry"]["packs"], json!([]));
+    assert!(
+        health["registry"]["digest"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:")
+    );
+    assert!(
+        health["schemas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| { row["family"] == "turn" && row["schema_version"].as_u64().is_some() })
+    );
+}
+
+#[tokio::test]
+async fn evals_reads_are_mode_gated_and_echo_resolved_query() {
+    use crate::store::eval_facts::EvalsMode;
+    use web::capability_exposure::test_support::Fixture;
+    let fixture = Fixture::new(Arc::new(super::super::Bridge)).await;
+    let parent = fixture.add("eval-reader", "codex", false).await;
+    fixture.state.hub.set_setting(
+        crate::admin::PERMISSIONS_SETTING.into(),
+        json!({"default_role":"operator","grants":[]}),
+    );
+    for name in [
+        "evals.overview",
+        "evals.metric",
+        "evals.compare",
+        "evals.drilldown",
+        "evals.exemplars",
+    ] {
+        let args = json!({"name":name,"input":{},"selection":{"describe":false}});
+        assert_eq!(
+            read(&fixture.state, &parent, "control.read", args)
+                .await
+                .unwrap_err(),
+            "http_409: evals_off"
+        );
+    }
+    fixture
+        .state
+        .store
+        .as_ref()
+        .unwrap()
+        .set_evals_mode(EvalsMode::Monitor);
+    let result = read(&fixture.state, &parent, "control.read", json!({
+        "name":"evals.overview","input":{"query":{"window":"7d"}},"selection":{"describe":false},
+    })).await.unwrap();
+    let data = &result["page"]["data"];
+    assert_eq!(data["schema"], "matrix.evals.overview/v1");
+    assert_eq!(
+        data["resolved_query"]["window"]["duration_ms"],
+        7 * 24 * 3_600_000
+    );
+    assert_eq!(data["resolved_query"]["window"]["aligned"], true);
+    assert!(
+        data["resolved_query"]["registry_digest"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:")
+    );
+    assert!(data["resolved_query"]["complete_through_ms"].is_i64());
 }

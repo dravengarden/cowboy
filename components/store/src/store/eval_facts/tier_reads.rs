@@ -2,14 +2,16 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context as _, Result, anyhow};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::{Postgres, Sqlite, Transaction};
 
-use super::ledger::hour_start;
+use super::ledger::{decode_projector, hour_start};
 use super::retention::{SELECT_SESSION_LATE_FACTS, SELECT_SESSION_SEAL};
-use super::{EVAL_DAY_MS, EvalLedger, EvalRollupGrain, EvalRollupMeasure, Family, now_ms};
+use super::{
+    EVAL_DAY_MS, EvalHealthCounts, EvalLedger, EvalRollupGrain, EvalRollupMeasure, Family, now_ms,
+};
 use crate::store::{Store, observed_sql as sql};
 
 pub const EVAL_ROLLUP_PAGE_SIZE: usize = 5_000;
@@ -84,6 +86,15 @@ pub struct EvalSessionRollupDay {
     pub sealed: bool,
     pub source_facts: i64,
     pub excluded_facts: i64,
+}
+
+/// A bounded keyset page. Lookahead is never decoded as a rollup row.
+pub struct EvalRollupPage<'a, T> {
+    pub families: &'a [Family],
+    pub from_ms: i64,
+    pub to_ms: i64,
+    pub after: Option<&'a T>,
+    pub limit: usize,
 }
 
 #[derive(sqlx::FromRow)]
@@ -254,10 +265,37 @@ impl Store {
         to_day_ms: i64,
         after: Option<&EvalSessionRollupRow>,
     ) -> Result<Vec<EvalSessionRollupRow>> {
-        if families.is_empty() {
-            return Ok(Vec::new());
+        self.eval_session_rollup_page(
+            snapshot,
+            EvalRollupPage {
+                families,
+                from_ms: from_day_ms,
+                to_ms: to_day_ms,
+                after,
+                limit: EVAL_ROLLUP_PAGE_SIZE,
+            },
+        )
+        .await
+        .map(|(rows, _)| rows)
+    }
+
+    pub async fn eval_session_rollup_page(
+        &self,
+        snapshot: &mut EvalReadSnapshot,
+        page: EvalRollupPage<'_, EvalSessionRollupRow>,
+    ) -> Result<(Vec<EvalSessionRollupRow>, bool)> {
+        let EvalRollupPage {
+            families,
+            from_ms,
+            to_ms,
+            after,
+            limit,
+        } = page;
+        if families.is_empty() || limit == 0 {
+            return Ok((Vec::new(), false));
         }
-        let rows: Vec<EncodedSessionRollup> = read_snapshot!(snapshot, |tx, Db| {
+        let limit = limit.min(EVAL_ROLLUP_PAGE_SIZE);
+        let mut rows: Vec<EncodedSessionRollup> = read_snapshot!(snapshot, |tx, Db| {
             let mut query = family_query!(
                 Db, families,
                 "SELECT family, bucket_start_ms, session_id, session_created_at_ms, dims_key, dims, n, stats
@@ -265,9 +303,9 @@ impl Store {
             );
             query
                 .push(" AND bucket_start_ms >= ")
-                .push_bind(from_day_ms)
+                .push_bind(from_ms)
                 .push(" AND bucket_start_ms < ")
-                .push_bind(to_day_ms)
+                .push_bind(to_ms)
                 .push(
                     " AND EXISTS (SELECT 1 FROM eval_session_rollup_days d
                     WHERE d.family = r.family AND d.day_start_ms = r.bucket_start_ms)",
@@ -285,12 +323,15 @@ impl Store {
                     .push_unseparated(")");
             }
             query.push(" ORDER BY family, bucket_start_ms, session_id, session_created_at_ms, dims_key LIMIT ")
-                .push(EVAL_ROLLUP_PAGE_SIZE);
+                .push(limit + 1);
             sql::wrap(query.build_query_as())
                 .fetch_all(&mut **tx)
                 .await?
         });
-        rows.into_iter()
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        let rows = rows
+            .into_iter()
             .map(|row| {
                 Ok(EvalSessionRollupRow {
                     session_id: row.session_id,
@@ -298,7 +339,8 @@ impl Store {
                     rollup: row.rollup.decode()?,
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        Ok((rows, more))
     }
 
     /// Keyset page in primary-key order, for bucket starts in [from, to).
@@ -311,14 +353,43 @@ impl Store {
         to_ms: i64,
         after: Option<&EvalRollupRow>,
     ) -> Result<Vec<EvalRollupRow>> {
-        if families.is_empty() {
-            return Ok(Vec::new());
+        self.eval_rollup_page(
+            snapshot,
+            tier,
+            EvalRollupPage {
+                families,
+                from_ms,
+                to_ms,
+                after,
+                limit: EVAL_ROLLUP_PAGE_SIZE,
+            },
+        )
+        .await
+        .map(|(rows, _)| rows)
+    }
+
+    pub async fn eval_rollup_page(
+        &self,
+        snapshot: &mut EvalReadSnapshot,
+        tier: EvalRollupGrain,
+        page: EvalRollupPage<'_, EvalRollupRow>,
+    ) -> Result<(Vec<EvalRollupRow>, bool)> {
+        let EvalRollupPage {
+            families,
+            from_ms,
+            to_ms,
+            after,
+            limit,
+        } = page;
+        if families.is_empty() || limit == 0 {
+            return Ok((Vec::new(), false));
         }
+        let limit = limit.min(EVAL_ROLLUP_PAGE_SIZE);
         let table = match tier {
             EvalRollupGrain::Hourly => "eval_rollups_hourly",
             EvalRollupGrain::Daily => "eval_rollups_daily",
         };
-        let rows: Vec<EncodedRollup> = read_snapshot!(snapshot, |tx, Db| {
+        let mut rows: Vec<EncodedRollup> = read_snapshot!(snapshot, |tx, Db| {
             let mut query = family_query!(
                 Db,
                 families,
@@ -342,12 +413,18 @@ impl Store {
             }
             query
                 .push(" ORDER BY family, bucket_start_ms, dims_key LIMIT ")
-                .push(EVAL_ROLLUP_PAGE_SIZE);
+                .push(limit + 1);
             sql::wrap(query.build_query_as())
                 .fetch_all(&mut **tx)
                 .await?
         });
-        rows.into_iter().map(EncodedRollup::decode).collect()
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        let rows = rows
+            .into_iter()
+            .map(EncodedRollup::decode)
+            .collect::<Result<_>>()?;
+        Ok((rows, more))
     }
 
     /// Exclusive upper bound of closed hours through the first pending hour.
@@ -362,6 +439,36 @@ impl Store {
         }))
     }
 
+    pub async fn eval_projector_updates(
+        &self,
+        snapshot: &mut EvalReadSnapshot,
+    ) -> Result<BTreeMap<String, i64>> {
+        let rows: Vec<(String, i64)> = read_snapshot!(snapshot, |tx, _Db| {
+            sql::query_as("SELECT family, updated_at_ms FROM eval_projector_state")
+                .fetch_all(&mut **tx)
+                .await?
+        });
+        Ok(rows.into_iter().collect())
+    }
+
+    /// Counts of pending aggregate work and excluded source observations.
+    pub async fn eval_rollup_health_counts(
+        &self,
+        snapshot: &mut EvalReadSnapshot,
+    ) -> Result<(i64, i64, i64)> {
+        Ok(read_snapshot!(snapshot, |tx, _Db| {
+            sql::query_as(
+                "SELECT
+                    (SELECT COUNT(*) FROM eval_rollup_dirty),
+                    (SELECT COUNT(*) FROM eval_session_rollup_dirty),
+                    (SELECT CAST(COALESCE(SUM(excluded_facts), 0) AS BIGINT)
+                     FROM eval_session_rollup_days)",
+            )
+            .fetch_one(&mut **tx)
+            .await?
+        }))
+    }
+
     pub async fn eval_session_rollup_late_facts(
         &self,
         snapshot: &mut EvalReadSnapshot,
@@ -371,5 +478,91 @@ impl Store {
                 .fetch_one(&mut **tx)
                 .await?
         }))
+    }
+
+    pub async fn eval_health_counts(&self, since_ms: i64) -> Result<EvalHealthCounts> {
+        let mut snapshot = self.begin_eval_read_snapshot().await?;
+        let counts = self
+            .eval_health_counts_in_snapshot(&mut snapshot, since_ms)
+            .await?;
+        snapshot.finish().await?;
+        Ok(counts)
+    }
+
+    pub async fn eval_health_counts_in_snapshot(
+        &self,
+        snapshot: &mut EvalReadSnapshot,
+        since_ms: i64,
+    ) -> Result<EvalHealthCounts> {
+        let (backend, bytes) = match &mut snapshot.transaction {
+            EvalReadTransaction::Postgres(_) => ("postgres", None),
+            EvalReadTransaction::Sqlite(tx) => {
+                let pages: i64 = sql::query_scalar("PRAGMA page_count")
+                    .fetch_one(&mut **tx)
+                    .await?;
+                let page_bytes: i64 = sql::query_scalar("PRAGMA page_size")
+                    .fetch_one(&mut **tx)
+                    .await?;
+                ("sqlite", pages.checked_mul(page_bytes))
+            }
+        };
+
+        let mut counts = EvalHealthCounts {
+            backend,
+            bytes,
+            rows: read_snapshot!(snapshot, |tx, _Db| sql::query_scalar(
+                "SELECT COUNT(*) FROM eval_facts"
+            )
+            .fetch_one(&mut **tx)
+            .await)?,
+            session_daily_late_facts: read_snapshot!(snapshot, |tx, _Db| {
+                sql::query_scalar(SELECT_SESSION_LATE_FACTS)
+                    .fetch_one(&mut **tx)
+                    .await
+            })?,
+            ..EvalHealthCounts::default()
+        };
+
+        let families: Vec<(String, i64)> = read_snapshot!(snapshot, |tx, _Db| sql::query_as(
+            "SELECT family, COUNT(*) FROM eval_facts WHERE observed_at_ms >= $1 GROUP BY family"
+        )
+        .bind(since_ms)
+        .fetch_all(&mut **tx)
+        .await)?;
+        counts.facts = families
+            .into_iter()
+            .filter_map(|(family, n)| Some((Family::parse(&family)?, n)))
+            .collect();
+
+        let projectors: Vec<(String, String, i64, Option<String>, i64)> = read_snapshot!(
+            snapshot,
+            |tx, _Db| {
+                sql::query_as(
+            "SELECT family, cursor, rows_projected, last_error_code, updated_at_ms FROM eval_projector_state"
+        ).fetch_all(&mut **tx).await
+            }
+        )?;
+        for (family, cursor, n, error, at_ms) in projectors {
+            counts
+                .projectors
+                .insert(family, decode_projector((cursor, n, error, at_ms))?);
+        }
+
+        let intervals: Vec<String> = read_snapshot!(snapshot, |tx, _Db| {
+            sql::query_scalar(
+            "SELECT measures FROM eval_facts WHERE family = 'lane_health' AND lane = 'capture' AND observed_at_ms >= $1"
+        ).bind(since_ms).fetch_all(&mut **tx).await
+        })?;
+        for interval in intervals {
+            let measures: BTreeMap<String, i64> =
+                serde_json::from_str(&interval).context("decoding eval capture health")?;
+            counts.emitted = counts
+                .emitted
+                .saturating_add(measures.get("emitted").copied().unwrap_or(0));
+            counts.dropped = counts
+                .dropped
+                .saturating_add(measures.get("dropped").copied().unwrap_or(0));
+        }
+        Ok(counts)
     }
 }
