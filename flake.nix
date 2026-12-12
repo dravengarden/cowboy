@@ -87,6 +87,12 @@
         ./components/wire/Cargo.toml
         ./components/wire/src
       ];
+      # The Machine and code-adapter slices load the workspace manifest but
+      # never compile the Controller's Evals statistics.
+      evals-stats-stub-files = [
+        ./components/evals-stats/Cargo.toml
+        ./components/evals-stats/src/lib.rs
+      ];
       # The store crate and the base modules below it. Its build script
       # discovers the first-party Plugin trees for every crate.
       store-files = [
@@ -262,6 +268,7 @@
           ./Cargo.toml
           ./Cargo.lock
           ./components/signal-codes
+          ./components/evals-stats
           ./src
           # Generated configuration templates; a unit test proves they match
           # the schema in src/config/schema.rs.
@@ -359,7 +366,7 @@
           ./src/workspace_extensions.rs
           ./src/workspace_extensions
           ./src/workspace_roots.rs
-        ] ++ plugin-contract-files ++ plugin-sdk-test-files ++ wire-files ++ store-stub-files ++ cli-machine-files ++ machine-files ++ server-stub-files ++ integration-tests-stub-files ++ [
+        ] ++ plugin-contract-files ++ plugin-sdk-test-files ++ wire-files ++ evals-stats-stub-files ++ store-stub-files ++ cli-machine-files ++ machine-files ++ server-stub-files ++ integration-tests-stub-files ++ [
           (pkgs.lib.fileset.fileFilter (file: file.name == "host.json") ./plugins)
         ]);
       };
@@ -389,7 +396,7 @@
           # compiles the wire modules.
           ./components/wire/Cargo.toml
           ./components/wire/src/lib.rs
-        ] ++ store-lib-stub-files ++ cli-stub-files ++ server-stub-files ++ machine-stub-files ++ integration-tests-stub-files);
+        ] ++ evals-stats-stub-files ++ store-lib-stub-files ++ cli-stub-files ++ server-stub-files ++ machine-stub-files ++ integration-tests-stub-files);
       };
 
 
@@ -679,7 +686,7 @@
         pname = "cowboy";
         version = "0.1.0";
         src = cowboy-src;
-        hash = "sha256-gsPKBCDdoHyi4Izaa3N2ZB6HMIjoVuuNGVR3iWojeDY=";
+        hash = "sha256-pCzQd/MWsZ2CddEH6jxeOOrmCvAgccv4ON/W5MP7BDA=";
         preBuild = staticCratesVendorPatch + ''
           export PATH="${cardeaVendorGit}/bin:$PATH"
         '';
@@ -1638,7 +1645,7 @@
           jq
           go
           imagemagick
-          python3
+          (python3.withPackages (ps: [ ps.numpy ps.scipy ]))
           util-linux
           iproute2
           # `assert_process_stopped` reads process state with `ps`. A host that

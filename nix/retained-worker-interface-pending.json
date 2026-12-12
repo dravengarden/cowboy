@@ -1,1 +1,9 @@
-null
+{
+  "change": "chg-7c77sv",
+  "pin": "f621b15c87850206abe7ab1aa0e418f3a72ba7e4",
+  "files": {
+    "Cargo.lock": "b021526bd71c5e6947eb107576658ea7b591ee604e6529f446d8de4471e850c5",
+    "Cargo.toml": "86d28f219af12b477381dc8fec39062603669934a451dcb2168bc47ef81f3cce",
+    "components/store/Cargo.toml": "c08f79dd024f788d77551c3a1b5381f34aa4bee600274afeedda3bb54eca2bee"
+  }
+}

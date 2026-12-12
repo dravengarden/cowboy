@@ -26,6 +26,7 @@ export const CRATES: Record<string, string> = {
   cowboy: "src",
   cowboy_cli: "components/cli/src",
   cowboy_store: "components/store/src",
+  cowboy_evals_stats: "components/evals-stats/src",
   cowboy_server_accounts: "components/server-accounts/src",
   cowboy_server_auth: "components/server-auth/src",
   cowboy_server_code: "components/server-code/src",
