@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "matrix-pi-gemini",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.9.0",
   "display": {
@@ -276,6 +276,29 @@
       {
         "id": "google-ai-ultra",
         "label": "Google AI Ultra (Pi sign-in)",
+        "flow": "browser_code",
+        "executor": {
+          "kind": "command_v1",
+          "component": {
+            "kind": "provider_adapter",
+            "slot": "matrix-pi"
+          },
+          "arguments": [
+            "--matrix-pi-login",
+            "google-ai-ultra"
+          ],
+          "terminal": "pty",
+          "challenge": "browser_code",
+          "environment": {},
+          "preflight": []
+        },
+        "required_bundle_keys": [
+          "auth_json"
+        ]
+      },
+      {
+        "id": "google-ai-ultra-subscription",
+        "label": "Personal Google AI Ultra (Pi sign-in)",
         "flow": "browser_code",
         "native_identity": {
           "kind": "owner_declared_v1",
