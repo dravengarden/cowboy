@@ -1,7 +1,7 @@
 {
  "default_tools": {
   "Agent": {
-   "input_schema": "2a099fe78ecec63f",
+   "input_schema": "16c19a3582e768c1",
    "description": "b01761d951f98e1b"
   },
   "AskUserQuestion": {
@@ -9,8 +9,8 @@
    "description": "0eea43055c9fc99e"
   },
   "Bash": {
-   "input_schema": "bdaf40923f7e3ec4",
-   "description": "11d631d16167ff13"
+   "input_schema": "3379156a3255357b",
+   "description": "6e91209469068584"
   },
   "CronCreate": {
    "input_schema": "6ccb32658c919aec",
@@ -34,7 +34,7 @@
   },
   "EnterPlanMode": {
    "input_schema": "277aa041eeeb5241",
-   "description": "f8411588a57b5c38"
+   "description": "3a2ceeec1d5ea18b"
   },
   "EnterWorktree": {
    "input_schema": "a0b0969bf1c9760d",
@@ -42,11 +42,11 @@
   },
   "ExitPlanMode": {
    "input_schema": "12a770f9973ad50c",
-   "description": "fe30ebb4bbb58a13"
+   "description": "9474b42a04fe6a2f"
   },
   "ExitWorktree": {
-   "input_schema": "bff9b901e1563ba5",
-   "description": "a90269e4a07fde31"
+   "input_schema": "bbff5d5dd6ad85f4",
+   "description": "3988cd42ce881979"
   },
   "ListAgents": {
    "input_schema": "30ca4196805ce64c",
@@ -110,7 +110,7 @@
   },
   "Workflow": {
    "input_schema": "684063ecd76bded9",
-   "description": "ef0df2163903276f"
+   "description": "b438a364f0b7d528"
   },
   "Write": {
    "input_schema": "d24e60ae1c8771d8",

@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "as_of": "2026-12-11",
+  "as_of": "2026-12-12",
   "inputs": {
     "repository": {
       "count": 101,
@@ -14,52 +14,61 @@
     "normalized_capability_rows": 118,
     "excluded_after_snapshot": 0,
     "methodology": "sha256:1a7de7d9cd0a1c404047d76b6a593960df7c2a8ec2cb733b81766a0613f3d9a3",
-    "targets": "sha256:34bbbd6e51d1c24d6d3c14e72a708b5feb1bfcac02439474406cdf71c451e424"
+    "targets": "sha256:daa3a4aae0464b1bd646d366764f0b733026f5ac04b435f4c94526ab7985f8a9"
   },
   "bindings": [
     {
-      "id": "gpt-6.2-astra:max",
+      "id": "gpt-6.3-astra:low",
       "provider": "codex",
-      "preset": "astra-max",
+      "preset": "astra-6-3-low",
       "values": {
-        "model": "gpt-6.2-astra",
-        "reasoning_effort": "max"
+        "model": "gpt-6.3-astra",
+        "reasoning_effort": "low"
       }
     },
     {
-      "id": "gpt-6.2-astra:medium",
+      "id": "gpt-6.3-astra:medium",
       "provider": "codex",
-      "preset": "astra-medium",
+      "preset": "astra-6-3-medium",
       "values": {
-        "model": "gpt-6.2-astra",
+        "model": "gpt-6.3-astra",
         "reasoning_effort": "medium"
       }
     },
     {
-      "id": "gpt-6.2-sol:max",
+      "id": "gpt-6.3-astra:high",
       "provider": "codex",
-      "preset": "sol-6-2-max",
+      "preset": "astra-6-3-high",
       "values": {
-        "model": "gpt-6.2-sol",
+        "model": "gpt-6.3-astra",
+        "reasoning_effort": "high"
+      }
+    },
+    {
+      "id": "gpt-6.3-astra:xhigh",
+      "provider": "codex",
+      "preset": "astra-6-3-xhigh",
+      "values": {
+        "model": "gpt-6.3-astra",
+        "reasoning_effort": "xhigh"
+      }
+    },
+    {
+      "id": "gpt-6.3-astra:max",
+      "provider": "codex",
+      "preset": "astra-6-3-max",
+      "values": {
+        "model": "gpt-6.3-astra",
         "reasoning_effort": "max"
       }
     },
     {
-      "id": "gpt-6.2-sol:medium",
+      "id": "gpt-6.3-astra:ultra",
       "provider": "codex",
-      "preset": "sol-6-2-medium",
+      "preset": "astra-6-3-ultra",
       "values": {
-        "model": "gpt-6.2-sol",
-        "reasoning_effort": "medium"
-      }
-    },
-    {
-      "id": "gpt-6-luna:max",
-      "provider": "codex",
-      "preset": "luna-6-max",
-      "values": {
-        "model": "gpt-6-luna",
-        "reasoning_effort": "max"
+        "model": "gpt-6.3-astra",
+        "reasoning_effort": "ultra"
       }
     },
     {
@@ -268,6 +277,42 @@
         "permission_mode": "always-approve",
         "reasoning_effort": "high"
       }
+    },
+    {
+      "id": "gemini-4-neon:high@matrix-pi-gemini",
+      "provider": "matrix-pi-gemini",
+      "preset": "gemini-neon-high",
+      "values": {
+        "model": "google-ai-ultra/gemini-4-neon",
+        "reasoning_effort": "high"
+      }
+    },
+    {
+      "id": "gemini-4-neon:xhigh@matrix-pi-gemini",
+      "provider": "matrix-pi-gemini",
+      "preset": "gemini-neon-xhigh",
+      "values": {
+        "model": "google-ai-ultra/gemini-4-neon",
+        "reasoning_effort": "xhigh"
+      }
+    },
+    {
+      "id": "gemini-4-hydrogen:high@matrix-pi-gemini",
+      "provider": "matrix-pi-gemini",
+      "preset": "gemini-hydrogen-high",
+      "values": {
+        "model": "google-ai-ultra/gemini-4-hydrogen",
+        "reasoning_effort": "high"
+      }
+    },
+    {
+      "id": "gemini-4-carbon:high@matrix-pi-gemini",
+      "provider": "matrix-pi-gemini",
+      "preset": "gemini-carbon-high",
+      "values": {
+        "model": "google-ai-ultra/gemini-4-carbon",
+        "reasoning_effort": "high"
+      }
     }
   ],
   "dropped_groups": [
@@ -277,18 +322,258 @@
   "unmapped_targets": [],
   "targets": [
     {
+      "id": "gpt-6.3-astra:low",
+      "vendor": "openai",
+      "model": "gpt-6.3-astra",
+      "effort": "low",
+      "provider": "codex",
+      "preset": "astra-6-3-low",
+      "values": {
+        "model": "gpt-6.3-astra",
+        "reasoning_effort": "low"
+      },
+      "executable": true,
+      "provisional": false,
+      "tasks": {
+        "agentic_coding": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "code_review": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "reasoning": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "long_context": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "tool_use": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "writing": {
+          "status": "insufficient",
+          "lineages": 0
+        }
+      },
+      "cost_groups": {}
+    },
+    {
+      "id": "gpt-6.3-astra:medium",
+      "vendor": "openai",
+      "model": "gpt-6.3-astra",
+      "effort": "medium",
+      "provider": "codex",
+      "preset": "astra-6-3-medium",
+      "values": {
+        "model": "gpt-6.3-astra",
+        "reasoning_effort": "medium"
+      },
+      "executable": true,
+      "provisional": false,
+      "tasks": {
+        "agentic_coding": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "code_review": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "reasoning": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "long_context": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "tool_use": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "writing": {
+          "status": "insufficient",
+          "lineages": 0
+        }
+      },
+      "cost_groups": {}
+    },
+    {
+      "id": "gpt-6.3-astra:high",
+      "vendor": "openai",
+      "model": "gpt-6.3-astra",
+      "effort": "high",
+      "provider": "codex",
+      "preset": "astra-6-3-high",
+      "values": {
+        "model": "gpt-6.3-astra",
+        "reasoning_effort": "high"
+      },
+      "executable": true,
+      "provisional": false,
+      "tasks": {
+        "agentic_coding": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "code_review": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "reasoning": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "long_context": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "tool_use": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "writing": {
+          "status": "insufficient",
+          "lineages": 0
+        }
+      },
+      "cost_groups": {}
+    },
+    {
+      "id": "gpt-6.3-astra:xhigh",
+      "vendor": "openai",
+      "model": "gpt-6.3-astra",
+      "effort": "xhigh",
+      "provider": "codex",
+      "preset": "astra-6-3-xhigh",
+      "values": {
+        "model": "gpt-6.3-astra",
+        "reasoning_effort": "xhigh"
+      },
+      "executable": true,
+      "provisional": false,
+      "tasks": {
+        "agentic_coding": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "code_review": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "reasoning": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "long_context": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "tool_use": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "writing": {
+          "status": "insufficient",
+          "lineages": 0
+        }
+      },
+      "cost_groups": {}
+    },
+    {
+      "id": "gpt-6.3-astra:max",
+      "vendor": "openai",
+      "model": "gpt-6.3-astra",
+      "effort": "max",
+      "provider": "codex",
+      "preset": "astra-6-3-max",
+      "values": {
+        "model": "gpt-6.3-astra",
+        "reasoning_effort": "max"
+      },
+      "executable": true,
+      "provisional": false,
+      "tasks": {
+        "agentic_coding": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "code_review": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "reasoning": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "long_context": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "tool_use": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "writing": {
+          "status": "insufficient",
+          "lineages": 0
+        }
+      },
+      "cost_groups": {}
+    },
+    {
+      "id": "gpt-6.3-astra:ultra",
+      "vendor": "openai",
+      "model": "gpt-6.3-astra",
+      "effort": "ultra",
+      "provider": "codex",
+      "preset": "astra-6-3-ultra",
+      "values": {
+        "model": "gpt-6.3-astra",
+        "reasoning_effort": "ultra"
+      },
+      "executable": true,
+      "provisional": false,
+      "tasks": {
+        "agentic_coding": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "code_review": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "reasoning": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "long_context": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "tool_use": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "writing": {
+          "status": "insufficient",
+          "lineages": 0
+        }
+      },
+      "cost_groups": {}
+    },
+    {
       "id": "gpt-6.2-astra:max",
       "vendor": "openai",
       "model": "gpt-6.2-astra",
       "effort": "max",
       "released": "2026-11-17",
-      "provider": "codex",
-      "preset": "astra-max",
-      "values": {
-        "model": "gpt-6.2-astra",
-        "reasoning_effort": "max"
-      },
-      "executable": true,
+      "executable": false,
       "provisional": false,
       "tasks": {
         "agentic_coding": {
@@ -296,7 +581,7 @@
           "mean": 0.637,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "medium"
         },
         "code_review": {
@@ -304,7 +589,7 @@
           "mean": 1,
           "uncertainty": 0.05,
           "lineages": 3,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "high"
         },
         "reasoning": {
@@ -312,7 +597,7 @@
           "mean": 0.95,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "medium"
         },
         "long_context": {
@@ -340,13 +625,7 @@
       "model": "gpt-6.2-astra",
       "effort": "medium",
       "released": "2026-11-17",
-      "provider": "codex",
-      "preset": "astra-medium",
-      "values": {
-        "model": "gpt-6.2-astra",
-        "reasoning_effort": "medium"
-      },
-      "executable": true,
+      "executable": false,
       "provisional": false,
       "tasks": {
         "agentic_coding": {
@@ -358,7 +637,7 @@
           "mean": 0.65,
           "uncertainty": 0.103,
           "lineages": 3,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "high"
         },
         "reasoning": {
@@ -366,7 +645,7 @@
           "mean": 0.875,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "medium"
         },
         "long_context": {
@@ -394,13 +673,7 @@
       "model": "gpt-6.2-sol",
       "effort": "max",
       "released": "2026-11-17",
-      "provider": "codex",
-      "preset": "sol-6-2-max",
-      "values": {
-        "model": "gpt-6.2-sol",
-        "reasoning_effort": "max"
-      },
-      "executable": true,
+      "executable": false,
       "provisional": false,
       "tasks": {
         "agentic_coding": {
@@ -408,7 +681,7 @@
           "mean": 0.604,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "medium"
         },
         "code_review": {
@@ -420,7 +693,7 @@
           "mean": 0.841,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "medium"
         },
         "long_context": {
@@ -447,13 +720,7 @@
       "model": "gpt-6.2-sol",
       "effort": "medium",
       "released": "2026-11-17",
-      "provider": "codex",
-      "preset": "sol-6-2-medium",
-      "values": {
-        "model": "gpt-6.2-sol",
-        "reasoning_effort": "medium"
-      },
-      "executable": true,
+      "executable": false,
       "provisional": false,
       "tasks": {
         "agentic_coding": {
@@ -465,7 +732,7 @@
           "mean": 0.633,
           "uncertainty": 0.072,
           "lineages": 3,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "high"
         },
         "reasoning": {
@@ -473,7 +740,7 @@
           "mean": 0.771,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "medium"
         },
         "long_context": {
@@ -500,13 +767,7 @@
       "vendor": "openai",
       "model": "gpt-6-luna",
       "effort": "max",
-      "provider": "codex",
-      "preset": "luna-6-max",
-      "values": {
-        "model": "gpt-6-luna",
-        "reasoning_effort": "max"
-      },
-      "executable": true,
+      "executable": false,
       "provisional": false,
       "tasks": {
         "agentic_coding": {
@@ -514,7 +775,7 @@
           "mean": 0.129,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "medium"
         },
         "code_review": {
@@ -526,7 +787,7 @@
           "mean": 0.321,
           "uncertainty": 0.106,
           "lineages": 3,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "high"
         },
         "long_context": {
@@ -567,7 +828,7 @@
           "mean": 0.657,
           "uncertainty": 0.069,
           "lineages": 3,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "high"
         },
         "code_review": {
@@ -579,7 +840,7 @@
           "mean": 0.888,
           "uncertainty": 0.063,
           "lineages": 3,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "high"
         },
         "long_context": {
@@ -628,7 +889,7 @@
           "mean": 0.831,
           "uncertainty": 0.071,
           "lineages": 3,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "high"
         },
         "long_context": {
@@ -668,7 +929,7 @@
           "mean": 0.633,
           "uncertainty": 0.053,
           "lineages": 3,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "high"
         },
         "code_review": {
@@ -680,7 +941,7 @@
           "mean": 0.777,
           "uncertainty": 0.077,
           "lineages": 3,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "high"
         },
         "long_context": {
@@ -729,7 +990,7 @@
           "mean": 0.688,
           "uncertainty": 0.08,
           "lineages": 3,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "high"
         },
         "long_context": {
@@ -819,7 +1080,7 @@
           "mean": 0.597,
           "uncertainty": 0.066,
           "lineages": 4,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "high"
         },
         "long_context": {
@@ -867,7 +1128,7 @@
           "mean": 0.3,
           "uncertainty": 0.055,
           "lineages": 3,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "high"
         },
         "long_context": {
@@ -1570,7 +1831,7 @@
           "mean": 0.748,
           "uncertainty": 0.083,
           "lineages": 3,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "high"
         },
         "long_context": {
@@ -1639,7 +1900,7 @@
           "mean": 0.637,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "medium"
         },
         "code_review": {
@@ -1651,7 +1912,7 @@
           "mean": 0.654,
           "uncertainty": 0.074,
           "lineages": 2,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "medium"
         },
         "long_context": {
@@ -1685,7 +1946,7 @@
           "mean": 0.651,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "medium"
         },
         "code_review": {
@@ -1697,7 +1958,7 @@
           "mean": 0.905,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "medium"
         },
         "long_context": {
@@ -1731,7 +1992,7 @@
           "mean": 0.569,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "medium"
         },
         "code_review": {
@@ -1743,7 +2004,7 @@
           "mean": 0.689,
           "uncertainty": 0.077,
           "lineages": 3,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "high"
         },
         "long_context": {
@@ -1812,7 +2073,7 @@
           "mean": 0.545,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "medium"
         },
         "code_review": {
@@ -1891,7 +2152,7 @@
           "mean": 0.272,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "medium"
         },
         "code_review": {
@@ -1903,7 +2164,7 @@
           "mean": 0.416,
           "uncertainty": 0.067,
           "lineages": 3,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "high"
         },
         "long_context": {
@@ -1937,7 +2198,7 @@
           "mean": 0.354,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "medium"
         },
         "code_review": {
@@ -1949,7 +2210,7 @@
           "mean": 0.447,
           "uncertainty": 0.124,
           "lineages": 3,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "high"
         },
         "long_context": {
@@ -1983,7 +2244,7 @@
           "mean": 0.128,
           "uncertainty": 0.05,
           "lineages": 2,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "medium"
         },
         "code_review": {
@@ -1995,7 +2256,7 @@
           "mean": 0.262,
           "uncertainty": 0.137,
           "lineages": 3,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "high"
         },
         "long_context": {
@@ -2083,7 +2344,7 @@
           "mean": 0.592,
           "uncertainty": 0.16,
           "lineages": 2,
-          "max_age_days": 140,
+          "max_age_days": 141,
           "confidence": "medium"
         },
         "writing": {
@@ -2113,7 +2374,7 @@
           "mean": 0.583,
           "uncertainty": 0.083,
           "lineages": 3,
-          "max_age_days": 23,
+          "max_age_days": 24,
           "confidence": "high"
         },
         "reasoning": {
@@ -2137,6 +2398,170 @@
         "minutes_per_task": 4,
         "tokens_per_task": 4
       }
+    },
+    {
+      "id": "gemini-4-neon:high@matrix-pi-gemini",
+      "vendor": "google",
+      "model": "gemini-4-neon",
+      "effort": "high",
+      "provider": "matrix-pi-gemini",
+      "preset": "gemini-neon-high",
+      "values": {
+        "model": "google-ai-ultra/gemini-4-neon",
+        "reasoning_effort": "high"
+      },
+      "executable": true,
+      "provisional": false,
+      "tasks": {
+        "agentic_coding": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "code_review": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "reasoning": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "long_context": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "tool_use": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "writing": {
+          "status": "insufficient",
+          "lineages": 0
+        }
+      },
+      "cost_groups": {}
+    },
+    {
+      "id": "gemini-4-neon:xhigh@matrix-pi-gemini",
+      "vendor": "google",
+      "model": "gemini-4-neon",
+      "effort": "xhigh",
+      "provider": "matrix-pi-gemini",
+      "preset": "gemini-neon-xhigh",
+      "values": {
+        "model": "google-ai-ultra/gemini-4-neon",
+        "reasoning_effort": "xhigh"
+      },
+      "executable": true,
+      "provisional": false,
+      "tasks": {
+        "agentic_coding": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "code_review": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "reasoning": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "long_context": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "tool_use": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "writing": {
+          "status": "insufficient",
+          "lineages": 0
+        }
+      },
+      "cost_groups": {}
+    },
+    {
+      "id": "gemini-4-hydrogen:high@matrix-pi-gemini",
+      "vendor": "google",
+      "model": "gemini-4-hydrogen",
+      "effort": "high",
+      "provider": "matrix-pi-gemini",
+      "preset": "gemini-hydrogen-high",
+      "values": {
+        "model": "google-ai-ultra/gemini-4-hydrogen",
+        "reasoning_effort": "high"
+      },
+      "executable": true,
+      "provisional": false,
+      "tasks": {
+        "agentic_coding": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "code_review": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "reasoning": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "long_context": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "tool_use": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "writing": {
+          "status": "insufficient",
+          "lineages": 0
+        }
+      },
+      "cost_groups": {}
+    },
+    {
+      "id": "gemini-4-carbon:high@matrix-pi-gemini",
+      "vendor": "google",
+      "model": "gemini-4-carbon",
+      "effort": "high",
+      "provider": "matrix-pi-gemini",
+      "preset": "gemini-carbon-high",
+      "values": {
+        "model": "google-ai-ultra/gemini-4-carbon",
+        "reasoning_effort": "high"
+      },
+      "executable": true,
+      "provisional": false,
+      "tasks": {
+        "agentic_coding": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "code_review": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "reasoning": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "long_context": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "tool_use": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "writing": {
+          "status": "insufficient",
+          "lineages": 0
+        }
+      },
+      "cost_groups": {}
     }
   ],
   "tiers": {
@@ -2247,44 +2672,24 @@
       },
       "review": {
         "tied_with_flagship": [],
-        "compared_tasks": [
-          "code_review"
-        ],
+        "compared_tasks": [],
         "notes": [
-          "insufficient task coverage, not ranked: luna-6-max, sol-6-2-max"
-        ],
-        "flagship": "astra-max",
-        "strong": "sol-6-2-medium",
-        "workhorse": "astra-max",
-        "value": "astra-medium"
+          "candidates do not share enough scored tasks to be ranked"
+        ]
       },
       "design_review": {
         "tied_with_flagship": [],
-        "compared_tasks": [
-          "code_review",
-          "reasoning"
-        ],
+        "compared_tasks": [],
         "notes": [
-          "insufficient task coverage, not ranked: luna-6-max, sol-6-2-max"
-        ],
-        "flagship": "astra-max",
-        "strong": "astra-medium",
-        "workhorse": "astra-max",
-        "value": "astra-medium"
+          "candidates do not share enough scored tasks to be ranked"
+        ]
       },
       "analysis": {
         "tied_with_flagship": [],
-        "compared_tasks": [
-          "agentic_coding",
-          "reasoning"
-        ],
+        "compared_tasks": [],
         "notes": [
-          "insufficient task coverage, not ranked: astra-medium, sol-6-2-medium"
-        ],
-        "flagship": "astra-max",
-        "strong": "sol-6-2-max",
-        "workhorse": "sol-6-2-max",
-        "value": "sol-6-2-max"
+          "candidates do not share enough scored tasks to be ranked"
+        ]
       }
     },
     "codex-deepseek": {
@@ -2378,6 +2783,36 @@
       }
     },
     "matrix-pi-deepseek": {
+      "session_default": {
+        "tied_with_flagship": [],
+        "compared_tasks": [],
+        "notes": [
+          "candidates do not share enough scored tasks to be ranked"
+        ]
+      },
+      "review": {
+        "tied_with_flagship": [],
+        "compared_tasks": [],
+        "notes": [
+          "candidates do not share enough scored tasks to be ranked"
+        ]
+      },
+      "design_review": {
+        "tied_with_flagship": [],
+        "compared_tasks": [],
+        "notes": [
+          "candidates do not share enough scored tasks to be ranked"
+        ]
+      },
+      "analysis": {
+        "tied_with_flagship": [],
+        "compared_tasks": [],
+        "notes": [
+          "candidates do not share enough scored tasks to be ranked"
+        ]
+      }
+    },
+    "matrix-pi-gemini": {
       "session_default": {
         "tied_with_flagship": [],
         "compared_tasks": [],
@@ -2461,6 +2896,9 @@
       "order": []
     },
     "matrix-pi-deepseek": {
+      "order": []
+    },
+    "matrix-pi-gemini": {
       "order": []
     },
     "matrix-pi-openai": {

@@ -28,6 +28,13 @@ test("classic events carry the base hook input context-mod.js records", () => {
   // Effort first appears after a tool batch, as recordEffort assumes.
   assert.equal(classic("background_idle", "UserPromptSubmit").effort, null);
   assert.deepEqual(classic("background_idle", "PostToolBatch").effort, ["level"]);
+  // From 2.1.345 the model and its context window, which recordHookBase and
+  // recordEffort carry into reproduced tool and permission hook input.
+  for (const name of ["PostToolBatch", "Stop"]) {
+    const { keys } = classic("background_idle", name);
+    for (const key of ["model", "context_window"]) assert.ok(keys.includes(key), `${name} ${key}`);
+  }
+  assert.ok(classic("background_idle", "SessionStart").keys.includes("model"));
   const start = classic("background_idle", "SubagentStart");
   assert.equal(start.agent_type, "general-purpose");
   assert.equal(start.has_agent_id, true);

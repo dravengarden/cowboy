@@ -2321,3 +2321,16 @@ test("complete native inventory reconciles known IDs only and respects registrat
   await f.result("prompt", { stopReason: "end_turn" });
   assert.equal(f.proxy.directNativePinned, true);
 });
+
+test("direct-native sessions keep MCP tools eager under agy 1.5.26+", async () => {
+  const { nativeSessionParams } = await import("./direct-native-runtime.mjs");
+  const server = { name: "matrix", command: "/bin/matrix", args: [], env: [] };
+  const bare = { cwd: "/w", mcpServers: [], _meta: { other: 1 } };
+  nativeSessionParams(bare, [server], undefined, false);
+  assert.deepEqual(bare._meta, { other: 1, antigravity: { forceAllToolsEager: true } });
+  const projected = { cwd: "/w", _meta: { antigravity: { systemPrompt: { append: "A" } } } };
+  nativeSessionParams(projected, [server], "P", false);
+  assert.deepEqual(projected._meta, {
+    antigravity: { systemPrompt: { append: "A\n\nP" }, forceAllToolsEager: true },
+  });
+});

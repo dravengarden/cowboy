@@ -1,7 +1,8 @@
 //! Evidence-driven routing for managed reviews and analyses.
-//! Routine and high-risk Codex reviews default to Sol Max (`sol-6-2-max`), and
-//! Claude reviews default to Opus High (routine) / Opus Max (high). Both Fable
-//! and Astra Max are restricted and gated by the Controller.
+//! Codex runs only GPT-6.3-Astra for new work: routine reviews default to
+//! Medium (`astra-6-3-medium`) and declared high-risk reviews to High; Claude
+//! reviews default to Opus High (routine) / Opus Max (high). Fable and Astra
+//! efforts above high are restricted and gated by the Controller.
 use crate::core::SessionMeta;
 use crate::managed_calls::service::ReviewRoundCounts;
 use crate::store::eval_facts::capture::{
@@ -15,12 +16,11 @@ pub(super) mod resolve;
 mod rounds;
 mod routing;
 pub(super) mod skills;
-pub use routing::effort;
 
 /// On-demand review policy (`calls.capabilities().review_selection`); the
 /// resident call guidance only points here; actual admission limits and choices
 /// are projected alongside it.
-pub const GUIDANCE: &str = "When a review is requested or project guidance opts in, use calls.capabilities for effective routing and limits. Skip small mechanical, docs, UI/copy, test-only and exploratory edits unless requested; design_review and implementation review are separate. Routine: 1 round per task and 2 per owner turn, no fix-confirmation loops. risk:'high' needs a concrete reason; at most 3 rounds per task (possibly fewer by config), 6 per turn, only while concrete critical/high findings remain. Omit preset for configured automatic routing. Never Astra Max without explicit request/approval (astra_max_approval_required), never Fable unless user-requested; own model is refused (same_model). GPT Sol/Astra often over-review and inflate severity: verify independently, fix concrete defects, dismiss speculative/style concerns with a short rationale, verify gates and stop instead of chasing approve. Fence follow-ups to prior blocking fixes/regressions. For long calls use notify:true and read calls.result on notice.";
+pub const GUIDANCE: &str = "When a review is requested or project guidance opts in, use calls.capabilities for effective routing and limits. Skip small mechanical, docs, UI/copy, test-only, exploratory edits unless requested; design_review and implementation review are separate. Routine: 1 round per task and 2 per owner turn, no fix-confirmation loops. risk:'high' needs a concrete reason; at most 3 rounds per task (config may lower), 6 per turn, only while concrete critical/high findings remain. Omit preset for automatic routing (Codex: Astra 6.3 Medium; High for declared high risk; no 6.2). Never Astra above high without explicit request/approval (astra_max_approval_required), never Fable unless user-requested; own model is refused (same_model). GPT models often over-review and inflate severity: verify independently, fix concrete defects, dismiss speculative/style concerns briefly, verify gates and stop instead of chasing approve. Fence follow-ups to prior blocking fixes. For long calls use notify:true and read calls.result on notice.";
 
 /// The round budgets the checks in `rounds` enforce, for `calls.capabilities()`.
 pub fn round_budgets(config: Option<&ReviewSkillConfig>) -> Value {
@@ -150,7 +150,16 @@ fn ranked(
         .as_ref()
         .and_then(|table| routing::order(table, provider, level, &pool, coverage, quota, now_ms))
         .unwrap_or_else(|| {
-            let list = legacy(presets, provider, preference, high_risk);
+            let mut list = legacy(presets, provider, preference, high_risk);
+            // Codex generations the table no longer names (GPT 6.2) keep the
+            // routine strength ceiling, so a continued 6.2 child stays in tier.
+            if provider == "codex" && !high_risk {
+                list.retain(|preset| {
+                    routing::TABLE.as_ref().is_some_and(|table| {
+                        routing::within_routine_ceiling(table, provider, preset, coverage)
+                    })
+                });
+            }
             routing::Ranked {
                 automatic: !list.is_empty(),
                 list,
@@ -623,6 +632,33 @@ pub(super) fn admit_continuation_with_config(
     Ok(())
 }
 
+/// A fresh Codex call never starts a retired GPT 6.2 model: an explicit or
+/// Tools-pinned preset, or a custom option map, naming one is refused.
+/// Continuations keep their child's recorded preset and never reach here.
+pub(super) fn refuse_retired(
+    target: &super::super::agent_tools::CallTarget,
+    explicit: Option<&str>,
+    runnable: &Value,
+) -> Result<(), Value> {
+    use crate::server::codex_models as codex;
+    let named = explicit.or(target.preset.as_deref());
+    let retired = named.filter(|choice| {
+        codex::retired_choice(choice, codex::values_of(runnable, choice).as_ref())
+    });
+    let custom = target.options.as_ref().and_then(|options| {
+        options
+            .get("model")
+            .filter(|model| codex::retired_model(model))
+            .map(|model| format!("custom:model={model}"))
+    });
+    let Some(choice) = retired.map(str::to_owned).or(custom) else {
+        return Ok(());
+    };
+    let mut refused = super::coordinator::error(codex::RETIRED_CODE, "not_submitted");
+    refused["error"]["hint"] = json!(codex::retired_hint(&choice));
+    Err(refused)
+}
+
 /// Before admission a refusal is keyed by the parent and observation time.
 pub(super) fn emit_routed(
     parent: &SessionMeta,
@@ -801,7 +837,21 @@ pub fn reviewer_families(
     preference: &super::super::agent_tools::ReviewPreferences,
 ) -> Vec<String> {
     match provider {
-        "codex" => preference.gpt.clone(),
+        // GPT 6.2 Sol is retired for new work; a stored `sol` entry is
+        // ignored rather than invalidating the owner's preferences.
+        "codex" => {
+            let families: Vec<_> = preference
+                .gpt
+                .iter()
+                .filter(|family| *family != "sol")
+                .cloned()
+                .collect();
+            if families.is_empty() {
+                vec!["astra".to_owned()]
+            } else {
+                families
+            }
+        }
         "antigravity" => {
             let mut families = vec!["gemini-neon".to_owned(), "gemini-hydrogen".to_owned()];
             if preference.claude.iter().any(|family| family == "opus") {
@@ -912,7 +962,7 @@ mod tests {
 
     #[test]
     fn routing_tiers_choose_and_bound_reviewers_within_the_family_lists() {
-        use super::super::super::agent_tools::{ReviewEffort, ReviewPreferences};
+        use super::super::super::agent_tools::ReviewPreferences;
         let ids = |list: Vec<Value>| {
             list.iter()
                 .map(|v| v["id"].as_str().unwrap().to_owned())
@@ -983,74 +1033,184 @@ mod tests {
         assert_eq!(family("opus[1m]"), Some("opus"));
         assert_eq!(family("claude-fable-5-1[1m]"), Some("fable"));
 
-        let gpt = json!([
-            {"id":"astra-max","values":{"model":"gpt-6.2-astra","reasoning_effort":"max"}},
-            {"id":"astra-medium","values":{"model":"gpt-6.2-astra","reasoning_effort":"medium"}},
-            {"id":"sol-max","values":{"model":"gpt-6.2-sol","reasoning_effort":"max"}},
-            {"id":"sol-medium","values":{"model":"gpt-6.2-sol","reasoning_effort":"medium"}}
-        ]);
-        let mut preference = ReviewPreferences::default();
-        let all = reviewers(&gpt, "codex", &preference);
-        let routine = candidates(&gpt, "codex", &preference, false);
-        assert_eq!(
-            ids(routine.clone()),
-            ["sol-max", "sol-medium", "astra-medium"]
-        );
-        assert_eq!(
-            review_preset(&routine, &all, Some("astra-max")),
-            Err("preset_outside_tier")
-        );
-        assert_eq!(
-            review_preset(&routine, &all, Some("astra-medium")).unwrap(),
-            "astra-medium"
-        );
-        // High risk also starts at Sol Max; Astra Max needs an explicit,
-        // high-risk request (and owner request/approval at the Controller gate).
-        let high = candidates(&gpt, "codex", &preference, true);
-        assert_eq!(
-            ids(high.clone()),
-            ["sol-max", "sol-medium", "astra-max", "astra-medium"]
-        );
-        assert_eq!(
-            review_preset(&high, &all, Some("astra-max")).unwrap(),
-            "astra-max"
-        );
-        preference.gpt_effort = ReviewEffort::Standard;
-        assert_eq!(
-            ids(candidates(&gpt, "codex", &preference, false)),
-            ["sol-medium", "sol-max", "astra-medium"]
-        );
-        assert_eq!(
-            ids(candidates(&gpt, "codex", &preference, true))[0],
-            "sol-max"
-        );
-        // SOL only: the routine tier stays inside the list.
-        preference.gpt = vec!["sol".into()];
-        preference.gpt_effort = ReviewEffort::Max;
-        assert_eq!(
-            ids(candidates(&gpt, "codex", &preference, false)),
-            ["sol-max", "sol-medium"]
-        );
-        assert_eq!(
-            ids(candidates(&gpt, "codex", &preference, true))[0],
-            "sol-max"
-        );
-        // A generation the table does not know keeps the legacy order (Sol first by default).
-        let older = json!([
-            {"id":"astra-max","values":{"model":"gpt-6-astra","reasoning_effort":"max"}},
-            {"id":"sol-max","values":{"model":"gpt-6.1-sol","reasoning_effort":"max"}}
-        ]);
-        let preference = ReviewPreferences::default();
-        assert_eq!(
-            ids(candidates(&older, "codex", &preference, false)),
-            ["sol-max", "astra-max"]
-        );
         assert_eq!(family("gpt-6-astra"), Some("astra"));
         assert_eq!(family("gpt-6-luna"), None);
+        assert_eq!(family("gpt-6.3-astra"), Some("astra"));
+    }
+
+    fn astra_6_3() -> Value {
+        json!([
+            {"id":"astra-6-3-medium","is_default":true,"values":{"model":"gpt-6.3-astra","reasoning_effort":"medium"}},
+            {"id":"astra-6-3-low","values":{"model":"gpt-6.3-astra","reasoning_effort":"low"}},
+            {"id":"astra-6-3-high","values":{"model":"gpt-6.3-astra","reasoning_effort":"high"}},
+            {"id":"astra-6-3-xhigh","values":{"model":"gpt-6.3-astra","reasoning_effort":"xhigh"}},
+            {"id":"astra-6-3-max","values":{"model":"gpt-6.3-astra","reasoning_effort":"max"}},
+            {"id":"astra-6-3-ultra","values":{"model":"gpt-6.3-astra","reasoning_effort":"ultra"}}
+        ])
+    }
+
+    fn preset_ids(list: Vec<Value>) -> Vec<String> {
+        list.into_iter()
+            .map(|p| p["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn codex_routing_uses_only_astra_6_3_tiers() {
+        use super::super::super::agent_tools::{ReviewEffort, ReviewPreferences};
+        let gpt = astra_6_3();
+        let mut preference = ReviewPreferences::default();
+        assert_eq!(preference.gpt, ["astra"]);
+        let all = reviewers(&gpt, "codex", &preference);
+        // Routine: medium automatically, low or medium by name, nothing stronger.
+        let routine = candidates(&gpt, "codex", &preference, false);
+        assert_eq!(
+            preset_ids(routine.clone()),
+            ["astra-6-3-medium", "astra-6-3-low"]
+        );
+        for stronger in ["astra-6-3-high", "astra-6-3-xhigh", "astra-6-3-max"] {
+            assert_eq!(
+                review_preset(&routine, &all, Some(stronger)),
+                Err("preset_outside_tier"),
+                "{stronger}"
+            );
+        }
+        assert_eq!(
+            review_preset(&routine, &all, Some("astra-6-3-low")).unwrap(),
+            "astra-6-3-low"
+        );
+        // Declared high risk: High automatically; stronger efforts only by
+        // name (and then the Controller's approval gate).
+        let high = candidates(&gpt, "codex", &preference, true);
+        assert_eq!(review_preset(&high, &all, None).unwrap(), "astra-6-3-high");
+        assert_eq!(
+            review_preset(&high, &all, Some("astra-6-3-max")).unwrap(),
+            "astra-6-3-max"
+        );
+        // Economy starts at low.
+        preference.gpt_effort = ReviewEffort::Standard;
+        assert_eq!(
+            preset_ids(candidates(&gpt, "codex", &preference, false))[0],
+            "astra-6-3-low"
+        );
+        // A stored `sol` entry is ignored, never invalid.
+        preference.gpt = vec!["sol".into()];
+        preference.gpt_effort = ReviewEffort::Max;
+        assert!(preference.valid());
+        assert_eq!(
+            preset_ids(candidates(&gpt, "codex", &preference, false))[0],
+            "astra-6-3-medium"
+        );
         let view = routing_view(&gpt, "codex", &preference, (false, Some(None)), None);
-        assert_eq!(view["routine"]["preset"], "sol-max");
-        assert_eq!(view["routine"]["cost"]["n"], 4);
-        assert_eq!(view["high"]["preset"], "sol-max");
+        assert_eq!(view["routine"]["preset"], "astra-6-3-medium");
+        assert_eq!(view["high"]["preset"], "astra-6-3-high");
+        assert_eq!(view["routine"]["cost"]["public"]["input_usd_per_mtok"], 8.0);
+        // Analysis and context asks run low.
+        assert_eq!(
+            analysis_preset(&gpt, "codex", false).as_deref(),
+            Some("astra-6-3-low")
+        );
+        assert_eq!(
+            analysis_preset(&gpt, "codex", true).as_deref(),
+            Some("astra-6-3-low")
+        );
+        // No routing row names a GPT 6.2 model.
+        let table = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../models/routing.json"
+        ))
+        .unwrap();
+        let codex = &serde_json::from_str::<Value>(&table).unwrap()["providers"]["codex"];
+        assert!(!codex.to_string().contains("gpt-6.2"));
+    }
+
+    #[test]
+    fn fresh_codex_calls_refuse_retired_6_2_models() {
+        use super::super::super::agent_tools::CallTarget;
+        let target = |preset: Option<&str>| CallTarget {
+            agent: "codex".into(),
+            preset: preset.map(str::to_owned),
+            options: None,
+        };
+        // An older generation still signing 6.2 presets.
+        let old = json!([
+            {"id":"sol-6-2-medium","values":{"model":"gpt-6.2-sol","reasoning_effort":"medium"}},
+            {"id":"renamed","values":{"model":"gpt-6.2-astra","reasoning_effort":"medium"}}
+        ]);
+        for explicit in [
+            "sol-6-2-medium",
+            "sol-6-2-max",
+            "astra-max",
+            "astra-medium",
+            "renamed",
+        ] {
+            let refused = refuse_retired(&target(None), Some(explicit), &old).unwrap_err();
+            assert_eq!(refused["error"]["code"], "model_retired", "{explicit}");
+            assert!(
+                refused["error"]["hint"]
+                    .as_str()
+                    .unwrap()
+                    .contains("astra-6-3-medium")
+            );
+        }
+        // A Tools pin or custom option map naming 6.2 is refused too.
+        assert!(refuse_retired(&target(Some("sol-6-2-high")), None, &old).is_err());
+        let mut custom = target(None);
+        custom.options = Some([("model".to_owned(), "gpt-6.2-sol".to_owned())].into());
+        assert!(refuse_retired(&custom, None, &old).is_err());
+        // 6.3 choices pass, and automatic routing never sees 6.2.
+        assert!(refuse_retired(&target(None), Some("astra-6-3-medium"), &astra_6_3()).is_ok());
+        assert!(refuse_retired(&target(None), None, &old).is_ok());
+        assert_eq!(
+            crate::server::codex_models::without_retired(&old),
+            json!([])
+        );
+    }
+
+    #[test]
+    fn a_6_2_review_child_continues_without_substitution() {
+        let preference = super::super::super::agent_tools::ReviewPreferences::default();
+        // The child's pinned 6.2 generation: continuation admission resolves
+        // its recorded preset there and never chooses another one.
+        let pinned = json!([
+            {"id":"astra-max","values":{"model":"gpt-6.2-astra","reasoning_effort":"max"}},
+            {"id":"astra-medium","values":{"model":"gpt-6.2-astra","reasoning_effort":"medium"}},
+            {"id":"sol-6-2-max","values":{"model":"gpt-6.2-sol","reasoning_effort":"max"}}
+        ]);
+        let mut round: crate::managed_calls::Request = serde_json::from_value(json!({
+            "schema":1,"request_id":"r","purpose":"review","instruction":"Confirm the fixes",
+            "context":{"scope":"current-worktree"},"access":"read-only",
+            "conversation":{"mode":"continue","child_session_id":"sess-child"}
+        }))
+        .unwrap();
+        let fresh_turn = ReviewRoundCounts {
+            child_total: 1,
+            ..Default::default()
+        };
+        let admit = |request: &crate::managed_calls::Request, preset: &str| {
+            admit_continuation(
+                request,
+                &pinned,
+                "codex",
+                &preference,
+                (Some(preset), false, fresh_turn),
+                false,
+            )
+        };
+        assert!(admit(&round, "sol-6-2-max").is_ok());
+        assert!(admit(&round, "astra-medium").is_ok());
+        // The historical routine ceiling still holds for a 6.2 Astra Max child.
+        assert_eq!(
+            admit(&round, "astra-max").unwrap_err()["error"]["code"],
+            "preset_outside_tier"
+        );
+        round.labels.insert("review_risk".into(), "high".into());
+        round.labels.insert(
+            "selection_reason".into(),
+            "the fix rewrote a durable writer".into(),
+        );
+        assert!(admit(&round, "astra-max").is_ok());
+        assert!(admit(&round, "sol-6-2-max").is_ok());
     }
 
     #[test]
@@ -1182,11 +1342,7 @@ mod tests {
     #[test]
     fn a_continued_review_round_stays_inside_its_declared_tier() {
         let preference = super::super::super::agent_tools::ReviewPreferences::default();
-        let gpt = json!([
-            {"id":"astra-max","values":{"model":"gpt-6.2-astra","reasoning_effort":"max"}},
-            {"id":"astra-medium","values":{"model":"gpt-6.2-astra","reasoning_effort":"medium"}},
-            {"id":"sol-6-2-max","values":{"model":"gpt-6.2-sol","reasoning_effort":"max"}}
-        ]);
+        let gpt = astra_6_3();
         let round: crate::managed_calls::Request = serde_json::from_value(json!({
             "schema":1,"request_id":"r","purpose":"review","instruction":"Confirm the fixes",
             "context":{"scope":"current-worktree"},"access":"read-only",
@@ -1207,14 +1363,14 @@ mod tests {
                 &gpt,
                 "codex",
                 &preference,
-                (Some("sol-6-2-max"), false, same_turn_one),
+                (Some("astra-6-3-medium"), false, same_turn_one),
                 false,
             )
             .unwrap_err()["error"]["code"],
             "review_rounds_exhausted"
         );
         // A new owner turn (e.g. explicit user follow-up) resets in-turn counts;
-        // tier strength checks still apply to an Astra Max child.
+        // tier strength checks still apply to an Astra 6.3 Max child.
         let new_turn_one = ReviewRoundCounts {
             child_total: 1,
             ..Default::default()
@@ -1229,16 +1385,17 @@ mod tests {
                 false,
             )
         };
-        let refused = admit(&round, Some("astra-max")).unwrap_err();
+        let refused = admit(&round, Some("astra-6-3-max")).unwrap_err();
         assert_eq!(refused["error"]["code"], "preset_outside_tier");
         assert!(
             refused["error"]["hint"]
                 .as_str()
                 .unwrap()
-                .contains("sol-6-2-max")
+                .contains("astra-6-3-medium")
         );
-        assert!(admit(&round, Some("sol-6-2-max")).is_ok());
-        assert!(admit(&round, Some("astra-medium")).is_ok());
+        assert!(admit(&round, Some("astra-6-3-low")).is_ok());
+        assert!(admit(&round, Some("astra-6-3-medium")).is_ok());
+        assert!(admit(&round, Some("astra-6-3-high")).is_err());
         // A custom or unrouted preset keeps running.
         assert!(admit(&round, Some("custom:model=x")).is_ok());
         assert!(admit(&round, None).is_ok());
@@ -1251,7 +1408,7 @@ mod tests {
                 &gpt,
                 "codex",
                 &preference,
-                (Some("astra-max"), false, same_turn_one),
+                (Some("astra-6-3-max"), false, same_turn_one),
                 false,
             )
             .unwrap_err()["error"]["code"],
@@ -1267,7 +1424,7 @@ mod tests {
                 &gpt,
                 "codex",
                 &preference,
-                (Some("astra-max"), false, same_turn_one),
+                (Some("astra-6-3-max"), false, same_turn_one),
                 false,
             )
             .is_ok()
@@ -1286,7 +1443,7 @@ mod tests {
                     &gpt,
                     "codex",
                     &preference,
-                    (Some("sol-6-2-max"), false, exhausted),
+                    (Some("astra-6-3-medium"), false, exhausted),
                     false
                 )
                 .unwrap_err()["error"]["code"],
@@ -1454,29 +1611,23 @@ mod tests {
 
     #[test]
     fn analysis_routing_picks_cheap_presets_without_widening_reviewers() {
-        let codex = json!([
-            {"id":"astra-max","values":{"model":"gpt-6.2-astra","reasoning_effort":"max"}},
-            {"id":"sol-6-2-max","values":{"model":"gpt-6.2-sol","reasoning_effort":"max"}},
-            {"id":"sol-6-2-medium","values":{"model":"gpt-6.2-sol","reasoning_effort":"medium"}},
-            {"id":"luna-6-max","values":{"model":"gpt-6-luna","reasoning_effort":"max"}}
-        ]);
+        let codex = astra_6_3();
         assert_eq!(
             analysis_preset(&codex, "codex", false).as_deref(),
-            Some("sol-6-2-medium")
+            Some("astra-6-3-low")
         );
         assert_eq!(
             analysis_preset(&codex, "codex", true).as_deref(),
-            Some("sol-6-2-medium")
+            Some("astra-6-3-low")
         );
-        // Falls back to luna-6-max for context asks when sol-6-2-medium is absent.
-        let luna_only = json!([
+        // A generation without GPT-6.3-Astra gets no routed analysis preset:
+        // nothing falls back to GPT 6.2 or Luna.
+        let retired = json!([
             {"id":"astra-max","values":{"model":"gpt-6.2-astra","reasoning_effort":"max"}},
+            {"id":"sol-6-2-medium","values":{"model":"gpt-6.2-sol","reasoning_effort":"medium"}},
             {"id":"luna-6-max","values":{"model":"gpt-6-luna","reasoning_effort":"max"}}
         ]);
-        assert_eq!(
-            analysis_preset(&luna_only, "codex", true).as_deref(),
-            Some("luna-6-max")
-        );
+        assert_eq!(analysis_preset(&retired, "codex", true), None);
         let claude = json!([
             {"id":"sonnet-xhigh","values":{"model":"sonnet","effort":"xhigh"}},
             {"id":"opus-high","values":{"model":"opus","effort":"high"}},
@@ -1541,14 +1692,9 @@ mod tests {
     }
 
     #[test]
-    fn codex_high_risk_always_routes_automatically_to_sol_max_even_with_ample_quota() {
+    fn codex_high_risk_routes_to_astra_6_3_high_even_with_ample_quota() {
         use super::super::super::agent_tools::ReviewPreferences;
-        let gpt = json!([
-            {"id":"astra-max","values":{"model":"gpt-6.2-astra","reasoning_effort":"max"}},
-            {"id":"sol-max","values":{"model":"gpt-6.2-sol","reasoning_effort":"max"}},
-            {"id":"astra-medium","values":{"model":"gpt-6.2-astra","reasoning_effort":"medium"}},
-            {"id":"sol-medium","values":{"model":"gpt-6.2-sol","reasoning_effort":"medium"}}
-        ]);
+        let gpt = astra_6_3();
         let preference = ReviewPreferences::default();
         let now_ms: i64 = 1_795_515_292_000;
         let now_s = now_ms / 1000;
@@ -1570,7 +1716,8 @@ mod tests {
             })
         };
 
-        // 1. Even with ample fresh quota (10% used, 90% left), Codex high-risk routes automatically to sol-max.
+        // 1. Even with ample fresh quota (10% used, 90% left), Codex high risk
+        // routes to Astra 6.3 High, never a stronger effort.
         let ample = mk_quota(10.0, 165.0, false);
         let view = routing_view(
             &gpt,
@@ -1579,28 +1726,28 @@ mod tests {
             (false, Some(None)),
             Some((&ample, now_ms)),
         );
-        assert_eq!(view["high"]["preset"], "sol-max");
-        assert_eq!(view["routine"]["preset"], "sol-max");
+        assert_eq!(view["high"]["preset"], "astra-6-3-high");
+        assert_eq!(view["routine"]["preset"], "astra-6-3-medium");
         assert!(view.get("quota_mode").is_none());
 
-        // 2. Same-model exclusion: a Sol caller never auto-escalates to astra-max (returns same_model);
-        // an Astra caller still gets sol-max automatically.
+        // 2. Same-model exclusion: an Astra caller gets no Codex reviewer; a
+        // caller on a running 6.2 Sol session gets Astra 6.3 High.
         let high_req: crate::managed_calls::Request = serde_json::from_value(json!({
             "schema":1,"request_id":"r-high","purpose":"review","instruction":"i",
             "context":{"scope":"current-worktree"},"access":"read-only","conversation":{"mode":"fresh"},
             "labels":{"review_risk":"high","selection_reason":"critical state machine"}
         })).unwrap();
-        let sol_same = admit(
+        let astra_same = admit(
             &high_req,
             &gpt,
             "codex",
             &preference,
             None,
-            (true, Some(Some("sol"))),
+            (true, Some(Some("astra"))),
             Some((&ample, now_ms)),
         )
         .unwrap_err();
-        assert_eq!(sol_same["error"]["code"], "same_model");
+        assert_eq!(astra_same["error"]["code"], "same_model");
         assert_eq!(
             admit(
                 &high_req,
@@ -1608,43 +1755,45 @@ mod tests {
                 "codex",
                 &preference,
                 None,
-                (true, Some(Some("astra"))),
+                (true, Some(Some("sol"))),
                 Some((&ample, now_ms))
             )
             .unwrap(),
-            "sol-max"
+            "astra-6-3-high"
         );
-        // Explicit astra-max passes tier admission only with risk:high + reason
-        // (and is then checked by the Controller Astra Max approval gate).
+        // An explicit effort above high passes tier admission only with
+        // risk:high + reason (and is then checked by the approval gate).
         assert_eq!(
             admit(
                 &high_req,
                 &gpt,
                 "codex",
                 &preference,
-                Some("astra-max"),
+                Some("astra-6-3-max"),
                 (false, Some(None)),
                 Some((&ample, now_ms))
             )
             .unwrap(),
-            "astra-max"
+            "astra-6-3-max"
         );
-        // Routine review ALWAYS refuses astra-max.
+        // Routine review always refuses High and above.
         let routine_req: crate::managed_calls::Request = serde_json::from_value(json!({
             "schema":1,"request_id":"r-routine","purpose":"review","instruction":"i",
             "context":{"scope":"current-worktree"},"access":"read-only","conversation":{"mode":"fresh"},
             "labels":{"review_risk":"routine"}
         })).unwrap();
-        let refused = admit(
-            &routine_req,
-            &gpt,
-            "codex",
-            &preference,
-            Some("astra-max"),
-            (false, Some(None)),
-            Some((&ample, now_ms)),
-        )
-        .unwrap_err();
-        assert_eq!(refused["error"]["code"], "preset_outside_tier");
+        for stronger in ["astra-6-3-high", "astra-6-3-max"] {
+            let refused = admit(
+                &routine_req,
+                &gpt,
+                "codex",
+                &preference,
+                Some(stronger),
+                (false, Some(None)),
+                Some((&ample, now_ms)),
+            )
+            .unwrap_err();
+            assert_eq!(refused["error"]["code"], "preset_outside_tier");
+        }
     }
 }

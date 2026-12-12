@@ -3,6 +3,7 @@ import { assertEquals } from "../../tools/test-assert.ts";
 import {
   type CallApproval,
   callApprovalDecisions,
+  callApprovalPresetLabel,
   callApprovalRevisions,
   resetCallApprovals,
   callApprovalReason,
@@ -62,10 +63,12 @@ test("the prompt names the caller, the targets and why", () => {
   assertEquals(callApprovalTitle(presetApproval), "Claude wants to call Codex (Astra Max)");
   assertEquals(
     callApprovalReason(presetApproval),
-    "Astra Max requires your approval before running (Sol Max is the default).",
+    "Astra Max requires your approval before running (Astra 6.3 Medium is the default).",
   );
   assertEquals(callApprovalDecisions(approval()), ["once", "session", "decline"]);
   assertEquals(callApprovalDecisions(presetApproval), ["once", "decline"]);
+  assertEquals(callApprovalPresetLabel("astra-6-3-ultra"), "Astra 6.3 Ultra");
+  assertEquals(callApprovalPresetLabel("astra-6-3-medium"), "astra-6-3-medium");
 });
 
 test("one shared expiry timer is replaced as prompts change; unrelated session selections stay stable", async () => {

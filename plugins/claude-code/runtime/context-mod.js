@@ -18,7 +18,17 @@ function recordEffort(_$, event, next) {
   if (event?.effort && typeof event.effort === "object") {
     hookBase.effort = event.effort;
   }
+  recordModel(event);
   return next(event);
+}
+
+// 2.1.345 adds the model and its context window to tool, permission and
+// Stop hook input; the latest classic event names the current model.
+function recordModel(event) {
+  if (typeof event?.model === "string") hookBase.model = event.model;
+  if (event?.context_window && typeof event.context_window === "object") {
+    hookBase.context_window = event.context_window;
+  }
 }
 
 export function recordHookBase(event) {
@@ -31,6 +41,7 @@ export function recordHookBase(event) {
   if (event?.effort && typeof event.effort === "object") {
     hookBase.effort = event.effort;
   }
+  recordModel(event);
 }
 
 // The native output file is a runtime-home JSONL transcript. Replace only

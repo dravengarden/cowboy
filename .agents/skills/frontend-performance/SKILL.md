@@ -64,7 +64,7 @@ executing a scheduled performance review:
   root causes before writing code.
 
 ### 3. Fix & lock in deterministic regressions
-- Make the smallest orthogonal fix (delegate parallel disjoint slices to Sol
+- Make the smallest orthogonal fix (delegate parallel disjoint slices to Astra 6.3
   when multiple independent hotspots exist).
 - Preserve trusted input, focus restoration, keyboard grammar, scroll anchors,
   IME composition, and Mobile 1:1 swipe (`touchGestures.ts` / `mobile-spatial-presentation.md`).

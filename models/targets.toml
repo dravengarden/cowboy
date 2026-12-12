@@ -11,15 +11,68 @@
 
 schema = 1
 
+# GPT-6.3-Astra is Codex's only model for new work (chg-vr90x2).
+[[targets]]
+id = "gpt-6.3-astra:low"
+vendor = "openai"
+model = "gpt-6.3-astra"
+effort = "low"
+provider = "codex"
+preset = "astra-6-3-low"
+values = { model = "gpt-6.3-astra", reasoning_effort = "low" }
+
+[[targets]]
+id = "gpt-6.3-astra:medium"
+vendor = "openai"
+model = "gpt-6.3-astra"
+effort = "medium"
+provider = "codex"
+preset = "astra-6-3-medium"
+values = { model = "gpt-6.3-astra", reasoning_effort = "medium" }
+
+[[targets]]
+id = "gpt-6.3-astra:high"
+vendor = "openai"
+model = "gpt-6.3-astra"
+effort = "high"
+provider = "codex"
+preset = "astra-6-3-high"
+values = { model = "gpt-6.3-astra", reasoning_effort = "high" }
+
+[[targets]]
+id = "gpt-6.3-astra:xhigh"
+vendor = "openai"
+model = "gpt-6.3-astra"
+effort = "xhigh"
+provider = "codex"
+preset = "astra-6-3-xhigh"
+values = { model = "gpt-6.3-astra", reasoning_effort = "xhigh" }
+
+[[targets]]
+id = "gpt-6.3-astra:max"
+vendor = "openai"
+model = "gpt-6.3-astra"
+effort = "max"
+provider = "codex"
+preset = "astra-6-3-max"
+values = { model = "gpt-6.3-astra", reasoning_effort = "max" }
+
+[[targets]]
+id = "gpt-6.3-astra:ultra"
+vendor = "openai"
+model = "gpt-6.3-astra"
+effort = "ultra"
+provider = "codex"
+preset = "astra-6-3-ultra"
+values = { model = "gpt-6.3-astra", reasoning_effort = "ultra" }
+
+# Retired for new Codex work; kept for historical observations.
 [[targets]]
 id = "gpt-6.2-astra:max"
 vendor = "openai"
 model = "gpt-6.2-astra"
 effort = "max"
 released = "2026-11-17"
-provider = "codex"
-preset = "astra-max"
-values = { model = "gpt-6.2-astra", reasoning_effort = "max" }
 
 [[targets]]
 id = "gpt-6.2-astra:medium"
@@ -27,9 +80,6 @@ vendor = "openai"
 model = "gpt-6.2-astra"
 effort = "medium"
 released = "2026-11-17"
-provider = "codex"
-preset = "astra-medium"
-values = { model = "gpt-6.2-astra", reasoning_effort = "medium" }
 
 [[targets]]
 id = "gpt-6.2-sol:max"
@@ -37,9 +87,6 @@ vendor = "openai"
 model = "gpt-6.2-sol"
 effort = "max"
 released = "2026-11-17"
-provider = "codex"
-preset = "sol-6-2-max"
-values = { model = "gpt-6.2-sol", reasoning_effort = "max" }
 
 [[targets]]
 id = "gpt-6.2-sol:medium"
@@ -47,18 +94,12 @@ vendor = "openai"
 model = "gpt-6.2-sol"
 effort = "medium"
 released = "2026-11-17"
-provider = "codex"
-preset = "sol-6-2-medium"
-values = { model = "gpt-6.2-sol", reasoning_effort = "medium" }
 
 [[targets]]
 id = "gpt-6-luna:max"
 vendor = "openai"
 model = "gpt-6-luna"
 effort = "max"
-provider = "codex"
-preset = "luna-6-max"
-values = { model = "gpt-6-luna", reasoning_effort = "max" }
 
 [[targets]]
 id = "claude-fable-5-2:max"
@@ -376,3 +417,39 @@ id = "gpt-6-astra:max"
 vendor = "openai"
 model = "gpt-6-astra"
 effort = "max"
+
+[[targets]]
+id = "gemini-4-neon:high@matrix-pi-gemini"
+vendor = "google"
+model = "gemini-4-neon"
+effort = "high"
+provider = "matrix-pi-gemini"
+preset = "gemini-neon-high"
+values = { model = "google-ai-ultra/gemini-4-neon", reasoning_effort = "high" }
+
+[[targets]]
+id = "gemini-4-neon:xhigh@matrix-pi-gemini"
+vendor = "google"
+model = "gemini-4-neon"
+effort = "xhigh"
+provider = "matrix-pi-gemini"
+preset = "gemini-neon-xhigh"
+values = { model = "google-ai-ultra/gemini-4-neon", reasoning_effort = "xhigh" }
+
+[[targets]]
+id = "gemini-4-hydrogen:high@matrix-pi-gemini"
+vendor = "google"
+model = "gemini-4-hydrogen"
+effort = "high"
+provider = "matrix-pi-gemini"
+preset = "gemini-hydrogen-high"
+values = { model = "google-ai-ultra/gemini-4-hydrogen", reasoning_effort = "high" }
+
+[[targets]]
+id = "gemini-4-carbon:high@matrix-pi-gemini"
+vendor = "google"
+model = "gemini-4-carbon"
+effort = "high"
+provider = "matrix-pi-gemini"
+preset = "gemini-carbon-high"
+values = { model = "google-ai-ultra/gemini-4-carbon", reasoning_effort = "high" }

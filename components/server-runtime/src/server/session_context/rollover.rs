@@ -123,13 +123,35 @@ pub(crate) fn is_ordinary_session(state: &AppState, meta: &crate::core::SessionM
 }
 
 fn ordinary(state: &AppState, meta: &crate::core::SessionMeta) -> bool {
-    !meta.system
-        && !meta.closing
-        && meta.agent_session_id.is_some()
-        && (meta.status == Status::Exited || state.hub.worker_pins(&meta.id) == Some(0))
-        && meta.background_tasks == 0
-        && !state.hub.is_managed_child(&meta.id)
-        && state.hub.session_fork(&meta.id).is_none()
+    ineligible_reason(state, meta).is_none()
+}
+
+/// The first condition that keeps a session from renewal or idle
+/// hibernation, so a `not_eligible` decision names its cause. Unknown worker
+/// pins (a source that cannot prove its work ended) stay distinct from known
+/// pinned work: only the former can block an idle session indefinitely.
+fn ineligible_reason(state: &AppState, meta: &crate::core::SessionMeta) -> Option<&'static str> {
+    // An exited session has no worker whose pins could matter.
+    let pins = (meta.status != Status::Exited).then(|| state.hub.worker_pins(&meta.id));
+    if meta.system {
+        Some("system")
+    } else if meta.closing {
+        Some("closing")
+    } else if meta.agent_session_id.is_none() {
+        Some("no_native_session")
+    } else if pins == Some(None) {
+        Some("worker_pins_unknown")
+    } else if pins.is_some_and(|pins| pins != Some(0)) {
+        Some("worker_pinned")
+    } else if meta.background_tasks > 0 {
+        Some("background_tasks")
+    } else if state.hub.is_managed_child(&meta.id) {
+        Some("managed_child")
+    } else if state.hub.session_fork(&meta.id).is_some() {
+        Some("fork")
+    } else {
+        None
+    }
 }
 
 struct Pending {
@@ -801,17 +823,7 @@ pub async fn before_dispatch(
     let lock = write_lock(id);
     let _write = lock.lock().await;
     let Ok(context) = crate::session_context::read(&state.hub, id) else {
-        observe_decision(
-            &meta,
-            cmid,
-            "context_unavailable",
-            "context_unavailable",
-            None,
-            None,
-            None,
-            None,
-        );
-        return;
+        return observe_context_unavailable(&meta, cmid);
     };
     let idle = state.hub.session_idle_for(id).unwrap_or_default();
     let idle_ms = u64::try_from(idle.as_millis()).unwrap_or(u64::MAX);
@@ -840,6 +852,7 @@ pub async fn before_dispatch(
             shadow_threshold_ms,
             verified,
             Some(idle_ms),
+            ineligible_reason(state, meta).filter(|_| outcome == "not_eligible"),
         );
     };
     let skip = |meta: &crate::core::SessionMeta, outcome: &'static str| {
@@ -1053,6 +1066,11 @@ fn evaluate_shadow_decision(
     )
 }
 
+fn observe_context_unavailable(meta: &crate::core::SessionMeta, cmid: &str) {
+    let outcome = "context_unavailable";
+    observe_decision(meta, cmid, outcome, outcome, None, None, None, None, None);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn observe_decision(
     meta: &crate::core::SessionMeta,
@@ -1063,6 +1081,7 @@ fn observe_decision(
     shadow_threshold_ms: Option<u64>,
     verified: Option<u64>,
     idle_ms: Option<u64>,
+    blocked_by: Option<&str>,
 ) {
     let min = policy.map(|p| p.min_context_tokens);
     let current = ((meta.context_used != 0 || meta.agent_session_id.is_none())
@@ -1079,15 +1098,19 @@ fn observe_decision(
             idle_ms,
         );
     }
+    let mut fields = Fields::default()
+        .string("cowboy.session.id", &meta.id)
+        .string("provider", wait_cache::provider(&meta.provider))
+        .string("outcome", outcome)
+        .string("shadow_outcome", shadow_outcome);
+    if let Some(blocked_by) = blocked_by {
+        fields = fields.string("blocked_by", blocked_by);
+    }
     wait_cache::record(
         wait_cache::DECISION,
         &[&meta.id, cmid],
         None,
-        Fields::default()
-            .string("cowboy.session.id", &meta.id)
-            .string("provider", wait_cache::provider(&meta.provider))
-            .string("outcome", outcome)
-            .string("shadow_outcome", shadow_outcome)
+        fields
             .integer("idle_ms", idle_ms)
             .integer("current_context_used", meta.context_used)
             .integer("verified_context_used", verified)
@@ -1347,8 +1370,8 @@ pub async fn set(
 #[cfg(test)]
 mod tests {
     use super::{
-        AppState, Policy, allows_rollover, keepalive_status_is_inactive, shadow_candidate_stage,
-        shadow_gate,
+        AppState, Policy, allows_rollover, ineligible_reason, keepalive_status_is_inactive,
+        ordinary, shadow_candidate_stage, shadow_gate,
     };
     use crate::agent_model::{SessionUsage, Status};
     use crate::prompt_origin::DeliveryOrigin;
@@ -2120,6 +2143,32 @@ mod tests {
         assert_eq!(view["due"], false);
         assert_eq!(view["renewal_blocked_by"], "background");
         assert_eq!(view["cold_resume_estimate"]["likely_cold"], true);
+    }
+
+    #[tokio::test]
+    async fn not_eligible_names_unknown_and_known_worker_pins_apart() {
+        use super::super::super::peer_notices::tests as fixtures;
+        let id = "ineligible-worker-pins";
+        let fixture = dormant_fixture(id, "claude-code", 61).await;
+        let state = &fixture.state;
+        let reason = || ineligible_reason(state, &state.hub.session_info(id).unwrap().meta);
+        assert_eq!(reason(), None);
+
+        state.hub.set_status(id, Status::Running, None);
+        let mut worker = fixtures::worker(id, "running");
+        worker.background_tasks = Some(0);
+        worker.reports_worker_pins = true;
+        // A source that cannot prove its work ended leaves the total unknown.
+        worker.worker_pinned_background_tasks = None;
+        state.hub.observe_worker_background_snapshot(&worker);
+        assert_eq!(reason(), Some("worker_pins_unknown"));
+        worker.worker_pinned_background_tasks = Some(1);
+        state.hub.observe_worker_background_snapshot(&worker);
+        assert_eq!(reason(), Some("worker_pinned"));
+        worker.worker_pinned_background_tasks = Some(0);
+        state.hub.observe_worker_background_snapshot(&worker);
+        assert_eq!(reason(), None);
+        assert!(ordinary(state, &state.hub.session_info(id).unwrap().meta));
     }
 
     #[tokio::test]

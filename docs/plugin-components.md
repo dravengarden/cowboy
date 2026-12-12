@@ -83,6 +83,67 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Antigravity 0.2.115 keeps component release 3.240.0 and its unchanged closure.
+The Hawk plan-mode canary of 0.2.113 still refused `call_mcp_tool`: `agy-hook`
+is the native `cowboy-agy-relay`, whose split, managed and direct-native gates
+now resolve lazy MCP calls exactly like `mcp-call.mjs`. The shared
+direct-native policy fixture carries the observed `call_mcp_tool` payloads.
+
+Component release 3.239.0 records provider-runtime 1.3.103 with
+`cowboy-antigravity-acp` 1.0.78. agy 1.5.29 ignores the session
+`forceAllToolsEager` opt-in and still reaches MCP tools through
+`call_mcp_tool`, which split execution's `PreToolUse` gate refused (Hawk
+canary of Antigravity 0.2.112). The hook, the proxy's permission layer and tool
+provenance now resolve `call_mcp_tool` to `mcp_<ServerName>_<ToolName>` and
+apply exactly that name's rule in every mode, denying unresolvable calls; the
+facade marks its tools `antigravity/alwaysLoad`. Antigravity 0.2.113 pins it;
+the other Plugins pinning provider-runtime advance one patch version with
+unchanged runtime bytes (claude-code 3.20.158, claude-deepseek 3.1.171, codex 3.7.1, codex-deepseek 3.1.170, deepseek-harness 1.0.127, grok 3.2.112, matrix-pi-deepseek 0.1.17, matrix-pi-openai 0.1.13).
+
+Component release 3.238.0 records provider-runtime 1.3.102: `google-antigravity-cli`
+1.5.29 (GitHub release archives for linux-x86_64, linux-aarch64 and
+macos-aarch64, SHA-256 matching the published asset digests) and
+`cowboy-antigravity-acp` 1.0.77. agy 1.5.26 loads client MCP tools lazily
+through `call_mcp_tool`; the proxy now requests
+`_meta.antigravity.forceAllToolsEager` on every session it creates so the
+facade, Matrix MCP and user MCP tools keep their exact `mcp_<server>_<tool>`
+names for the `PreToolUse` gate. agy 1.5.25 makes hook execution errors fail
+open; see the owner decision in
+[the real-accounts design](antigravity-real-accounts-design.md#hook-execution-errors-fail-open-owner-decision-2026-12-12).
+Antigravity 0.2.112 pins it (0.2.111 was recorded in 3.237.0 but never
+published); the other Plugins pinning provider-runtime advance one patch
+version with unchanged runtime bytes (claude-code 3.20.157, claude-deepseek 3.1.170, codex 3.6.119, codex-deepseek 3.1.169, deepseek-harness 1.0.126, grok 3.2.111, matrix-pi-deepseek 0.1.16, matrix-pi-openai 0.1.12).
+
+Component release 3.237.0 records `cowboy.provider-runtime` 1.3.101, whose
+only change is the private Grok CLI pin: 1.0.100 → 1.0.106, the upstream npm
+`latest` (stable) channel. The offline billing capture reproduces every
+collector case unchanged, so `GROK_CLI_VERSION` and the fixture advance with
+it. Grok 3.2.110 ships it; the other 8 Plugins that pin provider-runtime
+take source-only patch versions (antigravity 0.2.111, claude-code 3.20.156, claude-deepseek 3.1.169, codex 3.6.118, codex-deepseek 3.1.168, deepseek-harness 1.0.125, matrix-pi-deepseek 0.1.15, matrix-pi-openai 0.1.11)
+with unchanged native pins and presets.
+
+Component release 3.235.0 records `cowboy.provider-runtime` 1.3.99, whose
+lock pins native Codex 0.177.3 and Codex ACP 2.14.0 (the source-built
+delta series is rebased onto v2.14.0; see the
+[Codex runtime notes](../plugins/codex/runtime/README.md)) beside 3.234.0's
+Claude pins. Codex 3.6.116 and Codex DeepSeek 3.1.166 carry the new private
+pins. The other Plugins pinning provider-runtime advance one patch version
+with unchanged runtime pins (antigravity 0.2.109, claude-code 3.20.154,
+claude-deepseek 3.1.167, deepseek-harness 1.0.123, grok 3.2.108,
+matrix-pi-deepseek 0.1.13, matrix-pi-openai 0.1.9).
+
+Component release 3.234.0 records `cowboy.provider-runtime` 1.3.98: native
+Claude Code 2.1.346 and Claude Agent ACP 0.117.1 (Agent SDK 0.3.341, ACP SDK
+2.14.0) for Claude Code 3.20.153 and Claude DeepSeek 3.1.166. The
+`cowboy-v2-hooks` delta is rebased onto upstream's `next` steering default; a
+Cowboy steer that asks for `now` still interrupts. The other three deltas are
+unchanged. The remote Claude facade follows the re-measured native wording of
+the NUL-byte and moved-command texts, turns `failglob` off with `extglob`, and
+carries the hook input's new `model` and `context_window`. Every other Plugin
+that pins the component advances one patch version without behavior changes:
+antigravity 0.2.108, codex 3.6.115, codex-deepseek 3.1.165, deepseek-harness
+1.0.122, grok 3.2.107, matrix-pi-deepseek 0.1.12 and matrix-pi-openai 0.1.8.
+
 Component release 3.218.0 retires the first-party `matrix` memory-backend
 Plugin with an explicit `plugin_removals` entry. The registry and worker
 projection advertise only `zion` 1.0.3 for new memory enrollment. Immutable

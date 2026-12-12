@@ -347,7 +347,7 @@
      "type": "image",
      "source": {
       "type": "base64",
-      "data": "<17636 base64 sha256:ad5938d90ed0db22>",
+      "data": "<17892 base64 sha256:31e1eb23dfcdda6a>",
       "media_type": "image/png"
      }
     }
@@ -443,7 +443,7 @@
   },
   "image_bytes_text_name": {
    "is_error": false,
-   "content": "1\t�PNG\n2\t\u001a\n3\t\u0000\u0000\u0000\rIHDR\u0000\u0000\u0000\u0002\u0000\u0000\u0000\u0002\b\u0002\u0000\u0000\u0000�Ԛs\u0000\u0000\u0000\u0010IDATx\u0001c���\u0000D \fD\u0000\u001f�\u0003�FA�\u0000\u0000\u0000\u0000IEND�B`�\n\n[This file has NUL bytes in its first 8 KB: binary data, UTF-16/UTF-32 without a byte-order mark, or text with embedded NULs. Edit and Write will refuse it: change it with a shell command that keeps its encoding, or ask the user whether to convert it to UTF-8.]",
+   "content": "1\t�PNG\n2\t\u001a\n3\t\u0000\u0000\u0000\rIHDR\u0000\u0000\u0000\u0002\u0000\u0000\u0000\u0002\b\u0002\u0000\u0000\u0000�Ԛs\u0000\u0000\u0000\u0010IDATx\u0001c���\u0000D \fD\u0000\u001f�\u0003�FA�\u0000\u0000\u0000\u0000IEND�B`�\n\n[This file has NUL bytes in its first 8 KB: binary data, UTF-32, UTF-16 without a byte-order mark, or text with embedded NULs. Edit and Write will refuse it: change it with a shell command that keeps its encoding, or ask the user whether to convert it to UTF-8.]",
    "notes": []
   }
  }

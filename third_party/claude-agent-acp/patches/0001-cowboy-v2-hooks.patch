@@ -9,10 +9,10 @@ Drop-When: the adapter exposes equivalent turn-bound steering and callback hooks
 Tests: src/tests/v2/acp-v2.test.ts
 
 diff --git a/src/tests/v2/acp-v2.test.ts b/src/tests/v2/acp-v2.test.ts
-index e47791cb4fa2357ed24d4a8bab3371a0c58eac07..09acef4035756bba0b31e5a3b55d75184ac0e497 100644
+index 488f7a8bc4630f63fbad4456c088a9556726b32b..ca1b27f99980d8e9222b326038fe4160ad786c90 100644
 --- a/src/tests/v2/acp-v2.test.ts
 +++ b/src/tests/v2/acp-v2.test.ts
-@@ -33,6 +33,7 @@ import { V2ToolCallMeta } from "../../v2/tool-call-meta.js";
+@@ -36,6 +36,7 @@ import { V2ToolCallMeta } from "../../v2/tool-call-meta.js";
  import { v2RestartedToolCall } from "../../v2/tool-call.js";
  import { v2SessionUpdate } from "../../v2/session-update.js";
  import type { AgentHandle } from "../../v2/agent.js";
@@ -20,7 +20,7 @@ index e47791cb4fa2357ed24d4a8bab3371a0c58eac07..09acef4035756bba0b31e5a3b55d7518
  import {
    v1ForkSessionRequest,
    initialConfigRequests,
-@@ -53,6 +54,17 @@ import {
+@@ -63,6 +64,17 @@ import {
  } from "../helpers.js";
  import packageJson from "../../../package.json" with { type: "json" };
  
@@ -38,7 +38,7 @@ index e47791cb4fa2357ed24d4a8bab3371a0c58eac07..09acef4035756bba0b31e5a3b55d7518
  const execFileSpy = vi.hoisted(() => vi.fn());
  const pluginRunner = vi.hoisted(() => ({ run: vi.fn() }));
  
-@@ -2489,6 +2501,79 @@ function scriptTurns(...turns: TurnScript[]): string[] {
+@@ -3775,6 +3787,79 @@ function scriptTurns(...turns: TurnScript[]): string[] {
    return echoed;
  }
  
@@ -119,10 +119,10 @@ index e47791cb4fa2357ed24d4a8bab3371a0c58eac07..09acef4035756bba0b31e5a3b55d7518
  function transcriptEntry(type: "user" | "assistant", uuid: string, message: unknown) {
    return { type, uuid, session_id: "session", parent_tool_use_id: null, message };
 diff --git a/src/v2/agent.ts b/src/v2/agent.ts
-index e7540afb66da26d0b471478183e34a0ed21d5d2f..09e5402439785c0b9367df9087010d237ae2e967 100644
+index 8f283c1941a709da28e0924de0cba7d3851452db..e2d796e31e70ba3fff7b9cb1ed0eb57fdb1f98c1 100644
 --- a/src/v2/agent.ts
 +++ b/src/v2/agent.ts
-@@ -79,6 +79,12 @@ import { SettingsManager } from "../settings.js";
+@@ -111,6 +111,12 @@ import { SettingsManager } from "../settings.js";
  import { STARTUP_FAILURE_RESULTS_ENV, startupFailureError } from "../startup-failure.js";
  import { createPostToolUseHook } from "../tools.js";
  import { Pushable } from "../utils.js";
@@ -135,7 +135,7 @@ index e7540afb66da26d0b471478183e34a0ed21d5d2f..09e5402439785c0b9367df9087010d23
  import { V2_SESSION_CAPABILITIES } from "./initialize.js";
  import {
    initialConfigRequests,
-@@ -163,6 +169,11 @@ export function v2AgentApp(
+@@ -240,6 +246,11 @@ export function v2AgentApp(
        .onRequest(v2.methods.agent.session.prompt, ({ params, signal }) =>
          agent.prompt(params, signal),
        )
@@ -147,16 +147,20 @@ index e7540afb66da26d0b471478183e34a0ed21d5d2f..09e5402439785c0b9367df9087010d23
        .onRequest(v2.methods.agent.terminal.cancel, ({ params }) =>
          agent.cancelItem(params.sessionId, { terminalId: params.terminalId }),
        )
-@@ -393,7 +404,7 @@ class V2Agent implements AgentHandle, SessionConnection {
+@@ -534,7 +545,11 @@ class V2Agent implements AgentHandle, SessionConnection {
      const { authMethods, auth, _meta } = this.auth.initialize(request.capabilities);
-     const airMeta = airInitializeMeta(this.air);
+     const airMeta = airInitializeMeta(this.air, ...this.sessionIndex.capabilities());
      return {
--      _meta: { ...airMeta, sessionRead: SESSION_READ_CAPABILITY },
-+      _meta: { ...airMeta, sessionRead: SESSION_READ_CAPABILITY, ...cowboyInitializeMeta() },
+-      _meta: { ...airMeta, sessionRead: SESSION_READ_SUBAGENTS_CAPABILITY },
++      _meta: {
++        ...airMeta,
++        sessionRead: SESSION_READ_SUBAGENTS_CAPABILITY,
++        ...cowboyInitializeMeta(),
++      },
        protocolVersion: v2.PROTOCOL_VERSION,
        info: { name: packageJson.name, title: "Claude Agent", version: packageJson.version },
        capabilities: {
-@@ -426,6 +437,16 @@ class V2Agent implements AgentHandle, SessionConnection {
+@@ -571,6 +586,16 @@ class V2Agent implements AgentHandle, SessionConnection {
      });
    }
  
@@ -174,7 +178,7 @@ index e7540afb66da26d0b471478183e34a0ed21d5d2f..09e5402439785c0b9367df9087010d23
     * `session/prompt`. Each prompt reads the auth identity again, as on v1. A
     * restart of the session's query that is due runs first (see
 diff --git a/src/v2/config.ts b/src/v2/config.ts
-index 39adc7b00ff126c4c010f3aa2494ff3cc264c20d..2eb0a94138223ad385cc4dfe95e030f45f342d86 100644
+index c1fa77675a1384ae01db408afbb82a243338f781..570a90ca606e4fd612202a996135459c2a57a46c 100644
 --- a/src/v2/config.ts
 +++ b/src/v2/config.ts
 @@ -27,6 +27,7 @@
@@ -185,7 +189,7 @@ index 39adc7b00ff126c4c010f3aa2494ff3cc264c20d..2eb0a94138223ad385cc4dfe95e030f4
  import {
    RequestError,
    type SessionConfigOption,
-@@ -323,7 +324,9 @@ export class SessionConfig {
+@@ -349,7 +350,9 @@ export class SessionConfig {
  
    /** The options, in v2 form. */
    options(): v2.SessionConfigOption[] {
@@ -280,7 +284,7 @@ index 0000000000000000000000000000000000000000..1fa72ad39880278b63764b6da8f4f11c
 +  return { prompt: { sessionId: value.sessionId, prompt: value.prompt }, timing };
 +}
 diff --git a/src/v2/session.ts b/src/v2/session.ts
-index 8543cf6be7590c6b04fff2cc3a97c8042ffcc3e8..880e5328f9de19d0a374bfb91dd4866914b14ed9 100644
+index 15bde60d547ccc0123bcce6524e97955913ccdb1..776b93eb34c498bebffbcc43cb452530f403305e 100644
 --- a/src/v2/session.ts
 +++ b/src/v2/session.ts
 @@ -33,6 +33,7 @@
@@ -291,7 +295,7 @@ index 8543cf6be7590c6b04fff2cc3a97c8042ffcc3e8..880e5328f9de19d0a374bfb91dd48669
  import { steeringPriority } from "../steering-priority.js";
  import {
    RequestError,
-@@ -155,6 +156,7 @@ export class V2Session implements RequestTarget {
+@@ -182,6 +183,7 @@ export class V2Session implements RequestTarget {
    private readonly steeredPrompts = new Set<string>();
    /** Whether a turn of Claude Code is open: the session's foreground work. */
    private foreground = false;
@@ -299,7 +303,7 @@ index 8543cf6be7590c6b04fff2cc3a97c8042ffcc3e8..880e5328f9de19d0a374bfb91dd48669
    /** The prompt whose `started` frame came last in the open turn. */
    private turnCommand: string | undefined;
    /**
-@@ -526,10 +528,33 @@ export class V2Session implements RequestTarget {
+@@ -575,10 +577,33 @@ export class V2Session implements RequestTarget {
      }
      if (signal.aborted) return Promise.reject(RequestError.requestCancelled());
      // Throws invalid params for content that Claude cannot take.
@@ -337,7 +341,7 @@ index 8543cf6be7590c6b04fff2cc3a97c8042ffcc3e8..880e5328f9de19d0a374bfb91dd48669
    }
  
    /**
-@@ -550,10 +575,11 @@ export class V2Session implements RequestTarget {
+@@ -599,10 +624,11 @@ export class V2Session implements RequestTarget {
      guard: ((query: Query) => Promise<void> | undefined) | undefined,
      { uuid, stored }: KeyedAttempt,
      signal: AbortSignal,
@@ -350,7 +354,7 @@ index 8543cf6be7590c6b04fff2cc3a97c8042ffcc3e8..880e5328f9de19d0a374bfb91dd48669
      const guarded = guard && !adapterCommand ? guard : undefined;
      // A prompt that the guard refuses titles nothing and sends no notice: one that
      // may be an adapter command waits for `run` to serve it, or for the guard.
-@@ -570,7 +596,7 @@ export class V2Session implements RequestTarget {
+@@ -619,7 +645,7 @@ export class V2Session implements RequestTarget {
        // on v1: a prompt that may be an adapter command registers once it passes
        // the prompt on (below).
        if (!adapterCommand) this.fileChanges?.requested(uuid, params._meta);
@@ -359,7 +363,7 @@ index 8543cf6be7590c6b04fff2cc3a97c8042ffcc3e8..880e5328f9de19d0a374bfb91dd48669
        if (localCommand) this.localCommands.set(uuid, localCommand);
      };
      // A prompt whose key the stored history may hold is new only once the lookup says so.
-@@ -651,12 +677,27 @@ export class V2Session implements RequestTarget {
+@@ -700,13 +726,30 @@ export class V2Session implements RequestTarget {
              }
              this.fileChanges?.requested(uuid, params._meta);
            }
@@ -378,17 +382,20 @@ index 8543cf6be7590c6b04fff2cc3a97c8042ffcc3e8..880e5328f9de19d0a374bfb91dd48669
 +            }
 +          }
            if (this.foreground || [...this.pending.values()].some((prompt) => prompt.pushed)) {
-             // Interrupting an open input callback would withdraw the client's request.
++            // A Cowboy steer that asks for `now` interrupts; every other busy
++            // prompt goes in at Claude Code's next tool boundary.
              message.priority = steeringPriority(
                this.requests.size > 0 || this.tasks.hasOpenRequests(),
++              steer?.timing === "now",
              );
--            if (message.priority === "now") this.steeredPrompts.add(uuid);
-+            if (steer?.timing === "next" && message.priority === "now") message.priority = "next";
-+            if (steer || message.priority === "now") this.steeredPrompts.add(uuid);
+             // A `next` prompt that Claude Code takes in after the cycle's
+             // last tool call runs as a second cycle: the turn waits for it.
+-            if (message.priority !== "later") this.steeredPrompts.add(uuid);
++            if (steer || message.priority !== "later") this.steeredPrompts.add(uuid);
            }
            pending.pushed = true;
            this.adapterCommands.pushed(uuid);
-@@ -841,6 +882,7 @@ export class V2Session implements RequestTarget {
+@@ -870,6 +913,7 @@ export class V2Session implements RequestTarget {
      entries: readonly v2.SetSessionConfigOptionRequest[],
    ): Promise<void> {
      if (entries.length === 0) return;
@@ -396,7 +403,7 @@ index 8543cf6be7590c6b04fff2cc3a97c8042ffcc3e8..880e5328f9de19d0a374bfb91dd48669
      await this.config.setInitial(entries);
      // Nothing changes for the same model.
      this.modelChangedReports();
-@@ -849,6 +891,7 @@ export class V2Session implements RequestTarget {
+@@ -890,6 +934,7 @@ export class V2Session implements RequestTarget {
    async setConfigOption(
      params: v2.SetSessionConfigOptionRequest,
    ): Promise<v2.SessionConfigOption[]> {
@@ -404,7 +411,7 @@ index 8543cf6be7590c6b04fff2cc3a97c8042ffcc3e8..880e5328f9de19d0a374bfb91dd48669
      await this.config.set(params);
      if (params.configId === MODEL_CONFIG_ID) this.modelChangedReports();
      const options = this.config.options();
-@@ -1578,6 +1621,7 @@ export class V2Session implements RequestTarget {
+@@ -1602,6 +1647,7 @@ export class V2Session implements RequestTarget {
    /** The session ends: its idle compaction is off, and its own `/compact` settles. */
    private endReports(): void {
      this.reports.dispose();
@@ -412,19 +419,19 @@ index 8543cf6be7590c6b04fff2cc3a97c8042ffcc3e8..880e5328f9de19d0a374bfb91dd48669
      this.ownCommandDone?.();
      this.ownCommandDone = undefined;
    }
-@@ -1603,6 +1647,7 @@ export class V2Session implements RequestTarget {
+@@ -1627,6 +1673,7 @@ export class V2Session implements RequestTarget {
      }
      if (this.foreground) return;
      this.foreground = true;
 +    this.foregroundRevision++;
+     this.connection.sessionTurnStarted(this.sessionId);
+     turnStarted(this);
      this.lastEnd = undefined;
-     this.reportState();
-   }
-@@ -1633,6 +1678,7 @@ export class V2Session implements RequestTarget {
-     this.elicitations.turnEnded();
+@@ -1656,6 +1703,7 @@ export class V2Session implements RequestTarget {
      this.fileChanges?.turnClosed(cancelled);
      this.foreground = false;
+     turnEnded(this);
 +    cowboyHooks?.turnEnded(this.sessionId);
-     this.reportState();
-     this.cancelledWork = false;
-     this.output.cancelled = false;
+     this.lastTurnFailed =
+       idleOutcome(this.lastEnd, this.cancelledWork, this.turnReport, this.turnCommand !== undefined)
+         .stopReason === "error";

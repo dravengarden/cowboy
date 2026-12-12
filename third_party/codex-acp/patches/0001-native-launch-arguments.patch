@@ -15,7 +15,7 @@ Drop-When: upstream codex-acp accepts caller-supplied native config overrides an
 Tests: src/__tests__/CodexJsonRpcConnection.test.ts
 
 diff --git a/src/CodexJsonRpcConnection.ts b/src/CodexJsonRpcConnection.ts
-index 0ed4c4ff3ad476141e22aa5ed8bd047498084044..b70f286e0303dd5fcda47460be1c06dcd2274e3f 100644
+index 61e714df123f71a9f56f2a7d62ce1012ab15b96a..d9eb5012c1d50dabcbebe0d086a34db51e0a132c 100644
 --- a/src/CodexJsonRpcConnection.ts
 +++ b/src/CodexJsonRpcConnection.ts
 @@ -3,6 +3,7 @@ import type {Message} from "vscode-jsonrpc/node";
@@ -26,10 +26,12 @@ index 0ed4c4ff3ad476141e22aa5ed8bd047498084044..b70f286e0303dd5fcda47460be1c06dc
  import crossSpawn from "cross-spawn";
  
  import {createJSONRPCReader, createJSONRPCWriter} from "./StdUtils";
-@@ -38,13 +39,32 @@ export function startCodexConnection(
+@@ -37,7 +38,28 @@ export function startCodexConnection(
+     appServerStartupArgs: string[] = ["app-server"],
      options: StartCodexConnectionOptions = {},
  ): CodexConnection {
-     const spawnEnv = env ?? process.env;
+-    const codex = spawnCodexProcess(codexPath, appServerStartupArgs, env ?? process.env);
++    const spawnEnv = env ?? process.env;
 +    const configuration: unknown = JSON.parse(spawnEnv['COWBOY_PRIVATE_CODEX_ARGUMENTS'] ?? '[]');
 +    if (!Array.isArray(configuration) || configuration.length % 2 !== 0 ||
 +        configuration.some((value, index) => typeof value !== 'string' ||
@@ -46,21 +48,14 @@ index 0ed4c4ff3ad476141e22aa5ed8bd047498084044..b70f286e0303dd5fcda47460be1c06dc
 +            spawnEnv['COWBOY_PRIVATE_CODEX_EXECUTABLE'] !== codexPath)) {
 +        throw new Error('Remote execution requires its exact private bridge');
 +    }
- 
-     let codex: ChildProcessWithoutNullStreams;
--    if (codexPath) {
-+    if (executionBridge) {
++
++    const codex = executionBridge
 +        // The bridge prepends the validated private configuration itself.
-+        codex = spawn(process.execPath, [executionBridge, '--cowboy-private-cli', ...appServerStartupArgs], {env: spawnEnv});
-+    } else if (codexPath) {
-         // cross-spawn runs `.cmd` shims through cmd.exe with correct escaping for the TOML hook override.
-         codex = process.platform === "win32"
-             ? crossSpawn(codexPath, appServerStartupArgs, {env: spawnEnv}) as ChildProcessWithoutNullStreams
--            : spawn(codexPath, appServerStartupArgs, {env: spawnEnv});
-+            : spawn(codexPath, nativeArguments, {env: spawnEnv});
-     } else {
-         const bundledCodexPath = require.resolve("@openai/codex/bin/codex.js");
-         codex = spawn(process.execPath, [bundledCodexPath, ...appServerStartupArgs], {env: spawnEnv});
++        ? spawn(process.execPath, [executionBridge, '--cowboy-private-cli', ...appServerStartupArgs], {env: spawnEnv})
++        : spawnCodexProcess(codexPath, process.platform === "win32" ? appServerStartupArgs : nativeArguments, spawnEnv);
+ 
+     attachLogs(codex);
+     // A write to a process that is dying fails with EPIPE. Without a listener that error would end the adapter.
 diff --git a/src/__tests__/CodexJsonRpcConnection.test.ts b/src/__tests__/CodexJsonRpcConnection.test.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..d96c23c1e39f6aa1a46f0130f0a507b37a240257

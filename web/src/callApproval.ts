@@ -25,7 +25,7 @@ export interface CallApprovalItem {
   agent: string;
   purpose: string;
   summary: string;
-  /** Restricted preset awaiting one-time owner approval (e.g. `astra-max`). */
+  /** Restricted preset awaiting one-time owner approval (e.g. `astra-6-3-max`). */
   preset?: string;
 }
 
@@ -53,6 +53,8 @@ export function callApprovalDecisions(approval: CallApproval): readonly CallAppr
 export function callApprovalPresetLabel(preset: string | undefined): string | null {
   if (!preset) return null;
   if (preset === "astra-max") return "Astra Max";
+  const astra = /^astra-6-3-(xhigh|max|ultra)$/.exec(preset);
+  if (astra) return `Astra 6.3 ${{ xhigh: "XHigh", max: "Max", ultra: "Ultra" }[astra[1]!]}`;
   if (preset === "fable-max") return "Fable Max";
   if (preset === "fable-high") return "Fable High";
   return preset;
@@ -216,7 +218,7 @@ export function callApprovalReason(approval: CallApproval): string {
       ),
     ];
     const subject = presets.length > 0 ? presets.join(", ") : "This preset";
-    return `${subject} requires your approval before running (Sol Max is the default).`;
+    return `${subject} requires your approval before running (Astra 6.3 Medium is the default).`;
   }
   return `${approval.agents
     .map(agentLabel)

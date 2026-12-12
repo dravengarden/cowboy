@@ -372,7 +372,7 @@ mod tests {
         assert!(control_supported(state, &parent));
         let store = state.store.as_ref().unwrap();
         let request = json!({"name":"sessions.delegate","input":{
-            "preset":"codex/sol-6-2-medium", "task_id":"task", "title":"Build", "brief":"Work.",
+            "preset":"codex/astra-6-3-medium", "task_id":"task", "title":"Build", "brief":"Work.",
             "owner_requested":true
         }});
         // No resolved named account exists. The admitted operation is
@@ -475,7 +475,7 @@ mod tests {
         };
         const PRIVATE: &str = "private-input-not-for-error";
         let valid = json!({"name":"sessions.delegate","input":{
-            "preset":"codex/sol-6-2-medium", "task_id":"task", "title":"Build", "brief":PRIVATE
+            "preset":"codex/astra-6-3-medium", "task_id":"task", "title":"Build", "brief":PRIVATE
         }});
         let mut cases = Vec::new();
         for (key, value, code, hint) in [

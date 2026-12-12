@@ -17,37 +17,25 @@ Drop-When: Cowboy managed calls stop launching codex-acp with a managed profile
 Tests: src/__tests__/CowboyManagedProfile.test.ts src/__tests__/CowboyManagedPermissionProfiles.test.ts
 
 diff --git a/src/CodexAcpClient.ts b/src/CodexAcpClient.ts
-index 716dbbd37e01027f78311d6642588b4e6a3073ba..2d707aa3c711ea3df13d3fd08af0f3e42755a170 100644
+index 13076a88c182974047775e248bb448285a9a660c..991f199f343231cdba00c43a063f5225d043f761 100644
 --- a/src/CodexAcpClient.ts
 +++ b/src/CodexAcpClient.ts
-@@ -28,6 +28,7 @@ import type {ServiceTier} from "./app-server/ServiceTier";
+@@ -28,6 +28,7 @@ import type {SpeedTier} from "./FastModeConfig";
  import type {JsonValue} from "./app-server/serde_json/JsonValue";
  import {ModelId} from "./ModelId";
- import {AgentMode} from "./AgentMode";
+ import {AgentMode, type ModeRequirements} from "./AgentMode";
 +import {MANAGED_SANDBOX_POLICY, managedProfileActive, managedTurn, managedConfiguration} from "./CowboyManagedProfile";
  import path from "node:path";
  import {isDeepStrictEqual} from "node:util";
  import {logger} from "./Logger";
-@@ -1319,12 +1320,28 @@ export class CodexAcpClient {
-             baseUrl: activeProvider.baseUrl,
+@@ -1382,6 +1383,19 @@ export class CodexAcpClient {
          });
          const overrides = mcpServers.length ? expandConfigTables(this.config, "mcp_servers", "features") : this.config;
+         const mergedConfig = disableUnsupportedSkills(forceGitRootTurnDiffPaths(mergeGatewayConfig(overrides, this.gatewayConfig)));
 +        // A managed snapshot is never trusted: its project config, rules,
 +        // hooks and MCP servers stay disabled, and client MCP servers are
-+        // not configured for it.
-+        const managed = managedProfileActive();
-         const mergedConfig = {
-             ...disableUnsupportedSkills(forceGitRootTurnDiffPaths(mergeGatewayConfig(overrides, this.gatewayConfig))),
--            projects: Object.fromEntries(sessionRoots.map(root => [root, {
--                trust_level: "trusted",
--            }])),
-+            ...(managed ? {} : {
-+                projects: Object.fromEntries(sessionRoots.map(root => [root, {
-+                    trust_level: "trusted",
-+                }])),
-+            }),
-         };
-+        if (managed) {
++        // not configured for it. No saved project trust is read for it.
++        if (managedProfileActive()) {
 +            // No permission profile modes either: the managed turn always
 +            // runs under its own fixed read-only sandbox policy.
 +            return {
@@ -57,10 +45,10 @@ index 716dbbd37e01027f78311d6642588b4e6a3073ba..2d707aa3c711ea3df13d3fd08af0f3e4
 +                defaultPermissionProfileId: null,
 +            };
 +        }
-         const configWithWorkspaceRoots = mergeSandboxWorkspaceWriteRoots(mergedConfig, additionalDirectories);
-         const {effectiveConfig, permissionProfileMetadata} = await this.readWorkspaceConfig(projectPath, additionalDirectories);
-         if (mcpServers.length === 0) {
-@@ -1589,6 +1606,9 @@ export class CodexAcpClient {
+         const {effectiveConfig, projects, permissionProfileMetadata} = await this.readWorkspaceConfig(projectPath, additionalDirectories);
+         const configWithWorkspaceRoots = mergeSandboxWorkspaceWriteRoots(
+             projects ? {...mergedConfig, projects} : mergedConfig,
+@@ -1688,6 +1702,9 @@ export class CodexAcpClient {
      ): Promise<TurnCompletedNotification | null> {
          const input = buildPromptItems(request.prompt);
          const effort = modelId.effort as ReasoningEffort | null; //TODO remove unsafe conversion
@@ -70,7 +58,7 @@ index 716dbbd37e01027f78311d6642588b4e6a3073ba..2d707aa3c711ea3df13d3fd08af0f3e4
          await this.refreshSkills(cwd, additionalDirectories);
          if (shouldCancel?.() || stopSignal?.aborted) {
              return null;
-@@ -1597,19 +1617,22 @@ export class CodexAcpClient {
+@@ -1696,19 +1713,22 @@ export class CodexAcpClient {
          return await this.runPromptTurn({
              threadId: request.sessionId,
              input: input,
@@ -102,10 +90,10 @@ index 716dbbd37e01027f78311d6642588b4e6a3073ba..2d707aa3c711ea3df13d3fd08af0f3e4
      }
  
 diff --git a/src/CodexAcpServer.ts b/src/CodexAcpServer.ts
-index 351beb2072ab23d393b36268a88dc96d34944f95..a87a9639ef50a09d3c14273abc817f15ba1a2d07 100644
+index a027e8955cfe88bd811ce7aee8791bc0d197e9b8..5e8f23d6d699129fe3fa5084744d55f06e487d91 100644
 --- a/src/CodexAcpServer.ts
 +++ b/src/CodexAcpServer.ts
-@@ -100,6 +100,7 @@ import type {RateLimitsMap} from "./RateLimitsMap";
+@@ -102,6 +102,7 @@ import type {RateLimitsMap} from "./RateLimitsMap";
  import {ModelId} from "./ModelId";
  import {normalizeSessionTitle} from "./SessionTitle";
  import {AgentMode, MODE_CONFIG_ID} from "./AgentMode";
@@ -113,7 +101,7 @@ index 351beb2072ab23d393b36268a88dc96d34944f95..a87a9639ef50a09d3c14273abc817f15
  import {
      COLLABORATION_MODE_CONFIG_ID,
      createCollaborationModeConfigOption,
-@@ -1773,7 +1774,7 @@ export class CodexAcpServer {
+@@ -1833,7 +1834,7 @@ export class CodexAcpServer {
                  sessionState.sessionTitle = previous.sessionTitle;
                  sessionState.sessionTitleSource = previous.sessionTitleSource;
              }
@@ -122,7 +110,7 @@ index 351beb2072ab23d393b36268a88dc96d34944f95..a87a9639ef50a09d3c14273abc817f15
              sessionState.titleGen = this.createTitleGenerator(sessionState);
          }
          this.sessions.set(sessionState.sessionId, sessionState);
-@@ -3418,6 +3419,7 @@ export class CodexAcpServer {
+@@ -3609,6 +3610,7 @@ export class CodexAcpServer {
              modeId: _params.modeId
          });
          const sessionState = this.getSessionState(_params.sessionId);
@@ -130,7 +118,7 @@ index 351beb2072ab23d393b36268a88dc96d34944f95..a87a9639ef50a09d3c14273abc817f15
  
          await this.applySessionConfigOption(sessionState, {
              sessionId: _params.sessionId,
-@@ -3434,6 +3436,9 @@ export class CodexAcpServer {
+@@ -3625,6 +3627,9 @@ export class CodexAcpServer {
              configId: params.configId,
          });
          const sessionState = this.getSessionState(params.sessionId);
@@ -140,7 +128,7 @@ index 351beb2072ab23d393b36268a88dc96d34944f95..a87a9639ef50a09d3c14273abc817f15
  
          await this.applySessionConfigOption(sessionState, params);
  
-@@ -4879,7 +4884,7 @@ export class CodexAcpServer {
+@@ -5148,7 +5153,7 @@ export class CodexAcpServer {
      }
  
      private async publishTitleForUserMessage(sessionState: SessionState, prompt: acp.ContentBlock[]): Promise<void> {
@@ -150,7 +138,7 @@ index 351beb2072ab23d393b36268a88dc96d34944f95..a87a9639ef50a09d3c14273abc817f15
          const text = prompt
              .filter(block => block.type === "text")
 diff --git a/src/CodexCommands.ts b/src/CodexCommands.ts
-index e69d26d18e809b00093b034034fa2cd389c38138..9b7320291b79d4da8a47dda5435a918480895a8a 100644
+index baab2480af9393b766efda9a4e9259012f1f4493..2fec85c713e622e02fd422b344cccb430a88e346 100644
 --- a/src/CodexCommands.ts
 +++ b/src/CodexCommands.ts
 @@ -1,4 +1,5 @@
@@ -159,7 +147,7 @@ index e69d26d18e809b00093b034034fa2cd389c38138..9b7320291b79d4da8a47dda5435a9184
  import type {AvailableCommand} from "@agentclientprotocol/sdk/unstable";
  import {ACPSessionConnection, type AcpClientConnection} from "./ACPSessionConnection";
  import {AIR_COMMAND_ACTION_KEY, AIR_SKILL_PATH_KEY, airOnlyMeta} from "./AirExtension";
-@@ -358,6 +359,9 @@ export class CodexCommands {
+@@ -359,6 +360,9 @@ export class CodexCommands {
          sessionState: SessionState,
          options: CommandHandleOptions = {},
      ): Promise<CommandHandleResult> {

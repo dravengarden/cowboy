@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "grok",
-  "version": "3.2.107",
+  "version": "3.2.114",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.9.0",
   "display": {
@@ -102,9 +102,9 @@
     "dependencies": [
       {
         "id": "xai-grok",
-        "version": "1.0.100",
-        "source": "https://registry.npmjs.org/@xai-official/grok/-/grok-1.0.100.tgz",
-        "integrity": "sha512-gdYxmwNiNAQ7fSvfdcMZ/AXnGthkLrOUncr73jMkqgVeg1/V2BN8q/ZfuvWe2zlSogQ15I8WgZRSz8aAlAKU8g==",
+        "version": "1.0.106",
+        "source": "https://registry.npmjs.org/@xai-official/grok/-/grok-1.0.106.tgz",
+        "integrity": "sha512-ng2XjGXHLKWG0eXkBslLYJ50RKSDJ9qCyC2k0NWhZLTqSLOSrMZRIZ180/3maDshzT8Uvh0mf+AL+dFtUXgRHw==",
         "private": true
       }
     ],

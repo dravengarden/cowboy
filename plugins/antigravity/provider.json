@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "antigravity",
-  "version": "0.2.108",
+  "version": "0.2.116",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.9.0",
   "display": {
@@ -312,16 +312,16 @@
       },
       {
         "id": "cowboy-antigravity-acp",
-        "version": "1.0.76",
+        "version": "1.0.78",
         "source": "cowboy:components/provider-runtime/packages/antigravity-acp",
-        "integrity": "sha256:2f47803cffaf8ba4cf47cb2b785fc7b814a3761106ec59777eef846dd31037b1",
+        "integrity": "sha256:51793fab17e0603effda8baf2bf68d29ef08f8850f4dfaf8a46170dc35d93994",
         "private": true
       },
       {
         "id": "google-antigravity-cli",
-        "version": "1.5.22",
-        "source": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.22/",
-        "integrity": "sha256:a96634a35b1d2d58aca5e35f5d1ef74d582e864f531ecd0b734b5bb5233b6dff",
+        "version": "1.5.29",
+        "source": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.29/",
+        "integrity": "sha256:8f5c08661286d3eec4e502e792c16497f04c3b0cc346f9bf6020908e64abe167",
         "private": true
       },
       {

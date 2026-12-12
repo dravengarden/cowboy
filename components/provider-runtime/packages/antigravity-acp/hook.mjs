@@ -22,6 +22,7 @@
 // (`managed.mjs`).
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
+import { resolveMcpCall } from "./mcp-call.mjs";
 import {
   HOOK_PROFILE_ENV,
   hookManaged,
@@ -178,6 +179,8 @@ export function decide(
   } catch {
     name = undefined;
   }
+  // A lazy `call_mcp_tool` is judged as the tool it invokes (mcp-call.mjs).
+  ({ name, args } = resolveMcpCall(name, args));
   if (executor && (!managed || mode === "direct-native") && name === "ask_question") {
     return {
       decision: "deny",

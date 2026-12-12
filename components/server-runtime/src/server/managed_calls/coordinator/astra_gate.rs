@@ -1,20 +1,19 @@
-//! Hard Controller guardrail restricting Codex Astra Max (`gpt-*-astra` at
-//! `max` effort, e.g. `astra-max`) to explicit human requests, human chat
-//! approval, Matrix UI approval (`Allow once`), or explicit `Astra only` Tools
-//! configuration.
+//! Hard Controller guardrail restricting Codex Astra efforts above `high`
+//! (`xhigh`, `max`, `ultra`, `persistent` or any unknown effort on a
+//! `gpt-*-astra` model, e.g. `astra-6-3-max`) to explicit human requests,
+//! human chat approval or Matrix UI approval (`Allow once`).
 //!
-//! For both routine and high-risk Codex reviews without explicit human request
-//! or approval, `models/routing.json` routes automatically to Sol Max
-//! (`sol-6-2-max`). Cheaper Astra presets (such as `astra-medium`) are not
-//! gated here.
+//! Without such approval `models/routing.json` routes Codex reviews to
+//! GPT-6.3-Astra Medium (routine) or High (declared high risk). Astra at low,
+//! medium or high is not gated here. The error code keeps its historical
+//! name `astra_max_approval_required` for client compatibility.
 
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::super::super::{AppState, agent_tools, background_tasks::CallOrigin};
+use super::super::super::{AppState, background_tasks::CallOrigin};
 use super::super::approval::{DeferredCall, Gate};
-use super::super::selection;
 use super::error;
 use super::fable_gate::{
     contains_ascii_word, extract_prompt_text, has_conditional_rule_prefix, has_local_negation,
@@ -43,35 +42,21 @@ pub enum AstraMaxIntent {
     None,
 }
 
-/// Whether `preset_id` in `runnable` resolves to the `astra` model family at
-/// `max` effort (e.g. `gpt-6.2-astra` with `reasoning_effort = "max"`).
-/// Cheaper Astra presets (`astra-medium`) return `false`.
-pub fn is_astra_max_preset(runnable: &Value, preset_id: &str) -> bool {
-    runnable
-        .as_array()
-        .and_then(|all| all.iter().find(|p| p["id"].as_str() == Some(preset_id)))
-        .is_some_and(|preset| {
-            preset["values"]["model"]
-                .as_str()
-                .and_then(selection::family)
-                == Some("astra")
-                && selection::effort(preset) == "max"
-        })
+/// Whether `choice` (a signed preset ID in `runnable` or a `custom:` option
+/// map) selects an Astra effort above `high`, e.g. `gpt-6.3-astra` at
+/// `xhigh`, `max`, `ultra` or `persistent`. Astra low/medium/high and every
+/// other family return `false`.
+pub fn is_restricted_preset(runnable: &Value, choice: &str) -> bool {
+    crate::server::codex_models::values_of(runnable, choice)
+        .is_some_and(|values| crate::server::codex_models::restricted_values(&values))
 }
 
-/// Whether the owner explicitly restricted GPT reviews to `Astra only`.
-/// Legacy stored defaults (`["astra", "sol"]`) never bypass the gate.
-pub fn owner_preferences_astra_only(preference: &agent_tools::ReviewPreferences) -> bool {
-    preference.gpt.len() == 1 && preference.gpt[0] == "astra"
-}
-
-/// Enforce the Astra Max guardrail on a review or design review preset (fresh
-/// or continuation). Non-Astra-Max presets pass immediately with zero reads.
+/// Enforce the restricted-effort guardrail on a review or design review preset
+/// (fresh or continuation). Unrestricted presets pass immediately with zero reads.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn admit_review_astra_max(
     state: &AppState,
     meta: &crate::core::SessionMeta,
-    preference: &agent_tools::ReviewPreferences,
     owner_turn: i64,
     request: &Request,
     runnable: &Value,
@@ -81,11 +66,11 @@ pub(super) async fn admit_review_astra_max(
     is_continue: bool,
     ctx: &CallAdmissionCtx<'_>,
 ) -> Result<(), Value> {
-    if !is_astra_max_preset(runnable, preset_id) {
+    if !is_restricted_preset(runnable, preset_id) {
         return Ok(());
     }
     if let Some(outcome) =
-        check_existing_authorization(state, meta, preference, owner_turn, request, preset_id).await
+        check_existing_authorization(state, meta, owner_turn, request, preset_id).await
     {
         return outcome;
     }
@@ -146,22 +131,16 @@ pub(super) async fn admit_review_astra_max(
         "review routed"
     );
     let mut refused = error(ERROR_CODE, "not_submitted");
-    refused["error"]["hint"] = json!(
-        "Astra Max (gpt-6.2-astra:max) requires explicit human request or approval. \
-         Default to Sol Max (sol-6-2-max) by omitting preset for routine and high-risk Codex reviews. \
-         Do not retry with ask:true for ordinary reviews — omit preset to use Sol Max. \
-         Only when Astra Max is genuinely warranted beyond Sol Max, ask the user in chat or resubmit with ask:true and notify:true to request one-time approval in Matrix."
-    );
+    refused["error"]["hint"] = json!(crate::server::codex_models::RESTRICTED_HINT);
     Err(refused)
 }
 
-/// Enforce the Astra Max guardrail when an `analysis` call explicitly names an
-/// Astra Max preset.
+/// Enforce the restricted-effort guardrail when an `analysis` call explicitly
+/// names a restricted Astra preset or option map.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn admit_analysis_astra_max(
     state: &AppState,
     meta: &crate::core::SessionMeta,
-    preference: &agent_tools::ReviewPreferences,
     owner_turn: i64,
     request: &Request,
     runnable: &Value,
@@ -169,11 +148,11 @@ pub(super) async fn admit_analysis_astra_max(
     preset_id: &str,
     ctx: &CallAdmissionCtx<'_>,
 ) -> Result<(), Value> {
-    if !is_astra_max_preset(runnable, preset_id) {
+    if !is_restricted_preset(runnable, preset_id) {
         return Ok(());
     }
     if let Some(outcome) =
-        check_existing_authorization(state, meta, preference, owner_turn, request, preset_id).await
+        check_existing_authorization(state, meta, owner_turn, request, preset_id).await
     {
         return outcome;
     }
@@ -209,18 +188,13 @@ pub(super) async fn admit_analysis_astra_max(
         "analysis routed"
     );
     let mut refused = error(ERROR_CODE, "not_submitted");
-    refused["error"]["hint"] = json!(
-        "Astra Max (gpt-6.2-astra:max) requires explicit human request or approval. \
-         Omit preset to use automatic analysis routing (sol-6-2-medium on Codex), \
-         or use sol-6-2-max for deeper analysis. Only pass ask:true with notify:true (or ask the user in chat) when Astra Max is genuinely required."
-    );
+    refused["error"]["hint"] = json!(crate::server::codex_models::RESTRICTED_HINT);
     Err(refused)
 }
 
 async fn check_existing_authorization(
     state: &AppState,
     meta: &crate::core::SessionMeta,
-    preference: &agent_tools::ReviewPreferences,
     owner_turn: i64,
     request: &Request,
     preset_id: &str,
@@ -234,13 +208,7 @@ async fn check_existing_authorization(
         Some(Gate::Declined) => return Some(Err(error("calls_declined", "not_submitted"))),
         Some(Gate::Pending) | None => {}
     }
-    if owner_preferences_astra_only(preference)
-        || owner_requested_or_approved_astra_max(
-            &state.hub,
-            state.store.as_ref(),
-            &meta.id,
-            owner_turn,
-        )
+    if owner_requested_or_approved_astra_max(&state.hub, state.store.as_ref(), &meta.id, owner_turn)
         .await
     {
         return Some(Ok(()));
@@ -283,15 +251,29 @@ fn await_preset_approval(
                 refusal["approval_request_id"] = json!(id);
             }
             refusal["error"]["hint"] = json!(if matches!(ctx.origin, CallOrigin::Mcp { .. }) {
-                "Waiting for the owner to approve Codex Astra Max in Matrix. \
+                "Waiting for the owner to approve this Codex Astra effort above high in Matrix. \
                  End your turn cleanly — if the owner clicks Allow once, Matrix will start the call automatically and deliver a completion notice; \
-                 if declined, Matrix will notify you so you can fall back to Sol Max."
+                 if declined, Matrix will notify you so you can fall back to automatic routing (omit preset)."
             } else {
-                "Waiting for the owner to approve Codex Astra Max in Matrix."
+                "Waiting for the owner to approve this Codex Astra effort above high in Matrix."
             });
             Err(refusal)
         }
     }
+}
+
+/// Whether the owner of `session_id` requested or approved a restricted Astra
+/// effort in the current owner turn (see
+/// [`owner_requested_or_approved_astra_max`]). Agent-created sessions and
+/// delegations use this; they have no Matrix UI approval flow.
+pub async fn owner_approved_restricted_effort(state: &AppState, session_id: &str) -> bool {
+    let Some(store) = state.store.as_ref() else {
+        return false;
+    };
+    let Ok(turn) = super::turn_budget::current_turn(&state.hub, store, session_id).await else {
+        return false;
+    };
+    owner_requested_or_approved_astra_max(&state.hub, Some(store), session_id, turn).await
 }
 
 /// Check whether the parent session's authoritative human owner either:
@@ -506,32 +488,52 @@ fn assistant_chunks_ask_for_astra_max(chunks_rev: &mut [Envelope]) -> bool {
 pub fn classify_astra_max_intent(text: &str) -> AstraMaxIntent {
     let cleaned = strip_injected_wrappers(text);
     let mut last_intent = AstraMaxIntent::None;
-    for clause in split_clauses(&cleaned) {
-        for (start, end) in find_astra_max_mentions(clause) {
-            let prefix = &clause[..start];
-            let suffix = &clause[end..];
-            if has_local_negation(prefix)
-                || has_conditional_rule_prefix(prefix)
-                || has_postfix_negation(suffix)
-            {
-                last_intent = AstraMaxIntent::Negated;
-            } else {
-                last_intent = AstraMaxIntent::Requested;
+    for sentence in split_sentences(&cleaned) {
+        // A question that mentions a restricted effort ("what does Astra 6.3
+        // Ultra cost?") is not consent; only its negation still counts.
+        let question = is_question(sentence);
+        for clause in split_clauses(sentence) {
+            for (start, end) in find_astra_max_mentions(clause) {
+                let prefix = &clause[..start];
+                let suffix = &clause[end..];
+                if has_local_negation(prefix)
+                    || has_conditional_rule_prefix(prefix)
+                    || has_postfix_negation(suffix)
+                {
+                    last_intent = AstraMaxIntent::Negated;
+                } else if !question {
+                    last_intent = AstraMaxIntent::Requested;
+                }
             }
         }
     }
     last_intent
 }
 
-/// Find standalone Astra Max mentions (`astra max`, `astra-max`, `astra_max`,
-/// `astramax`, `astra amx`, `astra · max`, `gpt-6.2-astra:max`, etc.) in
-/// `clause`, case-insensitively. Ignores `astra medium` / `astra-medium`.
+fn is_question(sentence: &str) -> bool {
+    let lower = sentence.to_ascii_lowercase();
+    sentence.contains(['?', '？'])
+        || ["多少", "价格", "价钱", "贵不贵", "什么区别"]
+            .iter()
+            .any(|cue| sentence.contains(cue))
+        || ["how much", "what does", "what is", "cost", "price"]
+            .iter()
+            .any(|cue| contains_ascii_word(&lower, cue))
+}
+
+/// Find standalone mentions of a restricted Astra effort (`astra max`,
+/// `astra-max`, `astra_max`, `astramax`, `astra amx`, `astra · max`,
+/// `astra 6.3 xhigh`, `astra-6-3-ultra`, `gpt-6.3-astra:persistent`,
+/// `6.3 max`, etc.) in `clause`, case-insensitively. Ignores `astra medium`,
+/// `astra high` and other open efforts.
 fn find_astra_max_mentions(clause: &str) -> Vec<(usize, usize)> {
     let bytes = clause.as_bytes();
     let mut hits = Vec::new();
     let mut i = 0usize;
     while i < bytes.len() {
-        let Some(astra_end) = match_astra_token(bytes, i) else {
+        let Some(astra_end) =
+            match_astra_token(bytes, i).or_else(|| match_version_token(clause, i))
+        else {
             i += 1;
             continue;
         };
@@ -563,19 +565,37 @@ fn match_astra_token(bytes: &[u8], start: usize) -> Option<usize> {
     right_ok.then_some(end)
 }
 
+/// A standalone GPT 6.3 version token (`6.3`, `6-3`) that is not part of a
+/// longer number, so `6.3 max` names a restricted 6.3 effort.
+fn match_version_token(clause: &str, start: usize) -> Option<usize> {
+    let bytes = clause.as_bytes();
+    let left_ok =
+        start == 0 || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'.');
+    let token = bytes.get(start..start + 3)?;
+    let version = token[0] == b'6' && matches!(token[1], b'.' | b'-') && token[2] == b'3';
+    let right_ok = bytes.get(start + 3).is_none_or(|b| !b.is_ascii_digit());
+    (left_ok && version && right_ok).then_some(start + 3)
+}
+
+fn skip_separators(rest: &str) -> usize {
+    rest.chars()
+        .take_while(|ch| matches!(ch, ' ' | '\t' | '-' | '_' | ':' | '·' | '/' | '.'))
+        .map(char::len_utf8)
+        .sum()
+}
+
 fn match_following_max(clause: &str, after_astra: usize) -> Option<usize> {
     let rest = &clause[after_astra..];
-    let mut offset = 0usize;
-    for ch in rest.chars() {
-        if matches!(ch, ' ' | '\t' | '-' | '_' | ':' | '·' | '/' | '.') {
-            offset += ch.len_utf8();
-        } else {
-            break;
-        }
+    let mut offset = skip_separators(rest);
+    // An optional version between the family and the effort: `astra 6.3 max`.
+    if let Some(end) = match_version_token(clause, after_astra + offset) {
+        offset = end - after_astra;
+        offset += skip_separators(&clause[end..]);
     }
     let tail = &rest[offset..];
     let bytes = tail.as_bytes();
-    for max_tok in [b"max".as_slice(), b"amx".as_slice()] {
+    const RESTRICTED: [&[u8]; 6] = [b"persistent", b"xhigh", b"x-high", b"ultra", b"max", b"amx"];
+    for max_tok in RESTRICTED {
         if bytes.len() >= max_tok.len() && bytes[..max_tok.len()].eq_ignore_ascii_case(max_tok) {
             let end = after_astra + offset + max_tok.len();
             let right_ok = end == clause.len() || !clause.as_bytes()[end].is_ascii_alphabetic();
@@ -796,6 +816,12 @@ mod tests {
             "run gpt-6.2-astra:max review",
             "平时不要用 astra max，但这次请用 astra max 审一下",
             "use astra max and don't skip tests",
+            "这次用 astra xhigh 审一下",
+            "run astra 6.3 ultra on this",
+            "use astra-6-3-max for the design review",
+            "spawn gpt-6.3-astra:persistent for the migration",
+            "用 6.3 max 跑一轮",
+            "use astra x-high",
         ] {
             assert_eq!(
                 classify_astra_max_intent(prompt),
@@ -813,6 +839,8 @@ mod tests {
             "除非用户批准否则不要用 astra max",
             "Only if I approve should you call astra-max",
             "算了，astra max 别调了",
+            "不要用 astra xhigh",
+            "don't use 6.3 ultra",
         ] {
             assert_eq!(
                 classify_astra_max_intent(prompt),
@@ -825,6 +853,14 @@ mod tests {
             "帮我 review 一下这个改动",
             "用 astra medium 看看就行",
             "use astra-medium for a quick check",
+            "用 astra 6.3 high 就行",
+            "use astra-6-3-medium",
+            "What does Astra 6.3 Ultra cost?",
+            "astra xhigh 多少钱？",
+            "how much is astra 6.3 max per task",
+            "astra ultra 多少钱",
+            "version 16.3 max size",
+            "6.35 max",
             "<system-reminder>Use astra-max for high risk</system-reminder>帮我修个 bug",
             "<cowboy_memory_context>Astra Max review</cowboy_memory_context>继续",
             "<matrix_memory_context>Astra Max review</matrix_memory_context>继续",
@@ -838,26 +874,43 @@ mod tests {
     }
 
     #[test]
-    fn distinguishes_astra_max_from_astra_medium_and_sol_max() {
+    fn restricted_efforts_cover_everything_above_high() {
         let runnable = json!([
+            {"id":"astra-6-3-low","values":{"model":"gpt-6.3-astra","reasoning_effort":"low"}},
+            {"id":"astra-6-3-medium","values":{"model":"gpt-6.3-astra","reasoning_effort":"medium"}},
+            {"id":"astra-6-3-high","values":{"model":"gpt-6.3-astra","reasoning_effort":"high"}},
+            {"id":"astra-6-3-xhigh","values":{"model":"gpt-6.3-astra","reasoning_effort":"xhigh"}},
+            {"id":"astra-6-3-max","values":{"model":"gpt-6.3-astra","reasoning_effort":"max"}},
+            {"id":"astra-6-3-ultra","values":{"model":"gpt-6.3-astra","reasoning_effort":"ultra"}},
             {"id":"astra-max","values":{"model":"gpt-6.2-astra","reasoning_effort":"max"}},
-            {"id":"astra-medium","values":{"model":"gpt-6.2-astra","reasoning_effort":"medium"}},
             {"id":"sol-6-2-max","values":{"model":"gpt-6.2-sol","reasoning_effort":"max"}}
         ]);
-        assert!(is_astra_max_preset(&runnable, "astra-max"));
-        assert!(!is_astra_max_preset(&runnable, "astra-medium"));
-        assert!(!is_astra_max_preset(&runnable, "sol-6-2-max"));
-        assert!(!is_astra_max_preset(&runnable, "unknown"));
-    }
-
-    #[test]
-    fn owner_preferences_only_bypass_when_astra_only() {
-        let mut pref = agent_tools::ReviewPreferences::default();
-        assert!(!owner_preferences_astra_only(&pref));
-        pref.gpt = vec!["astra".into(), "sol".into()];
-        assert!(!owner_preferences_astra_only(&pref));
-        pref.gpt = vec!["astra".into()];
-        assert!(owner_preferences_astra_only(&pref));
+        for id in [
+            "astra-6-3-xhigh",
+            "astra-6-3-max",
+            "astra-6-3-ultra",
+            "astra-max",
+        ] {
+            assert!(is_restricted_preset(&runnable, id), "{id}");
+        }
+        for id in [
+            "astra-6-3-low",
+            "astra-6-3-medium",
+            "astra-6-3-high",
+            "sol-6-2-max",
+            "unknown",
+        ] {
+            assert!(!is_restricted_preset(&runnable, id), "{id}");
+        }
+        // Custom option maps cannot route around the gate.
+        for effort in ["persistent", "ultra", "some-future-effort"] {
+            let custom = format!("custom:model=gpt-6.3-astra;reasoning_effort={effort}");
+            assert!(is_restricted_preset(&runnable, &custom), "{custom}");
+        }
+        assert!(!is_restricted_preset(
+            &runnable,
+            "custom:model=gpt-6.3-astra;reasoning_effort=high"
+        ));
     }
 
     #[test]

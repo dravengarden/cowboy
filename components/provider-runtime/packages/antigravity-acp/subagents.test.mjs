@@ -312,6 +312,9 @@ test("only the owner's session is told to delegate; a subagent is told it cannot
   await startChild(made);
   const [created] = sent(made.agent, "session/new");
   const childPrompt = created.params._meta.antigravity.systemPrompt.append;
+  // agy 1.5.26+ would otherwise hide facade tools behind `call_mcp_tool`.
+  assert.equal(root.params._meta.antigravity.forceAllToolsEager, true);
+  assert.equal(created.params._meta.antigravity.forceAllToolsEager, true);
   // The note stays, the delegation paragraph that names an unusable tool goes.
   assert.ok(childPrompt.includes(UNAVAILABLE_SKILLS_NOTE));
   assert.equal(childPrompt.includes(ROOT_DELEGATION), false);

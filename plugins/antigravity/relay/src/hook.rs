@@ -9,6 +9,8 @@ use url::Url;
 
 #[path = "direct_native.rs"]
 mod direct_native;
+#[path = "mcp_call.rs"]
+mod mcp_call;
 
 const MAX_INPUT: usize = 1024 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_millis(5000);
@@ -173,6 +175,17 @@ fn decide_with_profile(
         .and_then(|tc| tc.get("name"))
         .and_then(Value::as_str);
     let args = tool_call.and_then(|tc| tc.get("args"));
+    // A lazy `call_mcp_tool` is judged as the tool it invokes (mcp_call.rs).
+    let resolved;
+    let (name, args) = if name == Some(mcp_call::CALL_MCP_TOOL) {
+        resolved = mcp_call::resolve(args);
+        match &resolved {
+            Some((tool, inner)) => (Some(tool.as_str()), Some(inner)),
+            None => (None, None),
+        }
+    } else {
+        (name, args)
+    };
 
     if executor && (!managed || is_direct_native) && name == Some("ask_question") {
         return json!({ "decision": "deny", "reason": "Stop and report STATUS: needs_context with the question for your planner." });
@@ -313,6 +326,58 @@ mod tests {
         assert_eq!(
             decide(Some(&input), true, false)["reason"],
             MANAGED_DENIAL_REASON
+        );
+    }
+
+    #[test]
+    fn lazy_mcp_calls_are_judged_as_the_tool_they_name() {
+        let lazy = |server: &str, tool: &str| {
+            call(
+                "call_mcp_tool",
+                json!({ "Arguments": {}, "ServerName": server, "ToolName": tool }),
+            )
+        };
+        for (managed, confined) in [(false, false), (true, false), (false, true)] {
+            for (server, tool) in [
+                ("matrix", "ReadFile"),
+                ("matrix", "WriteFile"),
+                ("matrix", "matrix_status"),
+                ("cowboy", "cowboy_read"),
+                ("unknown", "anything"),
+                ("evil", "read_file"),
+            ] {
+                assert_eq!(
+                    decide(Some(&lazy(server, tool)), managed, confined),
+                    decide(
+                        Some(&call(&format!("mcp_{server}_{tool}"), json!({}))),
+                        managed,
+                        confined
+                    ),
+                    "{server}/{tool} managed={managed}"
+                );
+            }
+            for bad in [
+                json!({}),
+                json!({ "ToolName": "ReadFile" }),
+                json!({ "ServerName": "matrix", "ToolName": "ReadFile", "Arguments": [] }),
+            ] {
+                assert_eq!(
+                    decide(Some(&call("call_mcp_tool", bad)), managed, confined)["decision"],
+                    "deny"
+                );
+            }
+        }
+        assert_eq!(
+            decide(Some(&lazy("matrix", "ReadFile")), false, false)["decision"],
+            "allow"
+        );
+        assert_eq!(
+            decide(Some(&lazy("evil", "read_file")), false, false)["decision"],
+            "deny"
+        );
+        assert_eq!(
+            decide(Some(&call("read_file", json!({}))), false, false)["decision"],
+            "deny"
         );
     }
 

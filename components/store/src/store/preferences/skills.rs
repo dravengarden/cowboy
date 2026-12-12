@@ -117,22 +117,24 @@ fn candidate(provider: &str, family: &str, effort: &str) -> Candidate {
 impl Default for ReviewSkillConfig {
     fn default() -> Self {
         let c = candidate;
+        // Codex runs only GPT-6.3-Astra: medium by default, high for declared
+        // high risk, low for cheap work; efforts above high stay explicit-only.
         let high = vec![
-            c("codex", "sol", "max"),
+            c("codex", "astra", "high"),
             c("claude-code", "opus", "max"),
             c("antigravity", "gemini-neon", "xhigh"),
         ];
         Self {
             tiers: ReviewTiers {
                 routine: vec![
-                    c("codex", "sol", "max"),
+                    c("codex", "astra", "medium"),
                     c("claude-code", "opus", "high"),
                     c("antigravity", "gemini-neon", "high"),
                 ],
                 high: high.clone(),
                 design: high,
                 analysis: vec![
-                    c("codex", "sol", "medium"),
+                    c("codex", "astra", "low"),
                     c("claude-code", "sonnet", "medium"),
                     c("antigravity", "gemini-hydrogen", "high"),
                 ],
@@ -140,13 +142,17 @@ impl Default for ReviewSkillConfig {
             quota_conserve_threshold_percent: 20,
             quota_conserve_tiers: QuotaConserveTiers {
                 routine: vec![
-                    c("codex", "sol", "medium"),
+                    c("codex", "astra", "low"),
                     c("claude-code", "opus", "default"),
                     c("antigravity", "gemini-hydrogen", "high"),
                 ],
             },
             avoid_same_family: true,
-            explicit_only: vec![c("codex", "astra", "max"), c("claude-code", "fable", "*")],
+            explicit_only: vec![
+                c("codex", "astra", "xhigh"),
+                c("codex", "astra", "max"),
+                c("claude-code", "fable", "*"),
+            ],
             availability_fallback_order: strings(&["antigravity", "claude-code", "codex"]),
             rounds: ReviewRounds { high_max: 3 },
             default_skip_categories: strings(&[
@@ -199,17 +205,23 @@ impl Default for DelegationSkillConfig {
         let c = candidate;
         Self {
             executors: Executors {
-                simple: vec![c("codex", "sol", "medium")],
+                // Complexity is not risk: Codex reaches high only through a
+                // declared high-risk class, never through complexity.
+                simple: vec![c("codex", "astra", "low")],
                 standard: vec![
-                    c("codex", "sol", "medium"),
+                    c("codex", "astra", "medium"),
                     c("antigravity", "gemini-neon", "high"),
                 ],
                 complex: vec![
-                    c("codex", "sol", "max"),
+                    c("codex", "astra", "medium"),
                     c("antigravity", "gemini-neon", "xhigh"),
                 ],
             },
-            explicit_only: vec![c("codex", "astra", "*"), c("claude-code", "fable", "*")],
+            explicit_only: vec![
+                c("codex", "astra", "xhigh"),
+                c("codex", "astra", "max"),
+                c("claude-code", "fable", "*"),
+            ],
             keep: vec![],
             keep_in_planner: strings(&[
                 "visual_ui_ux_design",

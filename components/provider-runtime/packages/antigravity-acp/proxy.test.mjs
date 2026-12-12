@@ -738,7 +738,9 @@ test("sessions get exactly the facade server and the projection", async () => {
     mcpServers: [
       { name: "cowboy", command: "/node", args: ["/relay", "/sock", "channel-0"], env: [] },
     ],
-    _meta: { antigravity: { systemPrompt: { append: "PROJECTION /work/repo" } } },
+    _meta: {
+      antigravity: { systemPrompt: { append: "PROJECTION /work/repo" }, forceAllToolsEager: true },
+    },
   });
   await proxy.fromAgent({ jsonrpc: "2.0", id: 2, result: { sessionId: "s-new" } });
   assert.equal(channels.get("channel-0"), "s-new");
@@ -813,6 +815,33 @@ test("agent requests other than permission are refused; permission replies are r
     id: 75,
     result: { outcome: { outcome: "selected", optionId: "allow" } },
   });
+  // agy 1.5.26+ lazy `call_mcp_tool` is judged as the tool it names.
+  const lazyCall = (id, ServerName, ToolName) =>
+    request(id, "session/request_permission", {
+      sessionId: "s",
+      toolCall: {
+        name: "call_mcp_tool",
+        rawInput: { ServerName, ToolName, Arguments: { path: "a.txt" } },
+      },
+      options,
+    });
+  await proxy.fromAgent(lazyCall(76, "cowboy", "WriteFile"));
+  assert.deepEqual(agent.at(-1).result, { outcome: { outcome: "selected", optionId: "allow" } });
+  for (const [id, server, tool] of [
+    [77, "unknown", "WriteFile"],
+    [78, "evil", "read_file"],
+  ]) {
+    await proxy.fromAgent(lazyCall(id, server, tool));
+    assert.deepEqual(agent.at(-1).result, { outcome: { outcome: "selected", optionId: "deny" } });
+  }
+  await proxy.fromAgent(
+    request(79, "session/request_permission", {
+      sessionId: "s",
+      toolCall: { name: "call_mcp_tool", rawInput: { ToolName: "WriteFile" } },
+      options,
+    }),
+  );
+  assert.deepEqual(agent.at(-1).result, { outcome: { outcome: "selected", optionId: "deny" } });
   assert.equal(
     client.filter((message) => message.method === "session/request_permission").length,
     0,

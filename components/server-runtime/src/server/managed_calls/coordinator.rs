@@ -53,6 +53,7 @@ pub(in crate::server::managed_calls) mod readiness;
 mod replay;
 mod review_routing;
 mod signal_risk;
+pub use astra_gate::owner_approved_restricted_effort;
 pub use review_routing::{resolve_models, shadow_route};
 pub(super) mod risk_profile;
 mod turn_budget;

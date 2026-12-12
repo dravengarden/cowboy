@@ -657,9 +657,9 @@ export const NOTIFIED = "You will be notified when it completes. ";
 // moved one after 30 minutes, said in its result.
 export const DEADLINE =
   "If it is still running after 30m in the background, it will be stopped and you will be notified. ";
-// Native's further guidance for a command its timeout moved (2.1.312).
-export const MOVED_RUNNING =
-  "It is running now: do not start a second copy while it runs. If it is no longer needed, stop it with TaskStop. ";
+// Native's further guidance for a command its timeout moved (2.1.312;
+// 2.1.346 no longer points at TaskStop).
+export const MOVED_RUNNING = "It is running now: do not start a second copy while it runs. ";
 export const MOVED_UNREAD =
   "No output had been read from it when it was moved. A program that buffers its output, or a pipe into one such as tail, can keep the output file empty until the command finishes. ";
 
@@ -758,12 +758,12 @@ export function textFile(bytes) {
   };
 }
 
-// Native 2.1.302 refuses both Edit and Write on undecodable or NUL-bearing
+// Native 2.1.302 (wording as 2.1.346) refuses both Edit and Write on undecodable or NUL-bearing
 // files, even when the replacement text itself is valid UTF-8.
 function encodingRefusal(bytes, file) {
   const reason =
     !file.utf16 && bytes.subarray(0, 8192).includes(0)
-      ? "File has NUL bytes in its first 8 KB: binary data, UTF-16/UTF-32 without a byte-order mark, or text with embedded NULs."
+      ? "File has NUL bytes in its first 8 KB: binary data, UTF-32, UTF-16 without a byte-order mark, or text with embedded NULs."
       : file.lossy
         ? "File is not valid UTF-8: it uses a legacy encoding such as Windows-1252, Shift-JIS or GBK, or it is binary."
         : null;
@@ -777,7 +777,7 @@ function encodingRefusal(bytes, file) {
 function encodingWarning(bytes, file) {
   const reason =
     !file.utf16 && bytes.subarray(0, 8192).includes(0)
-      ? "This file has NUL bytes in its first 8 KB: binary data, UTF-16/UTF-32 without a byte-order mark, or text with embedded NULs."
+      ? "This file has NUL bytes in its first 8 KB: binary data, UTF-32, UTF-16 without a byte-order mark, or text with embedded NULs."
       : file.lossy
         ? "This file is not valid UTF-8: it uses a legacy encoding such as Windows-1252, Shift-JIS or GBK, or it is binary. Its undecodable bytes show above as U+FFFD."
         : null;
@@ -4153,13 +4153,14 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
     if (snapshot) {
       lines.push(`. ${shellLiteral(snapshot)} 2>/dev/null || true`);
     }
-    // As native 2.1.330: builtins (a snapshot function cannot shadow them)
-    // turn extglob off in bash, or the matching glob options off in zsh,
+    // As native 2.1.346: builtins (a snapshot function cannot shadow them)
+    // turn extglob and failglob off in bash, or the matching glob options
+    // off in zsh,
     // where 2.1.328 also stops `=cmd` expanding to a command's path.
     // `|| true` keeps an ERR_EXIT option from the snapshot from ending the
     // wrapper on the other shell's missing builtin.
     lines.push(
-      "{ \\builtin shopt -u extglob || \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL" +
+      "{ \\builtin shopt -u extglob failglob || \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL" +
         " NO_BRACE_CCL NO_MAGIC_EQUAL_SUBST NO_RC_QUOTES NO_EQUALS; } >/dev/null 2>&1 || true",
     );
     const cwd = this.state.shellCwd;
