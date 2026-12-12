@@ -21,6 +21,7 @@ test-support = ["cowboy/test-support", "cowboy-server-accounts/test-support", "c
 signal-codes = { version = "0.1.0", path = "../signal-codes" }
 globset = "0.4"
 cowboy-codeact-runtime = { path = "../codeact-runtime" }
+cowboy-evals-stats = { path = "../evals-stats" }
 cowboy-server-accounts = { version = "0.1.0", path = "../server-accounts" }
 cowboy-server-auth = { version = "0.1.0", path = "../server-auth" }
 cowboy-server-plugins = { version = "0.1.0", path = "../server-plugins" }

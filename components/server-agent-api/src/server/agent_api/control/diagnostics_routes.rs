@@ -17,6 +17,31 @@ pub(super) fn diagnostics_route(
             "/api/upgrades/overview",
             get(web::api_upgrade_overview),
         ),
+        "evals.exemplars" => (
+            "GET",
+            "/api/evals/exemplars",
+            get(web::evals::exemplars::api_evals_exemplars),
+        ),
+        "evals.compare" => (
+            "GET",
+            "/api/evals/compare",
+            get(web::evals::compare::api_evals_compare),
+        ),
+        "evals.drilldown" => (
+            "GET",
+            "/api/evals/drilldown",
+            get(web::evals::drilldown::api_evals_drilldown),
+        ),
+        "evals.metric" => (
+            "GET",
+            "/api/evals/metric",
+            get(web::evals::metric::api_evals_metric),
+        ),
+        "evals.overview" => (
+            "GET",
+            "/api/evals/overview",
+            get(web::evals::overview::api_evals_overview),
+        ),
         "evals.health" => (
             "GET",
             "/api/evals/health",

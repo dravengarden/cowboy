@@ -138,46 +138,68 @@ fn percentiles(draws: &mut [f64]) -> Option<[f64; 2]> {
     Some([draws[lo], draws[hi]])
 }
 
-fn resample<T>(clusters: &[T], seed: &str, mut visit: impl FnMut(&mut dyn Iterator<Item = &T>)) {
+fn resample<T>(
+    clusters: &[T],
+    seed: &str,
+    mut keep_going: impl FnMut() -> bool,
+    mut visit: impl FnMut(&mut dyn Iterator<Item = &T>),
+) -> Option<()> {
     let mut rng = SplitMix64::from_seed(seed);
     for _ in 0..RESAMPLES {
+        keep_going().then_some(())?;
         let mut draw = (0..clusters.len()).map(|_| {
             let index = (rng.next_u64() % clusters.len() as u64) as usize;
             &clusters[index]
         });
         visit(&mut draw);
     }
+    Some(())
 }
 
 /// Quantile over the merged histogram with a session-cluster percentile interval.
 #[must_use]
 pub fn quantile_estimate(clusters: &[ClusterHist], q: f64, seed: &str) -> QuantileEstimate {
+    quantile_estimate_while(clusters, q, seed, || true).expect("uninterrupted estimate")
+}
+
+/// Quantile with a cancellation check before each bootstrap replication.
+pub fn quantile_estimate_while(
+    clusters: &[ClusterHist],
+    q: f64,
+    seed: &str,
+    keep_going: impl FnMut() -> bool,
+) -> Option<QuantileEstimate> {
     let summary = if let Some(counts) = cluster_counts(clusters).filter(|_| valid_quantile(q)) {
-        cluster_quantile(&counts, q, seed)
+        cluster_quantile(&counts, q, seed, keep_going)?
     } else {
         Estimate::unavailable(UnavailableReason::InvalidInput)
     };
-    QuantileEstimate {
+    Some(QuantileEstimate {
         summary,
         resolution: RESOLUTION,
-    }
+    })
 }
 
-fn cluster_quantile(clusters: &ClusterCounts<'_>, q: f64, seed: &str) -> Estimate {
+fn cluster_quantile(
+    clusters: &ClusterCounts<'_>,
+    q: f64,
+    seed: &str,
+    keep_going: impl FnMut() -> bool,
+) -> Option<Estimate> {
     let Some(point) = quantile(&merged(clusters.values()), q) else {
-        return Estimate::unavailable(UnavailableReason::NoExposure);
+        return Some(Estimate::unavailable(UnavailableReason::NoExposure));
     };
     let mut draws = Vec::with_capacity(RESAMPLES);
     if clusters.len() >= 2 {
         let histograms: Vec<_> = clusters.values().collect();
-        resample(&histograms, seed, |draw| {
+        resample(&histograms, seed, keep_going, |draw| {
             let counts = merged(draw.copied());
             if let Some(value) = quantile(&counts, q) {
                 draws.push(value);
             }
-        });
+        })?;
     }
-    Estimate::with_interval(point, percentiles(&mut draws))
+    Some(Estimate::with_interval(point, percentiles(&mut draws)))
 }
 
 /// Paired percentile intervals. Each draw resamples the union of exposed
@@ -189,14 +211,25 @@ pub fn quantile_difference(
     q: f64,
     seed: &str,
 ) -> DiffEstimate {
+    quantile_difference_while(a, b, q, seed, || true).expect("uninterrupted comparison")
+}
+
+/// Paired difference with a cancellation check before each bootstrap replication.
+pub fn quantile_difference_while(
+    a: &[ClusterHist],
+    b: &[ClusterHist],
+    q: f64,
+    seed: &str,
+    keep_going: impl FnMut() -> bool,
+) -> Option<DiffEstimate> {
     let (Some(a), Some(b), true) = (cluster_counts(a), cluster_counts(b), valid_quantile(q)) else {
-        return DiffEstimate::unavailable(UnavailableReason::InvalidInput);
+        return Some(DiffEstimate::unavailable(UnavailableReason::InvalidInput));
     };
     let (Some(a_point), Some(b_point)) = (
         quantile(&merged(a.values()), q),
         quantile(&merged(b.values()), q),
     ) else {
-        return DiffEstimate::unavailable(UnavailableReason::NoExposure);
+        return Some(DiffEstimate::unavailable(UnavailableReason::NoExposure));
     };
 
     let mut union = BTreeMap::<_, (Option<&SparseCounts>, Option<&SparseCounts>)>::new();
@@ -211,7 +244,7 @@ pub fn quantile_difference(
     let mut relative_draws = Vec::with_capacity(RESAMPLES);
     if union.len() >= 2 {
         let histograms: Vec<_> = union.into_values().collect();
-        resample(&histograms, seed, |draw| {
+        resample(&histograms, seed, keep_going, |draw| {
             let mut a_counts = [0; BUCKETS];
             let mut b_counts = [0; BUCKETS];
             for &(a, b) in draw {
@@ -228,14 +261,14 @@ pub fn quantile_difference(
                     relative_draws.push(b / a - 1.0);
                 }
             }
-        });
+        })?;
     }
-    DiffEstimate {
+    Some(DiffEstimate {
         absolute: Estimate::with_interval(b_point - a_point, percentiles(&mut absolute_draws)),
         relative: if relative {
             Estimate::with_interval(b_point / a_point - 1.0, percentiles(&mut relative_draws))
         } else {
             Estimate::unavailable(UnavailableReason::NonpositiveBaseline)
         },
-    }
+    })
 }

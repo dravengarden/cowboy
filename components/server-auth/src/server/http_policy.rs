@@ -130,6 +130,11 @@ fn operator_diagnostics(path: &str) -> bool {
             | "/api/observability/incidents"
             | "/api/observability/overview"
             | "/api/observability/perf"
+            | "/api/evals/exemplars"
+            | "/api/evals/compare"
+            | "/api/evals/drilldown"
+            | "/api/evals/metric"
+            | "/api/evals/overview"
             | "/api/evals/health"
             | "/api/evals/registry"
             | "/api/observability/ui-anomalies"
@@ -1077,6 +1082,11 @@ mod observability_policy_tests {
         use crate::store::{ProductApiToken, ProductUser};
         let paths = [
             "/api/observability/overview",
+            "/api/evals/exemplars",
+            "/api/evals/compare",
+            "/api/evals/drilldown",
+            "/api/evals/metric",
+            "/api/evals/overview",
             "/api/evals/health",
             "/api/evals/registry",
             "/api/observability/ui-anomalies",

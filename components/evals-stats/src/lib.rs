@@ -14,7 +14,7 @@ mod oracle;
 pub use charts::{ControlChart, ControlLimits, laney_p_chart, xmr_chart};
 pub use histogram::{
     ClusterHist, HistogramQuantile, Log2Hist, QuantileEstimate, histogram_quantile,
-    quantile_difference, quantile_estimate,
+    quantile_difference, quantile_difference_while, quantile_estimate, quantile_estimate_while,
 };
 pub use ratio::{
     ClusterSums, RatioEstimate, difference, mean_per_unit, proportion_estimate, ratio_estimate,

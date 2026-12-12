@@ -1,7 +1,7 @@
 {
   "change": "chg-7c77sv",
   "files": {
-    "Cargo.lock": "783a9635099ce93e6e648cd49df0b7585ba100b0e89de9d2a28e35dc3aa9f9a9",
+    "Cargo.lock": "c6d4d454154554e7bce214577132a8de5ef6320df0400dca8e8ce02192728b02",
     "Cargo.toml": "8ff3b379ec06a1b75fcc66f4897c188347661e17568454bbe22ff8b68bc1ccfe",
     "components/plugin-sdk/Cargo.toml": "06895dcb3f9b5350844b56aee9f0ab8ed7183c486380f603a8cd24a437945c56",
     "components/plugin-sdk/src/bin/cowboy-plugin-pack.rs": "29b9e4329ce11328935f188d42ba0d19eff14dcce63fd1777ed1f17d90133edf",

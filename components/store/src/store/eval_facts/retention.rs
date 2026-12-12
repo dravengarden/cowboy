@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::ledger::{MARK_DIRTY, decode_projector, hour_start};
+use super::ledger::{MARK_DIRTY, hour_start};
 use super::{
     EvalLedger, EvalProjectorState, Family, canonical_json, is_token48, read_ledger, write_ledger,
 };
@@ -346,79 +346,5 @@ impl Store {
         .bind(since_ms).bind(time).bind(account).bind(key).bind(i64::from(limit))
         .fetch_all(pool).await
         })?)
-    }
-
-    pub async fn eval_health_counts(&self, since_ms: i64) -> Result<EvalHealthCounts> {
-        let (backend, bytes) = match self.eval_ledger()? {
-            EvalLedger::Postgres(_) => ("postgres", None),
-            EvalLedger::Sqlite(ledger) => {
-                let pages: i64 = sql::query_scalar("PRAGMA page_count")
-                    .fetch_one(ledger.readers())
-                    .await?;
-                let page_bytes: i64 = sql::query_scalar("PRAGMA page_size")
-                    .fetch_one(ledger.readers())
-                    .await?;
-                ("sqlite", pages.checked_mul(page_bytes))
-            }
-        };
-
-        let mut counts = EvalHealthCounts {
-            backend,
-            bytes,
-            rows: read_ledger!(self.eval_ledger()?, |pool| sql::query_scalar(
-                "SELECT COUNT(*) FROM eval_facts"
-            )
-            .fetch_one(pool)
-            .await)?,
-            session_daily_late_facts: read_ledger!(self.eval_ledger()?, |pool| {
-                sql::query_scalar(SELECT_SESSION_LATE_FACTS)
-                    .fetch_one(pool)
-                    .await
-            })?,
-            ..EvalHealthCounts::default()
-        };
-
-        let families: Vec<(String, i64)> =
-            read_ledger!(self.eval_ledger()?, |pool| sql::query_as(
-                "SELECT family, COUNT(*) FROM eval_facts WHERE observed_at_ms >= $1 GROUP BY family"
-            )
-            .bind(since_ms)
-            .fetch_all(pool)
-            .await)?;
-        counts.facts = families
-            .into_iter()
-            .filter_map(|(family, n)| Some((Family::parse(&family)?, n)))
-            .collect();
-
-        let projectors: Vec<(String, String, i64, Option<String>, i64)> = read_ledger!(
-            self.eval_ledger()?,
-            |pool| {
-                sql::query_as(
-            "SELECT family, cursor, rows_projected, last_error_code, updated_at_ms FROM eval_projector_state"
-        ).fetch_all(pool).await
-            }
-        )?;
-        for (family, cursor, n, error, at_ms) in projectors {
-            counts
-                .projectors
-                .insert(family, decode_projector((cursor, n, error, at_ms))?);
-        }
-
-        let intervals: Vec<String> = read_ledger!(self.eval_ledger()?, |pool| {
-            sql::query_scalar(
-            "SELECT measures FROM eval_facts WHERE family = 'lane_health' AND lane = 'capture' AND observed_at_ms >= $1"
-        ).bind(since_ms).fetch_all(pool).await
-        })?;
-        for interval in intervals {
-            let measures: BTreeMap<String, i64> =
-                serde_json::from_str(&interval).context("decoding eval capture health")?;
-            counts.emitted = counts
-                .emitted
-                .saturating_add(measures.get("emitted").copied().unwrap_or(0));
-            counts.dropped = counts
-                .dropped
-                .saturating_add(measures.get("dropped").copied().unwrap_or(0));
-        }
-        Ok(counts)
     }
 }
