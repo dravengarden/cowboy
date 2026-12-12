@@ -443,7 +443,8 @@ plugin-isolation-check PLUGIN="codex":
     set -euo pipefail
     case "{{PLUGIN}}" in (*[!a-z0-9-]*|"") echo "invalid plugin id" >&2; exit 2;; esac
     repo_root="$PWD"
-    isolation_root="$(mktemp -d /tmp/cowboy-plugin-isolation-XXXXXX)"
+    scratch="$(bash tools/gate-tmpdir.sh)"
+    isolation_root="$(mktemp -d -p "$scratch" cowboy-plugin-isolation.XXXXXX)"
     cleanup() { rm -r -- "$isolation_root"; }
     trap cleanup EXIT
     pack="${COWBOY_PLUGIN_PACK_BIN:-}"
@@ -1214,7 +1215,21 @@ model-intel-audit:
 check-gate: toolchain-check
     #!/usr/bin/env bash
     set -euo pipefail
-    logs="$(mktemp -d "${TMPDIR:-/tmp}/cowboy-check.XXXXXX")"
+    scratch="$(bash tools/gate-tmpdir.sh)"
+    logs="$(mktemp -d -p "$scratch" cowboy-check.XXXXXX)"
+    pending=()
+    cleanup() {
+      local job
+      # Before setsid runs, the job is not yet a group of its own.
+      for job in "${pending[@]}"; do
+        kill -- "-${job%%:*}" 2>/dev/null || kill "${job%%:*}" 2>/dev/null || true
+      done
+      { exec 9>&-; } 2>/dev/null || true
+      rm -rf -- "$logs"
+    }
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     js_fifo="$logs/jobserver.fifo"
     mkfifo "$js_fifo"
     exec 9<>"$js_fifo"
@@ -1226,17 +1241,6 @@ check-gate: toolchain-check
     cargo_js="MAKEFLAGS=--jobserver-auth=fifo:$js_fifo"
     export COWBOY_CHECK_DEDUPE=1
     rm -f target/test-graph/artifacts.json
-    pending=()
-    cleanup() {
-      local job
-      # Before setsid runs, the job is not yet a group of its own.
-      for job in "${pending[@]}"; do
-        kill -- "-${job%%:*}" 2>/dev/null || kill "${job%%:*}" 2>/dev/null || true
-      done
-      { exec 9>&-; } 2>/dev/null || true
-      rm -rf "$logs"
-    }
-    trap cleanup EXIT
     background() {
       local name="$1"
       shift
@@ -1413,9 +1417,13 @@ warm: (compact "warm-lanes")
 [private]
 warm-lanes:
     #!/usr/bin/env bash
-    set -uo pipefail
-    just install || exit $?
-    js_dir="$(mktemp -d "${TMPDIR:-/tmp}/cowboy-warm-js.XXXXXX")"
+    set -euo pipefail
+    scratch="$(bash tools/gate-tmpdir.sh)"
+    js_dir="$(mktemp -d -p "$scratch" cowboy-warm.XXXXXX)"
+    trap '{ exec 9>&-; } 2>/dev/null || true; rm -rf -- "$js_dir"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    just install
     js_fifo="$js_dir/jobserver.fifo"
     mkfifo "$js_fifo"
     exec 9<>"$js_fifo"
@@ -1423,16 +1431,12 @@ warm-lanes:
     tokens=$((cores > 4 ? cores - 4 : 2))
     printf "%${tokens}s" "" | tr ' ' '+' >&9
     export MAKEFLAGS="--jobserver-auth=fifo:$js_fifo"
-    trap '{ exec 9>&-; } 2>/dev/null || true; rm -rf "$js_dir"' EXIT
     lane() {
-      local log status
-      log="$(mktemp "${TMPDIR:-/tmp}/cowboy-warm.XXXXXX")"
+      local log="$js_dir/$1.log" status=0
       SECONDS=0
-      just "$1" >"$log" 2>&1
-      status=$?
+      just "$1" >"$log" 2>&1 || status=$?
       echo "warm: $1 exit $status after ${SECONDS}s"
       if ((status != 0)); then tail -n 20 "$log"; fi
-      rm -f "$log"
     }
     lane test-graph-build &
     lane clippy &
@@ -1608,7 +1612,8 @@ transcript-recovery-browser BROWSER BUNDLE:
 local-presentation-browser-conformance BROWSER:
     #!/usr/bin/env bash
     set -euo pipefail
-    fixture=$(mktemp -d /tmp/cowboy-local-presentation.XXXXXX)
+    scratch="$(bash tools/gate-tmpdir.sh)"
+    fixture="$(mktemp -d -p "$scratch" cowboy-local-presentation.XXXXXX)"
     trap 'rm -rf "$fixture"' EXIT
     for suite in local metadata; do
       if ! node tools/send-latency-bundle.mjs "$fixture/$suite" "--$suite" > "$fixture/$suite-build.log" 2>&1; then
