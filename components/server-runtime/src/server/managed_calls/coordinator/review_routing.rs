@@ -252,7 +252,6 @@ pub(super) async fn route_call(
         super::astra_gate::admit_analysis_astra_max(
             state,
             meta,
-            preference,
             owner_turn,
             request,
             runnable,
@@ -345,7 +344,6 @@ async fn route_review_continuation(
             super::astra_gate::admit_review_astra_max(
                 state,
                 meta,
-                preference,
                 owner_turn,
                 request,
                 runnable,
@@ -375,7 +373,6 @@ async fn route_review_continuation(
         super::astra_gate::admit_review_astra_max(
             state,
             meta,
-            preference,
             owner_turn,
             request,
             runnable,
@@ -463,7 +460,6 @@ async fn route_review(
             super::astra_gate::admit_review_astra_max(
                 state,
                 meta,
-                preference,
                 owner_turn,
                 request,
                 runnable,
@@ -509,7 +505,6 @@ async fn route_review(
         super::astra_gate::admit_review_astra_max(
             state,
             meta,
-            preference,
             owner_turn,
             request,
             runnable,
@@ -852,6 +847,10 @@ pub(super) async fn prepare_target(
     )
     .await
     .map_err(|reason| error(reason, "not_submitted"))?;
+    if continued.is_none() && ready.target.agent == "codex" {
+        selection::refuse_retired(&ready.target, explicit, &ready.runnable)?;
+        ready.runnable = crate::server::codex_models::without_retired(&ready.runnable);
+    }
     if explicit.is_some_and(|id| {
         !ready
             .runnable
@@ -1196,9 +1195,7 @@ pub async fn resolve_models(
                     .as_ref()
                     .and_then(|_| Some((r.provider.as_str(), r.preset.as_deref()?)))
             }),
-            owner_astra: owner_astra
-                || (!intent.delegation()
-                    && super::astra_gate::owner_preferences_astra_only(&policy.review)),
+            owner_astra,
             owner_fable,
             previous: prior_route
                 .as_ref()

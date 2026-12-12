@@ -63,8 +63,8 @@ fn preset_matches(c: &Candidate, provider: &str, preset: &Value) -> bool {
         .is_some_and(|family| c.matches(provider, family, routing::effort(preset)))
 }
 
-/// Never auto-select an explicit-only preference, nor the existing
-/// independently gated Fable/Astra Max models even if the preference is empty.
+/// Never auto-select an explicit-only preference, nor the independently gated
+/// Fable models and Astra efforts above high, even if the preference is empty.
 fn auto_allowed(config: &ReviewSkillConfig, provider: &str, preset: &Value) -> bool {
     let Some(model) = routing::model(preset) else {
         return false;
@@ -73,7 +73,9 @@ fn auto_allowed(config: &ReviewSkillConfig, provider: &str, preset: &Value) -> b
         return false;
     }
     let family = routing::analysis_family(model);
-    if family == Some("fable") || (family == Some("astra") && routing::effort(preset) == "max") {
+    if family == Some("fable")
+        || crate::server::codex_models::restricted_effort(model, routing::effort(preset))
+    {
         return false;
     }
     !config
@@ -181,18 +183,27 @@ pub(in crate::server::managed_calls) fn analysis_choice(
     caller: (bool, Option<Option<&str>>),
     context_ask: bool,
 ) -> Option<Automatic> {
-    let pool: Vec<_> = runnable
+    let allowed: Vec<_> = runnable
         .as_array()?
         .iter()
+        .filter(|preset| auto_allowed(config, provider, preset))
+        .collect();
+    let other_family: Vec<_> = allowed
+        .iter()
         .filter(|preset| {
-            if !auto_allowed(config, provider, preset) {
-                return false;
-            }
             let family = routing::model(preset).and_then(routing::analysis_family);
             !config.avoid_same_family || !same_model(caller.0, caller.1, family)
         })
-        .cloned()
+        .map(|preset| (*preset).clone())
         .collect();
+    // Avoiding the caller's family is a preference: a Provider that offers
+    // only that family (Codex: GPT-6.3-Astra) still gets its routed preset
+    // rather than its unrouted native default.
+    let pool = if other_family.is_empty() {
+        allowed.into_iter().cloned().collect()
+    } else {
+        other_family
+    };
     pick_rows(&config.tiers.analysis, provider, &pool).or_else(|| {
         routing::TABLE
             .as_ref()
@@ -337,10 +348,10 @@ mod tests {
 
     fn codex_presets() -> Value {
         json!([
-            {"id":"astra-max","values":{"model":"gpt-6.2-astra","reasoning_effort":"max"}},
-            {"id":"sol-max","values":{"model":"gpt-6.2-sol","reasoning_effort":"max"}},
-            {"id":"sol-medium","values":{"model":"gpt-6.2-sol","reasoning_effort":"medium"}},
-            {"id":"astra-medium","values":{"model":"gpt-6.2-astra","reasoning_effort":"medium"}}
+            {"id":"astra-6-3-max","values":{"model":"gpt-6.3-astra","reasoning_effort":"max"}},
+            {"id":"astra-6-3-high","values":{"model":"gpt-6.3-astra","reasoning_effort":"high"}},
+            {"id":"astra-6-3-medium","values":{"model":"gpt-6.3-astra","reasoning_effort":"medium"}},
+            {"id":"astra-6-3-low","values":{"model":"gpt-6.3-astra","reasoning_effort":"low"}}
         ])
     }
 
@@ -351,7 +362,7 @@ mod tests {
         let mut config = ReviewSkillConfig::default();
         config.tiers.routine = vec![
             candidate("claude-code", "opus", "high"),
-            candidate("codex", "sol", "max"),
+            candidate("codex", "astra", "medium"),
         ];
         let call = review_request(Purpose::Review, false, None);
         let view = |quota| {
@@ -387,10 +398,10 @@ mod tests {
         let mut reset = thin.clone();
         reset["limits"]["rateLimits"]["primary"]["resetsAt"] = json!(now / 1000 - 1);
         for (quota, expected) in [
-            (None, "sol-max"),
-            (Some((&thin, now)), "sol-medium"),
-            (Some((&stale, now)), "sol-max"),
-            (Some((&reset, now)), "sol-max"),
+            (None, "astra-6-3-medium"),
+            (Some((&thin, now)), "astra-6-3-low"),
+            (Some((&stale, now)), "astra-6-3-medium"),
+            (Some((&reset, now)), "astra-6-3-medium"),
         ] {
             assert_eq!(select(quota), expected);
             assert_eq!(view(quota)["routine"]["preset"], expected);
@@ -420,15 +431,10 @@ mod tests {
             &pref,
             &config,
             Tier::of(&call),
-            (true, Some(Some("sol"))),
+            (true, Some(Some("astra"))),
             None,
         );
-        assert!(
-            order
-                .list
-                .iter()
-                .all(|preset| preset["id"] != "sol-max" && preset["id"] != "sol-medium")
-        );
+        assert!(order.list.is_empty());
     }
 
     #[test]
@@ -486,7 +492,12 @@ mod tests {
             {"id":"astra-max","values":{"model":"gpt-6-astra","reasoning_effort":"max"}},
             {"id":"sol-max","values":{"model":"gpt-6.1-sol","reasoning_effort":"max"}}
         ]);
-        assert_eq!(select(&routine, &older, "codex", None).unwrap(), "sol-max");
+        // Retired families never become an automatic reviewer; the routine
+        // ceiling still refuses a stronger named Astra.
+        assert_eq!(
+            select(&routine, &older, "codex", None).unwrap_err()["error"]["code"],
+            "preset_unavailable"
+        );
         assert_eq!(
             select(&routine, &older, "codex", Some("astra-max")).unwrap_err()["error"]["code"],
             "preset_outside_tier"
@@ -499,14 +510,16 @@ mod tests {
         let pref = ReviewPreferences::default();
         let mut config = ReviewSkillConfig::default();
         config.tiers.routine.clear();
-        config.explicit_only.push(candidate("codex", "sol", "max"));
+        config
+            .explicit_only
+            .push(candidate("codex", "astra", "medium"));
         let request = review_request(Purpose::Review, false, None);
-        let select = |explicit| {
+        let select = |explicit, pref: &ReviewPreferences| {
             admit_with_config(
                 &request,
                 &presets,
                 "codex",
-                &pref,
+                pref,
                 explicit,
                 (false, Some(None)),
                 None,
@@ -516,46 +529,39 @@ mod tests {
                 },
             )
         };
-        assert_eq!(select(None).unwrap(), "sol-medium");
-        assert_eq!(select(Some("sol-max")).unwrap(), "sol-max");
-        // Even a configured list cannot introduce a family disallowed by the
-        // existing session Tools reviewer allowlist.
-        config.tiers.routine = vec![candidate("codex", "astra", "medium")];
-        let pref = ReviewPreferences {
+        assert_eq!(select(None, &pref).unwrap(), "astra-6-3-low");
+        assert_eq!(
+            select(Some("astra-6-3-medium"), &pref).unwrap(),
+            "astra-6-3-medium"
+        );
+        // A stored `sol` reviewer list is ignored, never a reason to refuse.
+        let stored = ReviewPreferences {
             gpt: vec!["sol".into()],
             ..Default::default()
         };
-        assert_eq!(
-            admit_with_config(
-                &request,
-                &presets,
-                "codex",
-                &pref,
-                None,
-                (false, Some(None)),
-                None,
-                super::super::ReviewAdmission {
-                    config: Some(&config),
-                    ..Default::default()
-                }
-            )
-            .unwrap(),
-            "sol-medium"
-        );
+        assert_eq!(select(None, &stored).unwrap(), "astra-6-3-low");
     }
 
     #[test]
     fn skills_analysis_priorities_respect_family_preference_and_exclusions() {
         let mut presets = codex_presets();
+        let mut config = ReviewSkillConfig::default();
+        let caller = (true, Some(Some("astra")));
+        // Codex offers only the caller's family: avoiding it is a preference,
+        // so the routed low preset still wins over the native default.
+        assert_eq!(
+            analysis_choice(&presets, "codex", &config, caller, false)
+                .unwrap()
+                .preset["id"],
+            "astra-6-3-low"
+        );
         presets.as_array_mut().unwrap().push(
             json!({"id":"luna-max","values":{"model":"gpt-6-luna","reasoning_effort":"max"}}),
         );
-        let mut config = ReviewSkillConfig::default();
         config.tiers.analysis = vec![
-            candidate("codex", "sol", "medium"),
+            candidate("codex", "astra", "low"),
             candidate("codex", "luna", "max"),
         ];
-        let caller = (true, Some(Some("sol")));
         assert_eq!(
             analysis_choice(&presets, "codex", &config, caller, false)
                 .unwrap()
@@ -567,7 +573,7 @@ mod tests {
             analysis_choice(&presets, "codex", &config, caller, false)
                 .unwrap()
                 .preset["id"],
-            "sol-medium"
+            "astra-6-3-low"
         );
     }
 

@@ -5,6 +5,38 @@ Status: implemented and active on Hawk (Controller and Web `7a821ea64`,
 was reviewed by Sol Max (`call-e1837ba3d988af644704918d`, 16 findings);
 §Revision 1 findings lists how each was resolved.
 
+## Current Codex policy (2026-12-12, chg-vr90x2)
+
+Codex runs only GPT-6.3-Astra for new work; the sections below keep the
+2026-11 history that led here.
+
+| Codex tier | Automatic | Explicit |
+| --- | --- | --- |
+| routine review / design review | `astra-6-3-medium` | `astra-6-3-low`, `astra-6-3-medium` |
+| `risk: "high"` + reason | `astra-6-3-high` | any reviewer; efforts above high still gated |
+| economy, analysis, context ask | `astra-6-3-low` | |
+| delegation routine / elevated / critical | medium / medium / high | |
+
+- **High is only for declared high risk.** Live review admission reaches the
+  high tier only through `risk: "high"` with a concrete reason. In the route
+  resolver, a Codex class raised to critical only by repository risk-profile
+  paths is capped at elevated (medium) and reported as a `codex_class_cap`
+  hint; Claude and Antigravity classes are unchanged.
+- **Astra efforts above high** (`xhigh`, `max`, `ultra`, `persistent`, and any
+  unknown effort) need an explicit human request or approval: a request in
+  the owner's current or previous prompt (for example "use astra 6.3 xhigh"),
+  a short approval of an assistant question naming it, or Matrix UI
+  `Allow once` via `ask: true`. Unapproved calls and agent-created sessions
+  are refused `astra_max_approval_required` (historical code name). Owner
+  reviewer lists no longer bypass the gate.
+- **GPT 6.2 is retired for new work.** Fresh calls, delegations and
+  agent-created sessions naming `sol-6-2-*`, `astra-medium`, `astra-max`,
+  `luna-6-max` or any `gpt-6.2-*` model are refused `model_retired`.
+  Continuing an existing 6.2 child keeps its recorded preset on its pinned
+  generation, and running sessions are untouched.
+- A Codex caller on GPT-6.3-Astra gets no Codex reviewer (`same_model`); use
+  another vendor's reviewer.
+
 ## Problem
 
 Read-only query of the Hawk Controller ledger, 14 days to 2026-11-21: 538 GPT
@@ -171,8 +203,8 @@ today's family/effort order. For a fresh review:
     fresh turn budget automatically (without any spoofable bypass flag).
   - `matrix.review.routed` records `rounds` on continuation decisions and fresh
     `review_rounds_exhausted` refusals.
-- On Codex (since 2026-12-05), both `routine` and `risk: "high"` automatically
-  route to **`sol-6-2-max`** (Sol Max). **Astra Max (`gpt-*-astra` at `max`
+- Superseded on 2026-12-12 (see Current Codex policy above). From 2026-12-05
+  Codex routed both `routine` and `risk: "high"` to **`sol-6-2-max`** (Sol Max). **Astra Max (`gpt-*-astra` at `max`
   effort, e.g. `astra-max`) is restricted to explicit human requests or
   explicit human approval** (chat reply approval to an assistant Astra Max
   question, one-time Matrix UI approval via `ask: true` / CLI `--ask`, or
@@ -266,9 +298,8 @@ family of the caller's current model, read from its live configuration, on
 **every** Provider, because another vendor's package can run the same model.
 A known non-reviewer caller model (Sonnet) excludes nothing; an unknown one
 offers no same-vendor reviewer. When the routine tier's own row is excluded
-the strongest preset the tier still admits is chosen (a Sol caller gets Astra
-Medium); the high tier never falls back automatically, so Astra Max or Fable
-still has to be named. Nothing left is refused `same_model`. The claim rechecks the parent's
+the strongest preset the tier still admits is chosen; the high tier never
+falls back automatically, so an excluded family or Fable still has to be named. Nothing left is refused `same_model`. The claim rechecks the parent's
 live model for fresh reviews and continuations (a hibernated parent keeps
 admission's check). Capabilities mark the Provider `same_vendor: true`, report
 `review_available` apart from analysis availability, and publish its routing

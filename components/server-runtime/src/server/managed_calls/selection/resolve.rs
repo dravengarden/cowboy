@@ -165,7 +165,9 @@ pub fn revision() -> String {
     format!("{:x}", hash.finalize())[..16].to_owned()
 }
 
-fn effective_class(intent: &Intent, profile: &ProfileInspection) -> (Class, Vec<String>) {
+/// The class, its traits and whether the caller itself declared it critical
+/// (risk high/critical with a category and a non-empty reason).
+fn effective_class(intent: &Intent, profile: &ProfileInspection) -> (Class, Vec<String>, bool) {
     let declared = match intent.risk.as_deref() {
         Some("critical" | "high")
             if intent.category.is_some()
@@ -193,7 +195,20 @@ fn effective_class(intent: &Intent, profile: &ProfileInspection) -> (Class, Vec<
     (
         declared.max(class.unwrap_or(Class::Routine)).max(floor),
         traits,
+        declared == Class::Critical,
     )
+}
+
+/// The class a Provider's rows are chosen by. Codex reaches its critical row
+/// (GPT-6.3-Astra High) only from a declared critical risk; a class raised
+/// only by risk-profile paths is capped at elevated for Codex. Every other
+/// Provider keeps the effective class.
+fn provider_class(provider: &str, class: Class, declared_critical: bool) -> Class {
+    if provider == "codex" && class == Class::Critical && !declared_critical {
+        Class::Elevated
+    } else {
+        class
+    }
 }
 
 fn profile_status(profile: &ProfileInspection) -> &'static str {
@@ -235,7 +250,14 @@ fn facts_allow(provider: &str, preset: &Value, card: &Value, traits: &[String]) 
 
 fn owner_allows(ctx: &Context<'_>, intent: &Intent, provider: &str, preset: &Value) -> bool {
     match routing::model(preset).and_then(super::family) {
-        Some("astra") if routing::effort(preset) == "max" => ctx.owner_astra,
+        Some("astra")
+            if crate::server::codex_models::restricted_effort(
+                routing::model(preset).unwrap_or_default(),
+                routing::effort(preset),
+            ) =>
+        {
+            ctx.owner_astra
+        }
         Some("fable") => ctx.owner_fable,
         _ => {
             if ctx.policy.targets.iter().any(|target| {
@@ -271,8 +293,11 @@ fn owner_allows(ctx: &Context<'_>, intent: &Intent, provider: &str, preset: &Val
 }
 
 fn automatic_allowed(preset: &Value) -> bool {
-    match routing::model(preset).and_then(super::family) {
-        Some("astra") => routing::effort(preset) != "max",
+    let model = routing::model(preset).unwrap_or_default();
+    match super::family(model) {
+        Some("astra") => {
+            !crate::server::codex_models::restricted_effort(model, routing::effort(preset))
+        }
         Some("fable") => false,
         _ => true,
     }
@@ -487,7 +512,14 @@ fn candidates(
         let exact = pool.iter().find(|p| p["id"] == named);
         if let Some(p) = exact {
             let authorized = owner_allows(ctx, intent, &provider.id, p);
-            if (rows.iter().any(|v| v["id"] == named) && automatic_allowed(p)) || authorized {
+            // A continued child pinned to a retired model (GPT 6.2) keeps its
+            // preset, as live admission does; the table no longer names it.
+            let pinned_retired = ctx.continuation.is_some()
+                && routing::model(p).is_some_and(crate::server::codex_models::retired_model);
+            if (rows.iter().any(|v| v["id"] == named) && automatic_allowed(p))
+                || authorized
+                || pinned_retired
+            {
                 rows = vec![p.clone()];
             } else {
                 rows.clear();
@@ -537,6 +569,8 @@ fn effort_rank(effort: &str) -> u8 {
         "high" => 3,
         "xhigh" => 4,
         "max" => 5,
+        "ultra" => 6,
+        "persistent" => 7,
         _ => 0,
     }
 }
@@ -558,7 +592,7 @@ type Resolution = Value;
 
 /// The same pure function is used by previews and post-admission shadow receipts.
 pub(in crate::server::managed_calls) fn resolve(intent: &Intent, ctx: &Context<'_>) -> Resolution {
-    let (class, traits) = effective_class(intent, ctx.profile);
+    let (class, traits, declared_critical) = effective_class(intent, ctx.profile);
     let mut result = json!({"binding":null,"class":class,"why":[],"escalate_to":null,
         "escalate_when":["verify_failed_repeat","blocked","review_conflict","low_confidence"],
         "profile":profile_status(ctx.profile),"input_revisions":{"routing":revision(),"skills":ctx.skills.revision,"tools":crate::managed_calls::canonical_digest(&json!(ctx.policy)),
@@ -592,7 +626,12 @@ pub(in crate::server::managed_calls) fn resolve(intent: &Intent, ctx: &Context<'
             .map(|(_, p)| p)
             .or(intent.preset.as_deref())
             .or(target.preset.as_deref());
-        let (rows, priority, denied) = candidates(intent, ctx, provider, class, &traits, named);
+        let class_for = provider_class(&provider.id, class, declared_critical);
+        if class_for != class {
+            trace.push(json!({"step":"codex_class_cap","from":class,"to":class_for,
+                "hint":"path-derived critical class; declare risk high with a category and reason for GPT-6.3-Astra High"}));
+        }
+        let (rows, priority, denied) = candidates(intent, ctx, provider, class_for, &traits, named);
         outside |= denied;
         trace.push(json!({"step":"candidate_filter","provider":provider.id,"eligible":rows.iter().map(|p| &p["id"]).collect::<Vec<_>>()}));
         for p in rows {
@@ -682,10 +721,10 @@ mod tests {
         vec![Provider {
             id: "codex".into(),
             presets: json!([
-                {"id":"sol-high","values":{"model":"gpt-6.2-sol","reasoning_effort":"high"}},
-                {"id":"sol-xhigh","values":{"model":"gpt-6.2-sol","reasoning_effort":"xhigh"}},
-                {"id":"sol-max","values":{"model":"gpt-6.2-sol","reasoning_effort":"max"}},
-                {"id":"astra-max","values":{"model":"gpt-6.2-astra","reasoning_effort":"max"}}
+                {"id":"astra-6-3-medium","values":{"model":"gpt-6.3-astra","reasoning_effort":"medium"}},
+                {"id":"astra-6-3-high","values":{"model":"gpt-6.3-astra","reasoning_effort":"high"}},
+                {"id":"astra-6-3-max","values":{"model":"gpt-6.3-astra","reasoning_effort":"max"}},
+                {"id":"sol-6-2-max","values":{"model":"gpt-6.2-sol","reasoning_effort":"max"}}
             ]),
             quota: None,
             generation: json!("digest"),
@@ -712,16 +751,16 @@ mod tests {
         with_context(&profile(), |mut ctx| {
             let mut i = intent();
             i.risk = Some("elevated".into());
-            i.preset = Some("sol-max".into());
+            i.preset = Some("astra-6-3-high".into());
             assert_eq!(resolve(&i, &ctx)["refusal"]["code"], "preset_outside_class");
             i.risk = Some("critical".into());
             i.category = Some(Category::BlastRadius);
             i.reason = Some("Incompatible shared contract".into());
-            assert_eq!(resolve(&i, &ctx)["binding"]["preset"], "sol-max");
-            i.preset = Some("astra-max".into());
+            assert_eq!(resolve(&i, &ctx)["binding"]["preset"], "astra-6-3-high");
+            i.preset = Some("astra-6-3-max".into());
             assert_eq!(resolve(&i, &ctx)["refusal"]["code"], "preset_outside_class");
             ctx.owner_astra = true;
-            assert_eq!(resolve(&i, &ctx)["binding"]["preset"], "astra-max");
+            assert_eq!(resolve(&i, &ctx)["binding"]["preset"], "astra-6-3-max");
         });
     }
 
@@ -739,13 +778,16 @@ mod tests {
             let admitted_intent =
                 serde_json::from_value(call_intent(&call, "codex", None)).unwrap();
             assert_eq!(preview, resolve(&admitted_intent, &ctx));
-            assert_eq!(preview["binding"]["preset"], "sol-xhigh");
+            assert_eq!(preview["binding"]["preset"], "astra-6-3-medium");
             let mut ctx = ctx;
-            ctx.continuation = Some(("codex", "sol-xhigh"));
+            ctx.continuation = Some(("codex", "astra-6-3-medium"));
             i.child_session_id = Some("child-review".into());
-            assert_eq!(resolve(&i, &ctx)["binding"]["preset"], "sol-xhigh");
-            ctx.continuation = Some(("codex", "sol-max"));
+            assert_eq!(resolve(&i, &ctx)["binding"]["preset"], "astra-6-3-medium");
+            ctx.continuation = Some(("codex", "astra-6-3-max"));
             assert_eq!(resolve(&i, &ctx)["refusal"]["code"], "preset_outside_class");
+            // A child pinned to GPT 6.2 keeps its preset, as live admission does.
+            ctx.continuation = Some(("codex", "sol-6-2-max"));
+            assert_eq!(resolve(&i, &ctx)["binding"]["preset"], "sol-6-2-max");
         });
     }
 
@@ -771,8 +813,80 @@ mod tests {
         with_context(&profile, |ctx| {
             let result = resolve(&intent(), &ctx);
             assert_eq!(result["class"], "critical");
-            assert_eq!(result["binding"]["preset"], "sol-max");
+            // Codex caps a path-derived critical class at elevated.
+            assert_eq!(result["binding"]["preset"], "astra-6-3-medium");
         });
+    }
+
+    #[test]
+    fn codex_caps_path_derived_critical_at_elevated() {
+        let rule = Profile {
+            schema: 1,
+            rules: vec![Rule {
+                paths: vec!["src/**".into()],
+                class: Class::Critical,
+                category: Some(Category::BlastRadius),
+                traits: vec![],
+            }],
+        };
+        let profile = ProfileInspection::from_response(Response::InspectRiskProfile {
+            status: ProfileStatus::Present,
+            base: Some(rule.clone()),
+            head: Some(rule),
+            changed_paths: vec!["src/wire.rs".into()],
+            truncated: false,
+            error: None,
+        });
+        let mut providers = providers();
+        providers.push(Provider {
+            id: "claude-code".into(),
+            presets: json!([
+                {"id":"opus-high","values":{"model":"opus","effort":"high"}},
+                {"id":"opus-max","values":{"model":"opus","effort":"max"}}
+            ]),
+            quota: None,
+            generation: json!("digest"),
+        });
+        let policy: CallsPolicy = serde_json::from_value(json!({"enabled":true,
+            "targets":[{"agent":"codex"},{"agent":"claude-code"}],"default":"auto","max_concurrent":4}))
+        .unwrap();
+        let ctx = Context {
+            policy: &policy,
+            skills: &SkillsPreferences::default(),
+            caller_provider: "antigravity",
+            caller_configuration: None,
+            profile: &profile,
+            providers: &providers,
+            continuation: None,
+            owner_astra: false,
+            owner_fable: false,
+            previous: None,
+        };
+        let mut codex = intent();
+        let path_only = resolve(&codex, &ctx);
+        assert_eq!(path_only["class"], "critical");
+        assert_eq!(path_only["binding"]["preset"], "astra-6-3-medium");
+        assert!(
+            path_only["why"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|step| { step["step"] == "codex_class_cap" && step["to"] == "elevated" })
+        );
+        // Only a declared critical risk with a category and reason selects High.
+        codex.risk = Some("critical".into());
+        codex.category = Some(Category::BlastRadius);
+        codex.reason = Some("Incompatible shared contract".into());
+        assert_eq!(resolve(&codex, &ctx)["binding"]["preset"], "astra-6-3-high");
+        codex.reason = Some("  ".into());
+        assert_eq!(
+            resolve(&codex, &ctx)["binding"]["preset"],
+            "astra-6-3-medium"
+        );
+        // Claude keeps the path-derived critical row.
+        let mut claude = intent();
+        claude.provider = Some("claude-code".into());
+        assert_eq!(resolve(&claude, &ctx)["binding"]["preset"], "opus-max");
     }
 
     #[tokio::test]

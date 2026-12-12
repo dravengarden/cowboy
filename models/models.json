@@ -1,6 +1,38 @@
 {
   "schema": 1,
   "models": {
+    "gpt-6.3-astra": {
+      "vendor": "openai",
+      "family": "astra",
+      "generation": 6.3,
+      "released": null,
+      "context_window": null,
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra",
+        "persistent"
+      ],
+      "default_effort": "low",
+      "omission_semantics": "unverified",
+      "adaptive_thinking": null,
+      "effort_change_keeps_prefix_cache": {
+        "value": null,
+        "evidence": []
+      },
+      "behaviours": [],
+      "offered_by": {
+        "codex": {
+          "billing": null,
+          "relative_quota": null
+        }
+      },
+      "verified_at": "2026-12-12",
+      "source": "codex 0.177.3 `debug models --bundled` (efforts, native default low); plugins/codex/provider.json GPT-6.3-Astra presets; public list price $8/$40 per 1M tokens"
+    },
     "gpt-6.2-astra": {
       "vendor": "openai",
       "family": "astra",
@@ -28,12 +60,7 @@
           "verified_at": "2026-12-10"
         }
       ],
-      "offered_by": {
-        "codex": {
-          "billing": null,
-          "relative_quota": null
-        }
-      },
+      "offered_by": {},
       "verified_at": "2026-12-10",
       "source": "models/targets.toml; unverified numeric facts; plugins/codex/provider.json GPT-6.2-Astra \u00b7 Medium reasoning; plugins/codex/provider.json GPT-6.2-Astra \u00b7 Max reasoning"
     },
@@ -67,10 +94,6 @@
         }
       ],
       "offered_by": {
-        "codex": {
-          "billing": null,
-          "relative_quota": null
-        },
         "matrix-pi-openai": {
           "billing": "api",
           "relative_quota": null
@@ -97,10 +120,6 @@
       },
       "behaviours": [],
       "offered_by": {
-        "codex": {
-          "billing": null,
-          "relative_quota": null
-        },
         "matrix-pi-openai": {
           "billing": "api",
           "relative_quota": null

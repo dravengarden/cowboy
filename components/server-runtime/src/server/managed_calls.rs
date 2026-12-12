@@ -14,7 +14,8 @@ pub(super) use coordinator::cancel_call;
 pub use coordinator::{
     Coordinator, authorize, code_changes, code_observation_head, creator_grants, delete_child,
     dispatch_calls, dispatch_calls_from, dispatch_calls_with_options, handle, image_capabilities,
-    mcp_parent, mcp_ready, parent_deleted, resolve_models, shadow_route, touch_code_observation,
+    mcp_parent, mcp_ready, owner_approved_restricted_effort, parent_deleted, resolve_models,
+    shadow_route, touch_code_observation,
 };
 pub use history::pin_bounds;
 pub use notice_delivery::{
@@ -321,7 +322,7 @@ fn handle_deferred_approvals(
                 .unwrap_or("restricted preset call");
             let preset = call.preset.as_deref().unwrap_or("astra-max");
             let text = format!(
-                "[Matrix] Owner declined {preset} approval for operation {} ({title}). Fall back to Sol Max (omit preset) instead of retrying {preset}.",
+                "[Matrix] Owner declined {preset} approval for operation {} ({title}). Fall back to automatic routing (omit preset) instead of retrying {preset}.",
                 call.request.request_id
             );
             state.hub.submit_automatic(

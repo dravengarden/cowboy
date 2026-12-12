@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "codex",
-  "version": "3.6.119",
+  "version": "3.7.0",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.9.0",
   "display": {
@@ -40,73 +40,63 @@
   },
   "configuration_presets": [
     {
-      "id": "sol-6-2-medium",
-      "name": "Sol 6.2 · Medium",
-      "detail": "GPT-6.2-Sol · Medium reasoning",
+      "id": "astra-6-3-medium",
+      "name": "Astra 6.3 · Medium",
+      "detail": "GPT-6.3-Astra · Medium reasoning",
       "is_default": true,
       "values": {
-        "model": "gpt-6.2-sol",
+        "model": "gpt-6.3-astra",
         "reasoning_effort": "medium"
       }
     },
     {
-      "id": "sol-6-2-high",
-      "name": "Sol 6.2 · High",
-      "detail": "GPT-6.2-Sol · High reasoning",
+      "id": "astra-6-3-low",
+      "name": "Astra 6.3 · Low",
+      "detail": "GPT-6.3-Astra · Low reasoning",
       "is_default": false,
       "values": {
-        "model": "gpt-6.2-sol",
+        "model": "gpt-6.3-astra",
+        "reasoning_effort": "low"
+      }
+    },
+    {
+      "id": "astra-6-3-high",
+      "name": "Astra 6.3 · High",
+      "detail": "GPT-6.3-Astra · High reasoning",
+      "is_default": false,
+      "values": {
+        "model": "gpt-6.3-astra",
         "reasoning_effort": "high"
       }
     },
     {
-      "id": "sol-6-2-xhigh",
-      "name": "Sol 6.2 · XHigh",
-      "detail": "GPT-6.2-Sol · Extra high reasoning",
+      "id": "astra-6-3-xhigh",
+      "name": "Astra 6.3 · XHigh",
+      "detail": "GPT-6.3-Astra · Extra high reasoning",
       "is_default": false,
       "values": {
-        "model": "gpt-6.2-sol",
+        "model": "gpt-6.3-astra",
         "reasoning_effort": "xhigh"
       }
     },
     {
-      "id": "astra-medium",
-      "name": "Astra · Medium",
-      "detail": "GPT-6.2-Astra · Medium reasoning",
+      "id": "astra-6-3-max",
+      "name": "Astra 6.3 · Max",
+      "detail": "GPT-6.3-Astra · Max reasoning",
       "is_default": false,
       "values": {
-        "model": "gpt-6.2-astra",
-        "reasoning_effort": "medium"
-      }
-    },
-    {
-      "id": "astra-max",
-      "name": "Astra · Max",
-      "detail": "GPT-6.2-Astra · Max reasoning",
-      "is_default": false,
-      "values": {
-        "model": "gpt-6.2-astra",
+        "model": "gpt-6.3-astra",
         "reasoning_effort": "max"
       }
     },
     {
-      "id": "luna-6-max",
-      "name": "Luna 6 · Max",
-      "detail": "GPT-6-Luna · Max reasoning",
+      "id": "astra-6-3-ultra",
+      "name": "Astra 6.3 · Ultra",
+      "detail": "GPT-6.3-Astra · Ultra reasoning",
       "is_default": false,
       "values": {
-        "model": "gpt-6-luna",
-        "reasoning_effort": "max"
-      }
-    },
-    {
-      "id": "sol-6-2-max",
-      "name": "Sol 6.2 · Max",
-      "detail": "GPT-6.2-Sol · Max reasoning",
-      "is_default": false,
-      "values": {
-        "model": "gpt-6.2-sol",
-        "reasoning_effort": "max"
+        "model": "gpt-6.3-astra",
+        "reasoning_effort": "ultra"
       }
     }
   ],
@@ -145,7 +135,7 @@
       "turn_end": "portable_v1",
       "configuration": "acp_config_options_v1",
       "default_preferences": {
-        "model": "gpt-6.2-sol",
+        "model": "gpt-6.3-astra",
         "reasoning_effort": "medium"
       },
       "error_rules": [

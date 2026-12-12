@@ -1249,7 +1249,7 @@ mod machine_scope_and_tools {
             &actor,
             &finalized_meta,
             json!({
-                "preset": "codex/sol-6-2-max",
+                "preset": "codex/astra-6-3-high",
                 "title": "Fix bug",
                 "task_id": "t-colocated",
                 "brief": "Do work"
@@ -1258,6 +1258,17 @@ mod machine_scope_and_tools {
         .unwrap();
         assert_eq!(create["body"]["machine_id"], "hawk");
         assert_eq!(create["body"]["cwd"], "columbus");
+        // GPT 6.2 is retired for new delegations.
+        for retired in ["codex/sol-6-2-max", "codex/astra-max", "codex/astra-medium"] {
+            let refused = super::delegate::Delegate::prepare(
+                &hub,
+                &actor,
+                &finalized_meta,
+                json!({"preset": retired, "title": "Fix bug", "task_id": "t-colocated", "brief": "Do work"}),
+            )
+            .unwrap_err();
+            assert_eq!(refused.code, "model_retired", "{retired}");
+        }
     }
 
     fn calls_off(hub: &Hub, id: &str) {

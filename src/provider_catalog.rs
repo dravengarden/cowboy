@@ -832,7 +832,7 @@ mod service_catalog {
         }
 
         #[test]
-        fn embedded_codex_catalog_recommends_astra_and_defaults_to_sol_6_2_medium() {
+        fn embedded_codex_catalog_signs_only_astra_6_3_and_defaults_to_medium() {
             let source: cowboy_provider_sdk::StandardProviderSource =
                 serde_json::from_str(include_str!("../plugins/codex/provider.json")).unwrap();
             let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
@@ -842,28 +842,25 @@ mod service_catalog {
                 .find(|preset| preset.is_default)
                 .expect("Codex must declare a default configuration preset");
 
-            assert_eq!(default.id, "sol-6-2-medium");
-            assert_eq!(
-                default.values.get("model").map(String::as_str),
-                Some("gpt-6.2-sol")
-            );
+            assert_eq!(default.id, "astra-6-3-medium");
             assert_eq!(
                 default.values.get("reasoning_effort").map(String::as_str),
                 Some("medium")
             );
-
-            let astra = presets
+            // New Codex work runs only GPT-6.3-Astra; 6.2 is retired.
+            for preset in presets {
+                assert_eq!(
+                    preset.values.get("model").map(String::as_str),
+                    Some("gpt-6.3-astra"),
+                    "{}",
+                    preset.id
+                );
+            }
+            let efforts: Vec<_> = presets
                 .iter()
-                .find(|preset| preset.id == "astra-max")
-                .expect("Codex must recommend Astra Max");
-            assert_eq!(
-                astra.values.get("model").map(String::as_str),
-                Some("gpt-6.2-astra")
-            );
-            assert_eq!(
-                astra.values.get("reasoning_effort").map(String::as_str),
-                Some("max")
-            );
+                .filter_map(|preset| preset.values.get("reasoning_effort").map(String::as_str))
+                .collect();
+            assert_eq!(efforts, ["medium", "low", "high", "xhigh", "max", "ultra"]);
         }
 
         #[test]

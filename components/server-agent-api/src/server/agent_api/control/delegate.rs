@@ -199,6 +199,9 @@ impl Delegate {
             .split_once('/')
             .filter(|(provider, preset)| identifier(provider) && identifier(preset))
             .ok_or("invalid_preset")?;
+        if provider == "codex" && web::codex_models::retired_preset_id(preset) {
+            return Err(web::codex_models::RETIRED_CODE.into());
+        }
         let task = request
             .task_id
             .as_str()
@@ -645,7 +648,10 @@ fn candidate_matches(
         .find_map(|key| preset.values.get(*key))
         .map(String::as_str)
         .unwrap_or("default");
-    matches && candidate.matches(provider, family, effort)
+    // Owner priorities never auto-select a restricted Astra effort.
+    matches
+        && candidate.matches(provider, family, effort)
+        && !web::codex_models::restricted_effort(model, effort)
 }
 
 /// Probe owner-configured candidates in priority order without admitting or
@@ -703,7 +709,22 @@ async fn first_runnable_standard<F: std::future::Future<Output = Option<String>>
             return Some(preset);
         }
     }
-    None
+    // Stored priorities naming only retired families (Codex `sol`) fall back
+    // to Codex's routed default, GPT-6.3-Astra Medium.
+    let fallback = crate::store::preferences::skills::Candidate {
+        provider: "codex".into(),
+        family: "astra".into(),
+        effort: "medium".into(),
+    };
+    let names_retired = config
+        .executors
+        .standard
+        .iter()
+        .any(|row| row.provider == "codex" && row.family == "sol");
+    if !names_retired || config.executors.standard.contains(&fallback) {
+        return None;
+    }
+    probe(fallback).await
 }
 
 /// Whether an enrolled runtime Machine already holds its session capacity.
@@ -1497,6 +1518,31 @@ mod tests {
                 .await
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn stored_sol_priorities_fall_back_to_astra_6_3_medium() {
+        use crate::store::preferences::skills::{Candidate, DelegationSkillConfig};
+        let row = |provider: &str, family: &str, effort: &str| Candidate {
+            provider: provider.into(),
+            family: family.into(),
+            effort: effort.into(),
+        };
+        let mut config = DelegationSkillConfig::default();
+        config.executors.standard = vec![row("codex", "sol", "medium")];
+        let probe = |row: Candidate| {
+            std::future::ready(
+                (row.family == "astra" && row.effort == "medium")
+                    .then(|| "codex/astra-6-3-medium".to_owned()),
+            )
+        };
+        assert_eq!(
+            first_runnable_standard(&config, probe).await.as_deref(),
+            Some("codex/astra-6-3-medium")
+        );
+        // An owner list without Codex keeps its own choice.
+        config.executors.standard = vec![row("antigravity", "gemini-neon", "high")];
+        assert!(first_runnable_standard(&config, probe).await.is_none());
     }
 
     #[tokio::test]

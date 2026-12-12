@@ -491,6 +491,89 @@ fn write_gate(
     tools_widening(&state.hub, parent, name, input)
 }
 
+/// [`write_gate`], then the Codex model policy for agent-chosen
+/// configuration: sessions an agent creates, duplicates or hands context to
+/// (including delegations), and configuration it writes. No retired GPT 6.2
+/// model, and an Astra effort above high only with the owner's explicit
+/// request or approval. A human's own live choices never pass through here.
+async fn admit_write(
+    state: &Arc<AppState>,
+    parent: &SessionMeta,
+    name: &str,
+    input: &Value,
+    is_delegation: bool,
+) -> Result<(), ActionError> {
+    use web::codex_models as codex;
+    write_gate(state, parent, name, input, is_delegation)?;
+    let body = &input["body"];
+    let (provider, preset, config) = match name {
+        "sessions.create" | "sessions.duplicate" => (
+            body["provider"].clone(),
+            body["preset"].clone(),
+            body.get("config").cloned(),
+        ),
+        "sessions.context_set" => {
+            let next = &body["next_agent"];
+            (
+                next["provider"].clone(),
+                next["preset"].clone(),
+                next.get("config").cloned(),
+            )
+        }
+        // Only a model or reasoning write chooses a model or effort.
+        "sessions.configure"
+            if matches!(
+                input["config_id"].as_str(),
+                Some("model" | "reasoning_effort")
+            ) =>
+        {
+            let Some(meta) = input["session_id"]
+                .as_str()
+                .and_then(|id| state.hub.session_info(id))
+                .map(|info| info.meta)
+            else {
+                return Ok(());
+            };
+            let mut current = json!({});
+            let options = state.hub.config_options(&meta.id);
+            for option in options
+                .as_ref()
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(id) = option["id"].as_str() {
+                    current[id] = option["currentValue"].clone();
+                }
+            }
+            if let Some(id) = input["config_id"].as_str() {
+                current[id] = input["value"].clone();
+            }
+            (json!(meta.provider), Value::Null, Some(current))
+        }
+        _ => return Ok(()),
+    };
+    if provider.as_str() != Some("codex") {
+        return Ok(());
+    }
+    let presets = web::agent_tools::presets_on(state, "codex", None);
+    let preset = preset.as_str();
+    let values = codex::effective_values(&presets, preset, config.as_ref());
+    // Reconfiguring a running 6.2 session's effort keeps it on 6.2; choosing
+    // a 6.2 model or preset for new work is refused.
+    let retired = preset.is_some_and(codex::retired_preset_id)
+        || values["model"].as_str().is_some_and(codex::retired_model);
+    if retired && (name != "sessions.configure" || input["config_id"] == "model") {
+        return Err(codex::RETIRED_CODE.into());
+    }
+    if codex::restricted_values(&values)
+        && !web::managed_calls::owner_approved_restricted_effort(state, &parent.id).await
+    {
+        return Err("astra_max_approval_required".into());
+    }
+    Ok(())
+}
+
 fn session_settings_route(
     name: &str,
 ) -> Option<(&'static str, &'static str, MethodRouter<Arc<AppState>>)> {
@@ -917,7 +1000,7 @@ async fn dispatch(
     }
     scoped_targets(&state.hub, parent, name, &input)?;
     if spec.write {
-        write_gate(state, parent, name, &input, delegation.is_some())?;
+        admit_write(state, parent, name, &input, delegation.is_some()).await?;
     }
     if name == "sessions.sol_delegation_set" {
         return Ok(sol_delegation::retired());

@@ -4762,7 +4762,7 @@ pub(crate) mod tests {
         assert!(
             config_commands
                 .iter()
-                .any(|(id, value)| *id == "model" && **value == serde_json::json!("gpt-6.2-sol"))
+                .any(|(id, value)| *id == "model" && **value == serde_json::json!("gpt-6.3-astra"))
         );
         assert!(
             config_commands

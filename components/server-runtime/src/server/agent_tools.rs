@@ -387,7 +387,9 @@ impl Default for ReviewPreferences {
     fn default() -> Self {
         Self {
             claude: vec!["opus".into(), "fable".into()],
-            gpt: vec!["sol".into(), "astra".into()],
+            // Codex runs only GPT-6.3-Astra for new work (chg-vr90x2). Stored
+            // lists naming `sol` stay valid; reviewer pools ignore it.
+            gpt: vec!["astra".into()],
             claude_effort: ReviewEffort::Max,
             gpt_effort: ReviewEffort::Max,
         }

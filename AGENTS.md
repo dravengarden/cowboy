@@ -190,18 +190,23 @@ list and the affected paths, and give a reason for `high`.
   - **User-requested reviews**: always honor explicit user requests for a
     review, a specific reviewer/preset, or another round (a new user message
     advances `owner_turn` and starts a fresh turn budget).
-- Routine reviews stay on Sol Max (Codex) or Opus High (`opus-high`, Claude);
-  simple changes never need Astra Max or Opus Max (`preset_outside_tier`
-  refuses stronger presets on `routine`).
+- Codex runs only GPT-6.3-Astra for new work. Routine reviews stay on Astra
+  6.3 Medium (`astra-6-3-medium`, Codex) or Opus High (`opus-high`, Claude);
+  simple changes never need anything stronger (`preset_outside_tier` refuses
+  stronger presets on `routine`). Very simple work (cheap analysis, context
+  asks) uses `astra-6-3-low`. GPT 6.2 (`sol-6-2-*`, `astra-medium`,
+  `astra-max`, `gpt-6.2-*`) is retired for new work (`model_retired`);
+  continuing an existing 6.2 child still works.
 - On `risk: high` (with a concrete `reason`), Codex automatically routes to
-  **Sol Max** (`sol-6-2-max`) and Claude automatically routes to **Opus Max**
-  (`opus-max`, highest Opus effort; fallback `opus-high` on older plugin
-  generations). **Never call Astra Max (`astra-max`) casually — only use Astra
-  Max when the human user explicitly requested it or explicitly approved it**
+  **Astra 6.3 High** (`astra-6-3-high`) and Claude automatically routes to
+  **Opus Max** (`opus-max`, highest Opus effort; fallback `opus-high` on older
+  plugin generations). Do not declare high for path matches alone.
+  **Never use an Astra effort above high (`astra-6-3-xhigh`/`max`/`ultra`,
+  `persistent`) unless the human user explicitly requested or approved it**
   (the Controller enforces this with `astra_max_approval_required` across
-  reviews, design reviews, and analyses; omit `preset` to use `sol-6-2-max`, or
-  only when genuinely warranted beyond Sol Max ask the user in chat / pass
-  `ask: true` with `notify: true` to request one-time approval in Matrix UI).
+  reviews, design reviews, analyses and agent-created sessions; omit `preset`,
+  or only when genuinely warranted ask the user in chat / pass `ask: true`
+  with `notify: true` to request one-time approval in Matrix UI).
   **Never call Fable (`fable-max` / `fable-high`) unless the human user
   explicitly requested Fable** — the Controller enforces this with
   `fable_explicit_user_request_required` across reviews, design reviews, and

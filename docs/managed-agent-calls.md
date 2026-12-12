@@ -571,19 +571,22 @@ behavior until a person opts a kind into `standard`.
 Since 2026-11-21 the routing table in [`review-routing.md`](review-routing.md)
 supersedes the effort ordering above for Providers and generations it covers:
 `high` gets the high-risk reviewer (`opus-max` on Claude, falling back to
-`opus-high` on older plugin generations; `sol-6-2-max` on Codex), routine gets
-the routine tier (`opus-high` / `sol-6-2-max`) and refuses a stronger explicit
+`opus-high` on older plugin generations; `astra-6-3-high` on Codex), routine gets
+the routine tier (`opus-high` / `astra-6-3-medium`) and refuses a stronger explicit
 preset (`preset_outside_tier`), `high` needs a caller-written reason
 (`risk_reason_required`), and `standard` selects the economy tier. Since
 2026-12-04, Fable presets (`fable-max` / `fable-high`) are strictly restricted
 to explicit human user requests (or owner-configured Fable-first Tools
 preferences) and are otherwise refused with
 `fable_explicit_user_request_required` across reviews, design reviews, and
-analyses. Since 2026-12-05, Codex Astra Max (`gpt-*-astra:max`) is restricted
-to explicit human user requests, chat approval, one-time Matrix UI approval
-(`ask: true` on MCP `review.start`/`calls.start`, or CLI `--ask`), or explicit
-`Astra only` Tools preferences, and is otherwise refused with
-`astra_max_approval_required` across reviews, design reviews, and analyses. The
+analyses. Since 2026-12-12 Codex runs only GPT-6.3-Astra for new work: any
+Astra effort above high (`xhigh`, `max`, `ultra`, `persistent`) is restricted
+to explicit human user requests, chat approval or one-time Matrix UI approval
+(`ask: true` on MCP `review.start`/`calls.start`, or CLI `--ask`), and is
+otherwise refused with `astra_max_approval_required` across reviews, design
+reviews, analyses and agent-created sessions; fresh work naming a GPT 6.2
+model or preset is refused `model_retired`, while continuing an existing 6.2
+child is unchanged. The
 family lists still filter eligibility. Capabilities add `review_routing` with
 each tier's automatic preset and measured cost.
 
