@@ -1106,6 +1106,9 @@ release-sources-check:
     check cowboy-code-adapter-src "${built_sources[1]}" --no-default-features --features code-adapter \
       --bin cowboy-code-adapter
     check cowboy-plugin-pack-src "${built_sources[2]}" --tests -p cowboy-plugin-sdk
+    # The production Controller uses default features without test support.
+    cargo check --target-dir "$target" --config "build.build-dir=\"$target\"" --locked \
+      -p cowboy-server --bin cowboy-controller
 
 test: test-rust zed-test test-web
 
