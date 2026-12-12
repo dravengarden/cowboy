@@ -1,5 +1,6 @@
 import { startNotificationPresence } from "./notificationPresence";
 import { isPinnedDocHash, usePinnedDocRoute } from "./pinnedDocs/navigation";
+import { isEvalsHash } from "./evals/route";
 import { useDraftRoute } from "./documents/navigation";
 import { useSyncExternalStore } from "react";
 import { persisted } from "@cowboy/state-store";
@@ -38,8 +39,13 @@ function notificationSessionDeepLink(): string | null {
 let activeSessionId = notificationSessionDeepLink() ?? activeSessionStore.get();
 if (activeSessionId !== activeSessionStore.get()) activeSessionStore.set(activeSessionId);
 
+// Hash routes for workspace items that are not a Session.
+function standaloneWorkspaceHash(hash: string): boolean {
+  return /^#drafts(?:\/|$)/.test(hash) || isPinnedDocHash(hash) || isEvalsHash(hash);
+}
+
 function presentSession(): string | null {
-  if (/^#drafts(?:\/|$)/.test(globalThis.location?.hash ?? "") || isPinnedDocHash(globalThis.location?.hash ?? "")) return null;
+  if (standaloneWorkspaceHash(globalThis.location?.hash ?? "")) return null;
   const document = globalThis.document;
   return document?.visibilityState === "visible" && document.hasFocus() ? activeSessionId : null;
 }
@@ -51,7 +57,7 @@ export function getActiveSessionId(): string | null {
 }
 
 export function setActiveSessionId(id: string | null): void {
-  if (/^#drafts(?:\/|$)/.test(globalThis.location?.hash ?? "") || isPinnedDocHash(globalThis.location?.hash ?? "")) globalThis.location.hash = "";
+  if (standaloneWorkspaceHash(globalThis.location?.hash ?? "")) globalThis.location.hash = "";
   if (id === activeSessionId) return;
   activeSessionId = id;
   activeSessionStore.set(id);

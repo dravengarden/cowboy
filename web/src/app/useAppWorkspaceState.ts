@@ -24,6 +24,7 @@ import type { DraftFlush } from "../documents/DraftEditor";
 import { pinnedDocId } from "../pinnedDocs/model";
 import type { ReadingMode } from "../desktop/docReview/annotations";
 import { openMobileDoc, openStandalonePinnedDoc, isPinnedDocHash } from "../pinnedDocs/navigation";
+import { isEvalsHash, isEvalsTabKey, openEvalsWorkspace } from "../evals/route";
 import { openDrafts, type useDraftRoute } from "../documents/navigation";
 import {
   captureTranscriptViewportAnchor,
@@ -165,7 +166,7 @@ function createWorkspaceItemPicker(args: {
     setActiveId,
   } = args;
   function pick(id: string, mode?: ReadingMode): void {
-    const measurement = pinnedDocId(id) ? undefined : beginSwitch(id);
+    const measurement = pinnedDocId(id) || isEvalsTabKey(id) ? undefined : beginSwitch(id);
     if (!draftRoute.id) {
       measurement?.accept();
       selectWorkspaceItem(id, mode);
@@ -189,7 +190,8 @@ function createWorkspaceItemPicker(args: {
     // callback made a successful tap look ignored, then changed everything
     // at once after the motion had finished.
     const pinned = pinnedDocId(id);
-    if (pinned) {
+    if (isEvalsTabKey(id)) openEvalsWorkspace();
+    else if (pinned) {
       if (mobile) openMobileDoc({ kind: "pinned_doc", id: pinned });
       else openStandalonePinnedDoc(pinned, mode);
     } else if (id.startsWith("draft:")) openDrafts(id.slice(6));
@@ -334,7 +336,7 @@ export function useAppSessionEffects(args: {
     sessions,
     trashedSessions,
     sessionsSource,
-    draftActive: draftRoute.active || isPinnedDocHash(globalThis.location?.hash ?? ""),
+    draftActive: draftRoute.active || isPinnedDocHash(globalThis.location?.hash ?? "") || isEvalsHash(globalThis.location?.hash ?? ""),
     restoredFocusRef,
     goneCheckedRef,
   });

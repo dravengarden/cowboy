@@ -8,6 +8,7 @@ import {
   transcriptShown,
 } from "../review/conversationViewCommands";
 import { openUndoHistory } from "../../UndoHistorySheet";
+import { evalsAvailability, evalsEntryHidden, openEvalsWorkspace } from "../../evals/route";
 import { undoNoticeYieldsToFocus } from "../../documents/DocumentNotifications";
 import { legacyJumplistCommands } from "../stage/legacyJumplistCommands";
 import type { DesktopRecentItem } from "../sessionVisits";
@@ -337,6 +338,15 @@ function sessionCommands(live: MutableRefObject<CommandHostState>): DesktopComma
       group: "Settings",
       sequence: desktopLeaderSequence(DESKTOP_WORKSPACE_KEYS.settings),
       run: () => live.current.onOpenSettings(),
+    },
+    {
+      id: "evals.open",
+      title: "Open Evals",
+      description: "Read-only metric scorecard, explorer and data health",
+      group: "Settings",
+      when: () => !evalsEntryHidden(evalsAvailability()),
+      disabledReason: "Evals is off or operator-only on this Controller",
+      run: () => openEvalsWorkspace(),
     },
   ];
 }

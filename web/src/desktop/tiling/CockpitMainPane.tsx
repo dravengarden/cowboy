@@ -2,6 +2,8 @@ import { useEffect, useRef } from "react";
 import { pinnedDocId } from "../../pinnedDocs/model";
 import { standalonePinnedDocMode } from "../../pinnedDocs/navigation";
 import { StagePinnedDoc } from "./StagePinnedDoc";
+import { EvalsWorkspaceTab } from "../../evals/EvalsLazy";
+import { isEvalsTabKey } from "../../evals/route";
 import { Box, Stack } from "@mui/material";
 import { DraftEditor } from "../../documents/DraftEditor";
 import { DesktopCockpitWorkspace } from "../DesktopWorkspace";
@@ -30,6 +32,7 @@ export function AppCockpitMainPaneBody({
   const stage = useDesktopStage();
   const fleet = useStageFleetSnapshot(stage.fleet, !stage.root && !stage.rootKey);
   const commands = useDesktopCommandActions();
+  if (isEvalsTabKey(stage.rootKey)) return <EvalsWorkspaceTab />;
   const docId = pinnedDocId(stage.rootKey);
   if (docId) return <StandalonePinnedDoc key={docId} id={docId} />;
   if (draftRouteId) {

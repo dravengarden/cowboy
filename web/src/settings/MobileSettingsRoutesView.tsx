@@ -10,13 +10,15 @@ import {
   type SxProps,
   type Theme,
 } from "@mui/material";
-import type { RefObject } from "react";
+import { useEffect, type RefObject } from "react";
 import { AgentToolsSettings } from "../AgentToolsPanel";
 import { ClientUpdateSettings } from "../ClientUpdateSettings";
 import { InfoContent } from "../InfoSheet";
 import { ExperimentsPanel } from "../ExperimentsPanel";
 import { UpgradesDashboard } from "../upgrades/UpgradesDashboard";
 import { ObservabilityDashboard } from "../observability/ObservabilityDashboard";
+import { MobileEvalsRoute } from "../evals/EvalsLazy";
+import { evalsEntryHidden, probeEvalsAvailability, useEvalsAvailability } from "../evals/route";
 import { ProductAccountMenu } from "../auth/ProductAccountMenu";
 import { ProductAccountSecurity } from "../auth/ProductAccountSecurity";
 import { ProductDevicesPanel } from "../auth/ProductDevicesPanel";
@@ -307,6 +309,9 @@ function MobileSettingsSecondaryRoutes({
   changeMobileSettingsSection: (next: MobileSettingsSection | null) => void;
   initialProviderIntent?: ProviderSettingsIntent | null | undefined;
 }): React.JSX.Element {
+  const evalsHidden = evalsEntryHidden(useEvalsAvailability());
+  // One health read per page decides whether the Evals route is offered.
+  useEffect(() => probeEvalsAvailability(), []);
   return (
     <>
       <MobileSettingsRoute id="integration" title="Matrix Integration" description="Matrix MCP skills and default policies" activeSection={mobileSettingsSection} onChange={changeMobileSettingsSection}>
@@ -376,6 +381,18 @@ function MobileSettingsSecondaryRoutes({
       >
         <ObservabilityDashboard compact />
       </MobileSettingsRoute>
+
+      {(!evalsHidden || mobileSettingsSection === "evals") && (
+        <MobileSettingsRoute
+          id="evals"
+          title="Evals"
+          description="Read-only metric scorecard, explorer and data health"
+          activeSection={mobileSettingsSection}
+          onChange={changeMobileSettingsSection}
+        >
+          <MobileEvalsRoute />
+        </MobileSettingsRoute>
+      )}
 
       <MobileSettingsRoute
         id="upgrades"
