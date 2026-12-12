@@ -16,8 +16,8 @@ discover the current operations, metrics, targets and coverage. The Web
 Trace/Perf workspace uses the same read service. Keep scalar fields in `query`.
 
 ```js
-await matrix.control.read("diagnostics.perf", { query: { kind: "catalog" } })
-await matrix.control.read("diagnostics.perf", { query: { kind: "find", signal_class: "anomaly", window: "1h" } })
+await matrix.control.read("diagnostics.perf", { query: { kind: "catalog" } }, { describe: false })
+await matrix.control.read("diagnostics.perf", { query: { kind: "find", signal_class: "anomaly", window: "1h" } }, { describe: false })
 ```
 
 | Operation | Use |

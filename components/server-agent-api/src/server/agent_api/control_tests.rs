@@ -1782,7 +1782,7 @@ async fn trace_perf_read_checks_access_and_projects_controller_evidence() {
     use web::capability_exposure::test_support::Fixture;
     let fixture = Fixture::new(Arc::new(super::super::Bridge)).await;
     let parent = fixture.add("perf-reader", "codex", false).await;
-    let args = json!({"name":"diagnostics.perf","input":{"query":{"kind":"catalog"}}});
+    let args = json!({"name":"diagnostics.perf","input":{"query":{"kind":"catalog"}},"selection":{"describe":false}});
     fixture.state.hub.set_setting(
         crate::admin::PERMISSIONS_SETTING.into(),
         json!({"default_role":"viewer","grants":[]}),
