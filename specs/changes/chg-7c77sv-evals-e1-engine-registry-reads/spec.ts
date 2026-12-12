@@ -15,4 +15,11 @@ export default defineSpecChange({
     at: "2026-12-12T03:30:46.765Z",
     by: "draven <dravengarden@gmail.com>",
   },
+  amendments: [
+    {
+      reason: "mean_per_unit returns a null estimate on tiers without session identity (t4 finding)",
+      at: "2026-12-12T05:43:27.921Z",
+      priorDigest: "sha256:b0c48290a72476fb1bdc14735bb18825c986bce95d5b5c45f7d0cfd59f206dab",
+    },
+  ],
 });

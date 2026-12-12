@@ -362,6 +362,11 @@ Evals tiers:
 or sealed for **every** day of the window; otherwise the **entire** window
 is answered from `daily` as a point estimate (never a CI over a partial
 window). The response states `tier` and, when not covered, the covered range.
+`mean_per_unit` needs session identity for its exposure, so on `hourly` and
+`daily` it returns `estimate: null` with reason
+`session_identity_unavailable` (series points, deltas and comparisons
+included); quantile, ratio and proportion point estimates on those tiers
+are unaffected.
 
 **Windows.** Day tiers support only UTC-day-aligned bounds: `window=<N>d`
 ends at the end of the current UTC day; exact `from_ms/to_ms` are expanded
