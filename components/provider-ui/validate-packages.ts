@@ -5,7 +5,7 @@ import {
   validateProviderManifest,
   validateTelemetryBackendContract,
 } from "./src/index.ts";
-import { reviewPackageBinding } from "./src/pluginKinds.ts";
+import { evalMetricPackBinding, reviewPackageBinding } from "./src/pluginKinds.ts";
 
 function record(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -23,6 +23,16 @@ for (const path of process.argv.slice(2)) {
     throw new Error(`${path}: unsupported Plugin package envelope`);
   }
   const payload = record(plugin.payload);
+  if (
+    payload?.kind === "eval_metric_pack" ||
+    record(plugin.manifest)?.kind === "eval_metric_pack"
+  ) {
+    const binding = evalMetricPackBinding(plugin);
+    console.log(
+      `${binding.plugin_id}\t${binding.plugin_version}\tTypeScript eval metric pack binding verified`,
+    );
+    continue;
+  }
   if (payload?.kind === "telemetry_backend") {
     const contract = validateTelemetryBackendContract(payload.contract);
     const manifest = record(plugin.manifest);

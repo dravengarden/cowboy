@@ -96,6 +96,13 @@ pub(crate) fn validate_payload(manifest: &PluginManifest, payload: &PluginPayloa
         (PluginKind::AuthenticationProvider, PluginPayload::AuthenticationProvider(contract)) => {
             validate_authentication_provider(manifest, contract)?;
         }
+        (PluginKind::EvalMetricPack, PluginPayload::EvalMetricPack(pack)) => {
+            ensure!(
+                manifest.entrypoint == "pack.json",
+                "eval metric pack requires pack.json"
+            );
+            pack.validate()?;
+        }
         (PluginKind::CodeIntelligence, PluginPayload::CodeIntelligence(contract)) => {
             ensure!(
                 (CODE_INTELLIGENCE_SCHEMA_MIN_VERSION..=CODE_INTELLIGENCE_SCHEMA_VERSION)

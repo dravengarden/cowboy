@@ -130,6 +130,7 @@ fn operator_diagnostics(path: &str) -> bool {
             | "/api/observability/incidents"
             | "/api/observability/overview"
             | "/api/evals/health"
+            | "/api/evals/registry"
             | "/api/observability/ui-anomalies"
             | "/api/observability/signal-digest"
             | "/api/observability/signal-triage"
@@ -1063,6 +1064,7 @@ mod observability_policy_tests {
         let paths = [
             "/api/observability/overview",
             "/api/evals/health",
+            "/api/evals/registry",
             "/api/observability/ui-anomalies",
             "/api/observability/signal-digest",
             "/api/upgrades/overview",

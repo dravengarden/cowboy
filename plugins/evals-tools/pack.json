@@ -1,0 +1,206 @@
+{
+  "schema": "matrix.eval_metric_pack/v1",
+  "registry_api": 1,
+  "metrics": [
+    {
+      "version": 1,
+      "domain": "tools",
+      "denominator": {
+        "family": "tool_call",
+        "count": "$facts",
+        "where": {
+          "status": [
+            "completed",
+            "failed"
+          ]
+        }
+      },
+      "quantile": null,
+      "direction": "lower_is_better",
+      "population": {
+        "session_origin": [
+          "interactive",
+          "managed_child"
+        ]
+      },
+      "strata": [
+        "provider",
+        "model",
+        "execution_mode",
+        "tool_origin",
+        "tool_kind"
+      ],
+      "min_units": 30,
+      "guardrail": null,
+      "lifecycle": "active",
+      "owner": "matrix",
+      "id": "tool_error_rate",
+      "title": "Tool error rate",
+      "description": "Failed tool calls as a fraction of completed or failed tool calls.",
+      "role": "driver",
+      "statistic": "proportion",
+      "numerator": {
+        "family": "tool_call",
+        "count": "$facts",
+        "where": {
+          "status": [
+            "failed"
+          ]
+        }
+      },
+      "unit": "ratio"
+    },
+    {
+      "version": 1,
+      "domain": "tools",
+      "denominator": {
+        "family": "tool_call",
+        "count": "$facts",
+        "where": {}
+      },
+      "quantile": null,
+      "direction": "lower_is_better",
+      "population": {
+        "session_origin": [
+          "interactive",
+          "managed_child"
+        ]
+      },
+      "strata": [
+        "provider",
+        "model",
+        "execution_mode"
+      ],
+      "min_units": 30,
+      "guardrail": null,
+      "lifecycle": "active",
+      "owner": "matrix",
+      "id": "tool_retry_rate",
+      "title": "Tool retry rate",
+      "description": "Fraction of tool calls marked as retries of the same tool.",
+      "role": "driver",
+      "statistic": "proportion",
+      "numerator": {
+        "family": "tool_call",
+        "count": "$facts",
+        "where": {
+          "retry_of_same_tool": [
+            true
+          ]
+        }
+      },
+      "unit": "ratio"
+    },
+    {
+      "version": 1,
+      "domain": "tools",
+      "denominator": null,
+      "quantile": 0.95,
+      "direction": "lower_is_better",
+      "population": {
+        "session_origin": [
+          "interactive",
+          "managed_child"
+        ]
+      },
+      "strata": [
+        "provider",
+        "model",
+        "execution_mode"
+      ],
+      "min_units": 30,
+      "guardrail": null,
+      "lifecycle": "active",
+      "owner": "matrix",
+      "id": "tool_latency_p95",
+      "title": "Tool latency p95",
+      "description": "95th percentile of reported tool call duration.",
+      "role": "guardrail",
+      "statistic": "quantile",
+      "numerator": {
+        "family": "tool_call",
+        "sum": [
+          "duration_ms"
+        ],
+        "where": {}
+      },
+      "unit": "ms"
+    },
+    {
+      "version": 1,
+      "domain": "tools",
+      "denominator": null,
+      "quantile": 0.95,
+      "direction": "lower_is_better",
+      "population": {
+        "session_origin": [
+          "interactive",
+          "managed_child"
+        ]
+      },
+      "strata": [
+        "provider",
+        "model",
+        "execution_mode"
+      ],
+      "min_units": 30,
+      "guardrail": null,
+      "lifecycle": "active",
+      "owner": "matrix",
+      "id": "tool_response_bytes_p95",
+      "title": "Tool response size p95",
+      "description": "95th percentile of reported tool response size.",
+      "role": "diagnostic",
+      "statistic": "quantile",
+      "numerator": {
+        "family": "tool_call",
+        "sum": [
+          "response_bytes"
+        ],
+        "where": {}
+      },
+      "unit": "bytes"
+    },
+    {
+      "version": 1,
+      "domain": "tools",
+      "denominator": {
+        "family": "tool_call",
+        "count": "$facts",
+        "where": {}
+      },
+      "quantile": null,
+      "direction": "neutral",
+      "population": {
+        "session_origin": [
+          "interactive",
+          "managed_child"
+        ]
+      },
+      "strata": [
+        "provider",
+        "model",
+        "execution_mode"
+      ],
+      "min_units": 30,
+      "guardrail": null,
+      "lifecycle": "active",
+      "owner": "matrix",
+      "id": "native_tool_share",
+      "title": "Native tool share",
+      "description": "Fraction of observed tool calls that used native tools.",
+      "role": "diagnostic",
+      "statistic": "proportion",
+      "numerator": {
+        "family": "tool_call",
+        "count": "$facts",
+        "where": {
+          "tool_origin": [
+            "native"
+          ]
+        }
+      },
+      "unit": "ratio"
+    }
+  ]
+}

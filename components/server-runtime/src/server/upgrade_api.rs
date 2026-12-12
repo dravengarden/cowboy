@@ -91,7 +91,7 @@ fn sdk_compatible(
     {
         return false;
     }
-    if entry.plugin_kind == PluginKind::AuthenticationProvider {
+    if !entry.plugin_kind.machine_installable() {
         return false; // Service-only Plugin; no Machine install is admitted.
     }
     if entry.plugin_kind != PluginKind::AgentProvider {

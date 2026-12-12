@@ -3,6 +3,8 @@
 pub mod health;
 pub mod maintenance;
 pub mod projectors;
+pub mod registry;
+pub mod registry_read;
 
 use std::sync::Arc;
 

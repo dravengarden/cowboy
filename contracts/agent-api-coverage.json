@@ -53,6 +53,7 @@
     "api_observability_batch": "exception:streams \u2014 telemetry ingestion remains collector/browser-owned; MCP consumes bounded diagnostics.",
     "api_observability_incidents": "diagnostics.incidents",
     "evals::health::api_evals_health": "evals.health",
+    "evals::registry_read::api_evals_registry": "evals.registry",
     "api_observability_overview": "diagnostics.observability_overview",
     "api_signal_digest": "diagnostics.signal_digest",
     "api_signal_triage": "diagnostics.signal_triage",

@@ -324,7 +324,9 @@ impl HostActivationPolicy {
                     )
                 })?;
             ensure!(
-                !self.required_bundles.contains(&pin.plugin_id) || release.host_bundle.is_some(),
+                !self.required_bundles.contains(&pin.plugin_id)
+                    || release.host_bundle.is_some()
+                    || release.entry.plugin_kind == PluginKind::EvalMetricPack,
                 "selected Plugin {} requires a release-bound host bundle",
                 pin.plugin_id
             );
@@ -336,6 +338,7 @@ impl HostActivationPolicy {
                 let owns_storage =
                     release.host_bundle.is_some() && host_spec(release)?.storage.is_some();
                 if owns_storage
+                    || release.entry.plugin_kind == PluginKind::EvalMetricPack
                     || (self.source == HostSourcePolicy::CatalogOnly
                         && release.entry.plugin_kind == PluginKind::AuthenticationProvider)
                 {

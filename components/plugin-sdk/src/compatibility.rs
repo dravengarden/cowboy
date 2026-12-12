@@ -9,14 +9,14 @@ use semver::Version;
 use crate::{
     AUTHENTICATION_PROVIDER_SCHEMA_MIN_VERSION, AUTHENTICATION_PROVIDER_SCHEMA_VERSION,
     CODE_INTELLIGENCE_SCHEMA_MIN_VERSION, CODE_INTELLIGENCE_SCHEMA_VERSION,
+    EVAL_METRIC_PACK_RELEASE_SCHEMA_VERSION, EVAL_METRIC_REGISTRY_API,
     EXECUTION_RELEASE_SCHEMA_VERSION, HOST_BUNDLE_SCHEMA_VERSION, HOST_RELEASE_SCHEMA_VERSION,
     MACHINE_BROWSER_RELEASE_SCHEMA_VERSION, MACHINE_BROWSER_SDK, MANIFEST_SCHEMA_VERSION,
     MCP_SERVER_RELEASE_SCHEMA, PACKAGE_SCHEMA_VERSION, PLUGIN_SDK_VERSION, PluginCompatibilityCode,
     PluginCompatibilityProblem, PluginCompatibilityRequirements, PluginContractInventory,
     PluginKind, PluginPackage, PluginPayload, PluginRelease, RELEASE_SCHEMA_MIN_VERSION,
-    RELEASE_SCHEMA_VERSION, REVIEW_EXTENSION_RELEASE_SCHEMA_VERSION,
-    SESSION_EXTENSION_RELEASE_SCHEMA_VERSION, SESSION_EXTENSION_SDK,
-    WORKSPACE_RELEASE_SCHEMA_VERSION, review_extension, validate_version,
+    REVIEW_EXTENSION_RELEASE_SCHEMA_VERSION, SESSION_EXTENSION_RELEASE_SCHEMA_VERSION,
+    SESSION_EXTENSION_SDK, WORKSPACE_RELEASE_SCHEMA_VERSION, review_extension, validate_version,
 };
 
 impl PluginCompatibilityRequirements {
@@ -50,6 +50,7 @@ impl PluginCompatibilityRequirements {
             PluginPayload::McpServer(contract) => contract.schema_version,
             PluginPayload::MachineBrowser(contract) => contract.schema_version,
             PluginPayload::ReviewExtension(contract) => contract.schema_version,
+            PluginPayload::EvalMetricPack(pack) => pack.registry_api,
         };
         let requirements = Self {
             plugin_sdk_version,
@@ -116,6 +117,11 @@ impl PluginCompatibilityRequirements {
                 "review-aware Plugin payload requires its exact release schema"
             );
         }
+        ensure!(
+            (self.plugin_kind == PluginKind::EvalMetricPack)
+                == (self.release_schema == EVAL_METRIC_PACK_RELEASE_SCHEMA_VERSION),
+            "release schema 9 is reserved for eval metric packs"
+        );
         match self.release_schema {
             RELEASE_SCHEMA_MIN_VERSION => ensure!(
                 self.host_bundle_schema.is_none(),
@@ -159,6 +165,11 @@ impl PluginCompatibilityRequirements {
                         .is_some_and(review_extension::supports_review_extensions),
                 "Plugin release schema 8 requires a data-only review extension or workspace schema 3 and Plugin SDK 1.26 or newer"
             ),
+            EVAL_METRIC_PACK_RELEASE_SCHEMA_VERSION => ensure!(
+                self.payload_schema == EVAL_METRIC_REGISTRY_API
+                    && self.host_bundle_schema.is_none(),
+                "release schema 9 requires a declarative eval metric pack with registry API 1"
+            ),
             _ => {}
         }
         Ok(())
@@ -175,7 +186,7 @@ impl PluginContractInventory {
             min_package_schema: PACKAGE_SCHEMA_VERSION,
             max_package_schema: PACKAGE_SCHEMA_VERSION,
             min_release_schema: RELEASE_SCHEMA_MIN_VERSION,
-            max_release_schema: RELEASE_SCHEMA_VERSION,
+            max_release_schema: REVIEW_EXTENSION_RELEASE_SCHEMA_VERSION,
             min_agent_provider_schema: PROVIDER_PACKAGE_SCHEMA_VERSION,
             max_agent_provider_schema: PROVIDER_PACKAGE_SCHEMA_VERSION,
             min_authentication_provider_schema: AUTHENTICATION_PROVIDER_SCHEMA_MIN_VERSION,
@@ -309,6 +320,7 @@ impl PluginContractInventory {
                 self.max_authentication_provider_schema,
                 "Authentication Provider payload schema",
             ),
+            PluginKind::EvalMetricPack => (1, 0, "Controller-only eval metric pack schema"),
             PluginKind::CodeIntelligence => (
                 self.min_code_intelligence_schema,
                 self.max_code_intelligence_schema,
