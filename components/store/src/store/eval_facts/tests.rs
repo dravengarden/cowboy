@@ -547,6 +547,34 @@ async fn sqlite_eval_ledger_writes_while_operational_writer_is_held() {
 }
 
 #[tokio::test]
+async fn sqlite_eval_ledger_reopens_the_same_file_through_directory_alias() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let durable_dir = dir.path().join("cowboy");
+    let alias = dir.path().join("matrix");
+    std::fs::create_dir(&durable_dir).unwrap();
+    let durable = durable_dir.join("cowboy.sqlite3");
+    std::fs::File::create(&durable).unwrap();
+    symlink(&durable_dir, &alias).unwrap();
+    symlink(&durable, durable_dir.join("matrix.sqlite3")).unwrap();
+    let artifacts = dir.path().join("artifacts");
+    let alias_url = format!("sqlite://{}", alias.join("matrix.sqlite3").display());
+    let store = Store::connect(&alias_url, artifacts.clone()).await.unwrap();
+    store.migrate().await.unwrap();
+    store.set_evals_mode(EvalsMode::Monitor);
+    let fact = sample(Family::Turn, 1, "directory-alias");
+    assert_eq!(store.insert_eval_facts(&[fact]).await.unwrap(), 1);
+    assert!(durable_dir.join("evals.sqlite").is_file());
+    store.close_for_test().await;
+
+    let url = format!("sqlite://{}", durable.display());
+    let store = Store::connect(&url, artifacts).await.unwrap();
+    assert_eq!(store.eval_health_counts(0).await.unwrap().rows, 1);
+    store.close_for_test().await;
+}
+
+#[tokio::test]
 async fn sqlite_eval_ledger_refuses_symlinked_database_and_sidecar() {
     use std::os::unix::fs::symlink;
 
