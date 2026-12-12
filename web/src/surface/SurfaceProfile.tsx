@@ -1,5 +1,6 @@
 import { createContext, useContext, useLayoutEffect, useMemo } from "react";
 import { useMediaQuery } from "@mui/material";
+import { configureInactivePayloadBudget } from "../clientResources/payloadBudget";
 import { classifySurface, type SurfaceProfile } from "./profile";
 
 export type { SurfaceInput, SurfaceKind, SurfaceProfile } from "./profile";
@@ -43,6 +44,7 @@ export function SurfaceProvider(
     [finePointer, hover, tabletWidth, touchCapable],
   );
   useLayoutEffect(() => {
+    configureInactivePayloadBudget(profile.kind);
     const root = globalThis.document?.documentElement;
     if (!root) return;
     const previous = root.style.getPropertyValue("--cowboy-desktop-size-unit");

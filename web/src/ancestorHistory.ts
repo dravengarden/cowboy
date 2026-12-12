@@ -1,4 +1,5 @@
 import { apiFetch, apiFetchJson } from "./api/httpClient";
+import { MIB, RecoverablePayloadCache, retainedPayloadBytes } from "./clientResources/payloadBudget";
 import type { Envelope, Status } from "./protocol";
 
 export interface LineageHop {
@@ -58,8 +59,29 @@ export type LineageHistoryFetchResult =
 
 export const LINEAGE_CHANGED = "cowboy:lineage-changed";
 
-const lineageCache = new Map<string, SessionLineageResponse>();
-const ancestorSegmentCache = new Map<string, CachedAncestorSegment>();
+const lineageCache = new RecoverablePayloadCache<SessionLineageResponse>(128);
+const ancestorSegmentCache = new RecoverablePayloadCache<CachedAncestorSegment>(32);
+const ANCESTOR_WINDOW_CACHE_BYTES = 4 * MIB;
+const eventWeights = new WeakMap<Envelope, number>();
+let cacheRevision = 0;
+
+export function lineageCacheRevision(): number {
+  return cacheRevision;
+}
+
+function segmentWeight(segment: CachedAncestorSegment): number {
+  let bytes = 128;
+  for (const event of segment.events) {
+    let weight = eventWeights.get(event);
+    if (weight === undefined) {
+      weight = retainedPayloadBytes(event, ANCESTOR_WINDOW_CACHE_BYTES);
+      eventWeights.set(event, weight);
+    }
+    bytes += 16 + weight;
+    if (bytes > ANCESTOR_WINDOW_CACHE_BYTES) return Number.POSITIVE_INFINITY;
+  }
+  return bytes;
+}
 
 function segmentCacheKey(childSessionId: string, hopSessionId: string, edgeVersion: number): string {
   return `${childSessionId}:${hopSessionId}:${String(edgeVersion)}`;
@@ -87,13 +109,18 @@ export function setCachedAncestorSegment(
   edgeVersion: number,
   segment: CachedAncestorSegment,
 ): void {
-  ancestorSegmentCache.set(segmentCacheKey(childSessionId, hopSessionId, edgeVersion), segment);
+  ancestorSegmentCache.set(
+    segmentCacheKey(childSessionId, hopSessionId, edgeVersion),
+    segment,
+    segmentWeight(segment),
+  );
 }
 
 export function clearLineageCache(sessionId?: string): void {
+  cacheRevision++;
   if (sessionId) {
     lineageCache.delete(sessionId);
-    for (const key of [...ancestorSegmentCache.keys()]) {
+    for (const key of ancestorSegmentCache.keys()) {
       if (key.startsWith(`${sessionId}:`) || key.includes(`:${sessionId}:`)) {
         ancestorSegmentCache.delete(key);
       }
@@ -139,6 +166,7 @@ export async function fetchSessionLineage(
   sessionId: string,
   signal?: AbortSignal,
 ): Promise<SessionLineageResponse | null> {
+  const revision = cacheRevision;
   try {
     const response = await apiFetch(
       `/api/sessions/${encodeURIComponent(sessionId)}/lineage`,
@@ -146,8 +174,8 @@ export async function fetchSessionLineage(
     );
     if (!response.ok) return null;
     const data = (await apiFetchJson(response)) as SessionLineageResponse;
-    if (!data || !Array.isArray(data.hops)) return null;
-    setCachedSessionLineage(sessionId, data);
+    if (signal?.aborted || !data || !Array.isArray(data.hops)) return null;
+    if (revision === cacheRevision) setCachedSessionLineage(sessionId, data);
     return data;
   } catch {
     return null;

@@ -534,6 +534,7 @@
         ./contracts/widget-v1.ts
         ./contracts/widget-v1.examples.ts
         ./contracts/strict-json.ts
+        ./contracts/client-resource-budgets.json
         ./plugins/codex/provider.json
         ./plugins/claude-code/provider.json
         ./plugins/antigravity/provider.json
