@@ -267,7 +267,7 @@ fn project(
     let owner = value(&span.attributes, "cowboy.owner");
     let binding = (trust == Some("runtime"))
         .then(|| {
-            value(&span.attributes, crate::trace_evidence::LOCAL_TRACE_SCOPE)
+            value(&span.attributes, crate::logs::LOCAL_TRACE_SCOPE)
                 .filter(|value| value.len() <= 1024)
                 .and_then(|value| serde_json::from_str::<LocalTraceScope>(value).ok())
                 .filter(|binding| {

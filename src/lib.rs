@@ -222,6 +222,7 @@ pub mod runtime_router;
 pub mod runtime_telemetry;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod runtime_trace;
+#[cfg(feature = "full")]
 pub mod trace_evidence;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub use cowboy_wire::runtime_wire;

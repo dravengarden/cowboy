@@ -886,10 +886,8 @@ pub(crate) fn stamp_local_runtime_trace(
         && let Ok(binding) = serde_json::to_string(scope)
         && binding.len() <= 1024
     {
-        span.attributes.push(controller::text(
-            crate::trace_evidence::LOCAL_TRACE_SCOPE,
-            &binding,
-        ));
+        span.attributes
+            .push(controller::text(crate::logs::LOCAL_TRACE_SCOPE, &binding));
     }
 }
 

@@ -91,11 +91,11 @@ async fn retained_trace_scopes_separate_owners_and_freeze_authorized_cursor_page
     assert!(legacy.items.iter().all(|entry| {
         !entry
             .attributes
-            .contains_key(crate::trace_evidence::LOCAL_TRACE_SCOPE)
+            .contains_key(crate::logs::LOCAL_TRACE_SCOPE)
             && !entry
                 .protobuf
-                .windows(crate::trace_evidence::LOCAL_TRACE_SCOPE.len())
-                .any(|window| window == crate::trace_evidence::LOCAL_TRACE_SCOPE.as_bytes())
+                .windows(crate::logs::LOCAL_TRACE_SCOPE.len())
+                .any(|window| window == crate::logs::LOCAL_TRACE_SCOPE.as_bytes())
     }));
     let sources = Sources {
         frontend: None,

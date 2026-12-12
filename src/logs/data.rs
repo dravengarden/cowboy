@@ -367,9 +367,8 @@ impl Entry {
                     .flat_map(|scope| &mut scope.spans)
                 {
                     let before = span.attributes.len();
-                    span.attributes.retain(|attribute| {
-                        attribute.key != crate::trace_evidence::LOCAL_TRACE_SCOPE
-                    });
+                    span.attributes
+                        .retain(|attribute| attribute.key != crate::logs::LOCAL_TRACE_SCOPE);
                     stripped |= span.attributes.len() != before;
                 }
                 if stripped {
